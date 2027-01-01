@@ -72,6 +72,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 ### Corrigé
 
 - En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.
+- Quand la largeur de la fenêtre change la longueur de la barre du bas, celle-ci est au milieu dès la première image, et y reste.
 - Câbles en tirets : les ponts et les coins ne sont plus coupés, et deux câbles superposés ont les mêmes tirets.
 - À l'accueil, une ligne ne change plus de place sous la souris : la liste se range quand elle en sort. Appuyer sur une ligne et relâcher sur une autre n'ouvre rien, un double clic ne traverse plus un menu, un message ou une question (sur « Supprimer pour de bon… », il pouvait y répondre), et le clavier ne passe plus à la ligne voisine quand la sienne s'en va d'elle-même.
 - Un onglet rouvert ou repris dont le fichier est déjà ouvert dans un autre onglet le laisse à celui-ci et devient « A (reprise) ». Le message dit que son brouillon est gardé, quand il l'est, et propose « Enregistrer sous… » au lieu de demander un autre nom.

@@ -9,6 +9,7 @@ pub mod calls;
 pub mod canvas;
 mod catalog;
 pub mod dialogs;
+pub mod drawer;
 pub mod drawings;
 mod echo;
 mod exporting;

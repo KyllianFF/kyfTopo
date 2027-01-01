@@ -44,6 +44,14 @@ enum Tier {
     Large,
 }
 
+impl Tier {
+    /// La largeur de cette barre.
+    fn needs(self, ui: &Ui) -> f32 {
+        // Le pourcentage ne la change pas : la sienne est fixe.
+        width(ui, &tools(self, (Tool::Select, false, false), ("", "")))
+    }
+}
+
 /// Ce qu'une barre demande à la fenêtre.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
@@ -108,6 +116,10 @@ pub struct Bars {
     bottom: Tier,
     /// Hauteur du bandeau, s'il y en a un.
     banner: Option<f32>,
+    /// Ce que le tiroir prend à droite, avec sa marge. Zéro : il est fermé.
+    right: f32,
+    /// De combien la barre du bas va à gauche, pour être au milieu de ce qu'il laisse.
+    aside: f32,
 }
 
 fn tool(action: Action, glyph: Glyph) -> Button<'static> {
@@ -261,12 +273,14 @@ impl Bars {
         let views = [(VIEW.1, Tier::Large), (VIEW.0, Tier::Narrow)];
         let views = views.into_iter().filter(|(_, least)| widest >= *least);
         let view = views.map(|(view, _)| view).find(fits_beside);
-        // Le pourcentage ne change pas la largeur : la sienne est fixe.
-        let fits = |tier: &Tier| width(ui, &tools(*tier, (Tool::Select, false, false), ("", ""))) <= room;
         Self {
             view,
-            bottom: tiers().find(fits).unwrap_or(Tier::Narrow),
+            bottom: tiers()
+                .find(|tier| tier.needs(ui) <= room)
+                .unwrap_or(Tier::Narrow),
             banner: None,
+            right: 0.0,
+            aside: 0.0,
         }
     }
 
@@ -274,6 +288,28 @@ impl Bars {
     pub fn with_banner(mut self, height: Option<f32>) -> Self {
         self.banner = height;
         self
+    }
+
+    /// Laisse à droite la place d'un tiroir de cette largeur ; zéro : il est fermé. Les barres du haut restent où elles sont. Celle du bas
+    /// va au milieu de ce qu'il laisse, plus courte s'il le faut. Si même la plus courte n'y tient pas, elle ne bouge pas : c'est au tiroir
+    /// de s'arrêter au-dessus d'elle.
+    pub fn with_drawer(mut self, ui: &Ui, width: f32) -> Self {
+        if width <= 0.0 {
+            return self;
+        }
+        self.right = width + EDGE;
+        let room = ui.max_rect().width() - self.right - 2.0 * EDGE;
+        let tiers = [Tier::Large, Tier::Medium, Tier::Narrow].into_iter();
+        let mut tiers = tiers.filter(|tier| *tier <= self.bottom);
+        if let Some(tier) = tiers.find(|tier| tier.needs(ui) <= room) {
+            (self.bottom, self.aside) = (tier, self.right / 2.0);
+        }
+        self
+    }
+
+    /// Ce que le tiroir prend à droite, avec sa marge.
+    pub fn right(&self) -> f32 {
+        self.right
     }
 
     /// Où commence le plan sous les onglets, les barres du haut et le bandeau.
@@ -305,7 +341,8 @@ impl Bars {
     /// La place que prennent les barres.
     pub fn insets(&self) -> Insets {
         Insets {
-            side: f64::from(EDGE) * 2.0,
+            left: f64::from(EDGE) * 2.0,
+            right: f64::from(EDGE) * 2.0 + f64::from(self.right),
             top: f64::from(self.top()),
             bottom: f64::from(self.bottom()),
         }
@@ -329,8 +366,10 @@ impl Bars {
             (state.tool, state.adds, state.links),
             (&name, &percent),
         );
-        let anchor = Align2::CENTER_BOTTOM;
-        self.island(ui, palette, "Outils", anchor, 0.0, bottom, &mut asks);
+        // Posée d'après sa largeur, et non d'après celle qu'elle avait : elle est au milieu dès l'image où elle change.
+        let left = (ui.max_rect().width() - self.bottom.needs(ui)) / 2.0 - self.aside;
+        let anchor = Align2::LEFT_BOTTOM;
+        self.island(ui, palette, "Outils", anchor, left, bottom, &mut asks);
         asks
     }
 
@@ -345,7 +384,7 @@ impl Bars {
         slots: Vec<Slot<'_>>,
         asks: &mut Vec<Ask>,
     ) {
-        let y = if anchor == Align2::CENTER_BOTTOM {
+        let y = if anchor == Align2::LEFT_BOTTOM {
             -EDGE
         } else {
             TABS + EDGE
