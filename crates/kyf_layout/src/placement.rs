@@ -120,7 +120,7 @@ impl Labels {
     pub fn placed(&self) -> impl Iterator<Item = (Speaker, &Label)> {
         let names = self.names.iter().flatten().flat_map(|name| {
             let speaker = Speaker::Device(name.device());
-            name.placed().iter().map(move |number| (*number, speaker))
+            name.placed().map(move |number| (number, speaker))
         });
         let texts = self.texts.iter().flat_map(|text| text.placed.iter().copied());
         names

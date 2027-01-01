@@ -9,6 +9,8 @@ use kyf_model::{
 use std::io::Read as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod images;
+
 const NOTHING: Hidden = Hidden {
     names: false,
     addresses: false,
@@ -103,8 +105,25 @@ fn subject(document: Document) -> Subject {
     }
 }
 
+fn wish(format: Format, hidden: Hidden) -> Wish {
+    Wish {
+        format,
+        hidden,
+        backdrop: Backdrop::Light,
+    }
+}
+
+fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
+    super::make(subject, wish, Sight::default(), &|| false)
+}
+
+/// Les formats qui gardent le schéma entier, ou le dessinent avec sa légende et son titre.
+fn drawings() -> impl Iterator<Item = Format> {
+    Format::ALL.into_iter().filter(|format| !format.is_picture())
+}
+
 fn made(document: Document, format: Format, hidden: Hidden) -> Made {
-    let made = make(&subject(document), Wish { format, hidden });
+    let made = make(&subject(document), wish(format, hidden));
     made.unwrap_or_else(|why| panic!("{why:?}"))
 }
 
@@ -161,7 +180,8 @@ fn holds(bytes: &[u8], value: &str) -> bool {
 fn une_valeur_masquee_n_est_nulle_part_dans_le_fichier() {
     let addresses = ["10.77.12", "10-77-12", "2001:db8:77", "10.77.13"];
     let names = ["Témoin", "Zèbre", "Quokka"];
-    for format in Format::ALL {
+    // Un PNG n'a que des pixels : voir le module des images.
+    for format in Format::ALL.into_iter().filter(|format| *format != Format::Png) {
         for hidden in [NOTHING, NAMES, ADDRESSES, BOTH] {
             let made = made(telling(), format, hidden);
             let what = format!("{format:?}, {hidden:?}");
@@ -209,11 +229,7 @@ fn un_fichier_masque_se_rouvre_avec_le_meme_plan() {
         saving: before.saving(),
         name: "Plan".to_owned(),
     };
-    let wish = Wish {
-        format: Format::Kyftopo,
-        hidden: BOTH,
-    };
-    let made = make(&subject, wish).unwrap_or_else(|why| panic!("{why:?}"));
+    let made = make(&subject, wish(Format::Kyftopo, BOTH)).unwrap_or_else(|why| panic!("{why:?}"));
     let after = open(&made.bytes).unwrap_or_else(|_| panic!("illisible")).session;
     let (old, new) = (before.document(), after.document());
     assert_eq!(new.devices()[1].name, "Équipement 2");
@@ -243,11 +259,7 @@ fn sans_masque_le_fichier_est_celui_que_kyftopo_enregistre() {
         saving: session.saving(),
         name: "Plan".to_owned(),
     };
-    let wish = Wish {
-        format: Format::Kyftopo,
-        hidden: NOTHING,
-    };
-    let made = make(&subject, wish).unwrap_or_else(|why| panic!("{why:?}"));
+    let made = make(&subject, wish(Format::Kyftopo, NOTHING)).unwrap_or_else(|why| panic!("{why:?}"));
     assert_eq!(*made.bytes, *session.saving().copied().unwrap());
     assert_eq!(made.changes[0], "rien ne se perd");
 }
@@ -265,8 +277,7 @@ fn exporter_ne_change_ni_le_schema_ni_son_histoire() {
             saving: session.saving(),
             name: "Plan".to_owned(),
         };
-        let wish = Wish { format, hidden: BOTH };
-        assert!(make(&subject, wish).is_ok());
+        assert!(make(&subject, wish(format, BOTH)).is_ok());
     }
     assert_eq!(*session.document(), document);
     assert_eq!(session.version(), version);
@@ -311,7 +322,7 @@ fn les_comptes_disent_ce_que_le_fichier_montre() {
         }
     }
     let bare = Document::new("Vide", Vec::new(), Vec::new()).unwrap();
-    for format in Format::ALL {
+    for format in drawings() {
         let bare = made(bare.clone(), format, NOTHING);
         assert_eq!((bare.addresses, bare.names), (0, 0));
     }
@@ -326,6 +337,45 @@ fn les_comptes_disent_ce_que_le_fichier_montre() {
     }
 }
 
+/// Cacher n'est pas masquer : au niveau « Noms », un dessin n'a ni adresse ni VLAN, et le fichier de kyfTopo a tout.
+#[test]
+fn ce_que_le_plan_cache_reste_dans_le_fichier_et_se_dit() {
+    use crate::display::Level;
+    let says = |made: &Made| made.changes.iter().any(|line| line == texts::HIDDEN);
+    let mut device = Device::new(id("a"), "switch", "SW", Position::default());
+    device.address = Some("10.77.12.3".to_owned());
+    let own = Document::new("Plan", vec![device], Vec::new()).unwrap();
+    for level in Level::ALL {
+        let own = own.clone().with_labels(level.over(LabelSettings::default()));
+        for format in Format::ALL {
+            for hidden in [NOTHING, ADDRESSES] {
+                let made = made(own.clone(), format, hidden);
+                let is_ours = format == Format::Kyftopo;
+                let holds = holds(&made.bytes, "10.77.12.3");
+                let is_shown = level != Level::Names;
+                assert_eq!(
+                    holds,
+                    !hidden.addresses && (is_ours || is_shown),
+                    "{format:?} {level:?}"
+                );
+                assert_eq!(says(&made), holds && !is_shown, "{format:?} {level:?}");
+            }
+        }
+    }
+    // Une adresse qui sert de nom se voit sur le plan : rien n'est caché.
+    let named = Device::new(id("b"), "switch", "10.77.12.4", Position::default());
+    let named = Document::new("Plan", vec![named], Vec::new()).unwrap();
+    let named = named.with_labels(Level::Names.over(LabelSettings::default()));
+    for format in Format::ALL {
+        let made = made(named.clone(), format, NOTHING);
+        assert!(made.addresses > 0 && !says(&made), "{format:?}");
+    }
+    // Sans adresse, il n'y a rien à dire.
+    let bare = Document::new("Vide", Vec::new(), Vec::new()).unwrap();
+    let bare = bare.with_labels(Level::Names.over(LabelSettings::default()));
+    assert!(!says(&made(bare, Format::Kyftopo, NOTHING)));
+}
+
 /// Ce qui n'est pas remplacé se dit, dans le texte comme dans le nom proposé, et seulement s'il s'écrit.
 #[test]
 fn ce_qui_reste_se_dit() {
@@ -335,26 +385,20 @@ fn ce_qui_reste_se_dit() {
         device
     };
     let document = Document::new("Plan", vec![device(0, "SW-Core"), device(1, "SW")], Vec::new()).unwrap();
-    for (format, count) in [(Format::Kyftopo, 1), (Format::DrawIo, 0), (Format::Visio, 0)] {
+    for format in Format::ALL {
+        let count = usize::from(format == Format::Kyftopo);
         let plain = Subject {
             saving: Session::new(document.clone()).saving(),
             name: "Plan".to_owned(),
         };
-        let made = make(
-            &plain,
-            Wish {
-                format,
-                hidden: NAMES,
-            },
-        )
-        .unwrap_or_else(|why| panic!("{why:?}"));
+        let made = make(&plain, wish(format, NAMES)).unwrap_or_else(|why| panic!("{why:?}"));
         // Le port n'a pas de câble : un dessin ne l'écrit pas.
         assert_eq!(made.left.len(), count, "{format:?}");
         let subject = Subject {
             saving: Session::new(document.clone()).saving(),
             name: "SW et le reste de 10.77.12".to_owned(),
         };
-        let made = make(&subject, Wish { format, hidden: BOTH }).unwrap_or_else(|why| panic!("{why:?}"));
+        let made = make(&subject, wish(format, BOTH)).unwrap_or_else(|why| panic!("{why:?}"));
         assert_eq!(made.name, subject.name);
         let left: Vec<_> = made
             .left
@@ -384,8 +428,15 @@ fn ce_qui_reste_lisible_se_dit() {
         assert_eq!(
             of(&whole, format, BOTH),
             format!(
-                "Restent lisibles\u{a0}: {title}, le nom du fichier, les noms de ports, d'agrégats et de VLAN."
+                "Restent lisibles\u{a0}: {title}, le nom du fichier, les noms de ports, d'agrégats et de VLAN, les numéros de VLAN."
             )
+        );
+        // Un VLAN sans nom n'est pas dans la légende : les câbles disent encore son numéro.
+        let unnamed = whole.clone().with_vlans(Vec::new()).unwrap();
+        let said = of(&unnamed, format, BOTH);
+        assert!(
+            said.ends_with("les noms de ports et d'agrégats, les numéros de VLAN."),
+            "{said}"
         );
     }
     // Une seule case : l'autre valeur reste.
@@ -396,7 +447,7 @@ fn ce_qui_reste_lisible_se_dit() {
     );
     let one = of(&whole, Format::DrawIo, NAMES);
     assert!(
-        one.ends_with(", les noms de ports, d'agrégats et de VLAN, les adresses IP."),
+        one.ends_with(", les noms de ports, d'agrégats et de VLAN, les numéros de VLAN, les adresses IP."),
         "{one}"
     );
     // Un dessin ne dit ni les ports ni les VLAN que le plan cache ; un fichier de kyfTopo les garde.
@@ -467,14 +518,7 @@ fn un_nom_colle_se_dit_dans_le_nom_du_fichier() {
                 saving: Session::new(document.clone()).saving(),
                 name: format!("Atelier {said}"),
             };
-            let made = make(
-                &subject,
-                Wish {
-                    format,
-                    hidden: NAMES,
-                },
-            )
-            .unwrap_or_else(|why| panic!("{why:?}"));
+            let made = make(&subject, wish(format, NAMES)).unwrap_or_else(|why| panic!("{why:?}"));
             let left: Vec<&str> = made.left.iter().map(|left| &*left.text).collect();
             assert_eq!(left, [said], "{name}");
         }

@@ -1,6 +1,6 @@
 //! Le menu des ports d'un équipement, pour le câble en main (planches 2B et 2E), ou pour changer le port d'un câble branché (2F).
 
-mod glide;
+pub(crate) mod glide;
 mod spot;
 
 use crate::bar::{BETWEEN, EDGE};
@@ -166,9 +166,7 @@ impl Ports {
     /// Avant que la fenêtre ne change la vue, pour sa taille ou un bandeau : lui rend celle de départ. [`Ports::lay`] repose le
     /// glissement.
     pub fn lift(&mut self, work: Option<Work>, session: &mut Session) {
-        let glide = self.glide.take().zip(work);
-        let own = glide.and_then(|(glide, work)| glide.lift(work, session).then_some(glide));
-        self.glide = own;
+        glide::lift(&mut self.glide, work, session);
     }
 
     /// Repose le glissement. `shakes` : un bandeau déplace encore le plan.
@@ -220,17 +218,7 @@ impl Ports {
         if let Some(by) = self.wants.take() {
             self.glide = Some(Glide::new(work, session.view(), by, self.glide.take()));
         }
-        let time = ui.input(|input| input.time);
-        let lasts = f64::from(ui.style().animation_time) * 2.0;
-        if let Some(glide) = &mut self.glide {
-            let (moves, is_done) = glide.turn(work, session, (time, lasts));
-            if is_done {
-                self.glide = None;
-            }
-            if moves {
-                ui.ctx().request_repaint();
-            }
-        }
+        glide::turn(&mut self.glide, ui, Some(work), session);
     }
 
     /// Vrai si cet objet d'egui est à lui.

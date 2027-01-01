@@ -135,7 +135,7 @@ impl Session {
     /// Vrai si cet objet se voit en entier entre les barres.
     pub fn sees(&self, id: &ObjectId, insets: Insets) -> bool {
         self.place(id).is_some_and(|place| {
-            let across = place.min.x >= insets.side && place.max.x <= self.size.x - insets.side;
+            let across = place.min.x >= insets.left && place.max.x <= self.size.x - insets.right;
             across && place.min.y >= insets.top && place.max.y <= self.size.y - insets.bottom
         })
     }
@@ -144,8 +144,8 @@ impl Session {
     pub(crate) fn show(&mut self, id: &ObjectId, insets: Insets) {
         let Some(place) = self.place(id) else { return };
         let area = Rect {
-            min: Point::new(insets.side, insets.top),
-            max: Point::new(self.size.x - insets.side, self.size.y - insets.bottom),
+            min: Point::new(insets.left, insets.top),
+            max: Point::new(self.size.x - insets.right, self.size.y - insets.bottom),
         };
         if self.document.rank(id).is_some() {
             self.slide_to(&place, insets);
@@ -169,7 +169,7 @@ impl Session {
     fn slide_to(&mut self, place: &Rect, insets: Insets) {
         let x = slide(
             (place.min.x, place.max.x),
-            (insets.side, self.size.x - insets.side),
+            (insets.left, self.size.x - insets.right),
         );
         let y = slide(
             (place.min.y, place.max.y),

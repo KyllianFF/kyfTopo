@@ -1624,6 +1624,7 @@ dependencies = [
 name = "kyf_app"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "flate2",
  "kyf_catalog",
  "kyf_edit",
@@ -1634,6 +1635,8 @@ dependencies = [
  "kyf_render",
  "kyf_scene",
  "kyf_storage",
+ "png",
+ "roxmltree",
  "serde",
  "serde_json",
 ]
@@ -1658,6 +1661,7 @@ dependencies = [
  "kyf_app",
  "kyf_scene",
  "kyf_windows",
+ "png",
  "pollster",
  "resvg",
  "rfd",
@@ -1720,6 +1724,7 @@ dependencies = [
  "base64",
  "kyf_catalog",
  "kyf_scene",
+ "png",
  "resvg",
 ]
 

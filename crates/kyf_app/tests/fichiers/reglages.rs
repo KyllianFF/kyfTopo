@@ -1,0 +1,252 @@
+//! Les réglages du poste : ce qui se lit d'un fichier quelconque, et ce qui se garde quand plusieurs fenêtres y écrivent.
+
+use crate::faux_disque::{Breakdown, FakeDisk, When};
+use crate::fils::Folder;
+use kyf_app::settings::{Change, Keeper, Settings, SettingsFile, Theme};
+use kyf_storage::SystemDisk;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+const FILE: &str = "/local/reglages/reglages.json";
+
+fn file() -> SettingsFile {
+    SettingsFile::new("/local/reglages".into())
+}
+
+fn theme(disk: &FakeDisk) -> Theme {
+    file().read(disk).theme
+}
+
+fn keep(disk: &FakeDisk, theme: Theme) -> bool {
+    file().keep(disk, Change::Theme(theme))
+}
+
+fn page(disk: &FakeDisk) -> Value {
+    serde_json::from_slice(&disk.content(FILE).unwrap()).unwrap()
+}
+
+/// Les fichiers mis de côté, avec ce qu'ils disent.
+fn aside(disk: &FakeDisk) -> Vec<Vec<u8>> {
+    let names = disk.names();
+    let broken = names.iter().filter(|name| name.contains("reglages-abime-"));
+    broken.map(|name| disk.content(name).unwrap()).collect()
+}
+
+#[test]
+fn chaque_theme_se_garde_et_se_relit() {
+    let disk = FakeDisk::default();
+    assert_eq!(theme(&disk), Theme::System);
+    assert_eq!(disk.names(), [""; 0]);
+    for (wanted, word) in [
+        (Theme::Dark, "dark"),
+        (Theme::Light, "light"),
+        (Theme::System, "system"),
+    ] {
+        assert!(keep(&disk, wanted));
+        assert_eq!(theme(&disk), wanted);
+        assert_eq!(page(&disk), json!({ "version": 1, "theme": word }));
+    }
+}
+
+/// Abîmé ou trop profond : les valeurs de départ, sans rien toucher. Il n'est mis de côté qu'au premier changement.
+#[test]
+fn un_fichier_abime_ne_perd_rien() {
+    let deep = format!(
+        "{{\"theme\":\"dark\",\"a\":{}{}}}",
+        "[".repeat(5_000),
+        "]".repeat(5_000)
+    );
+    for bytes in [
+        b"{".to_vec(),
+        b"[\"dark\"]".to_vec(),
+        b"null".to_vec(),
+        b"\xff\xfe\x00".to_vec(),
+        vec![0; 300],
+        deep.into_bytes(),
+    ] {
+        let disk = FakeDisk::default();
+        disk.put(FILE, &bytes);
+        assert_eq!(theme(&disk), Theme::System);
+        assert_eq!(disk.content(FILE).unwrap(), bytes);
+        assert!(aside(&disk).is_empty());
+        assert!(keep(&disk, Theme::Dark));
+        assert_eq!(theme(&disk), Theme::Dark);
+        assert_eq!(aside(&disk), [bytes]);
+    }
+}
+
+/// Trois copies au plus : les plus récentes.
+#[test]
+fn les_fichiers_abimes_ne_s_accumulent_pas() {
+    let disk = FakeDisk::default();
+    for rank in 1..=5 {
+        disk.put(FILE, format!("abîmé {rank}").as_bytes());
+        assert!(keep(&disk, Theme::Dark));
+        disk.tick(Duration::from_secs(1));
+    }
+    assert_eq!(
+        aside(&disk),
+        [3, 4, 5].map(|rank| format!("abîmé {rank}").into_bytes())
+    );
+    assert_eq!(theme(&disk), Theme::Dark);
+}
+
+/// Au-delà de 64 Ko, il ne se lit pas, et n'est gardé nulle part. Juste en dessous, il se lit.
+#[test]
+fn un_fichier_trop_gros_ne_se_garde_pas() {
+    let sized = |size: usize| {
+        let (start, end) = ("{\"theme\":\"light\",\"a\":\"", "\"}");
+        format!("{start}{}{end}", "x".repeat(size - start.len() - end.len()))
+    };
+    for (size, is_read) in [(64 * 1024, true), (64 * 1024 + 1, false)] {
+        let disk = FakeDisk::default();
+        disk.put(FILE, sized(size).as_bytes());
+        assert_eq!(theme(&disk) == Theme::Light, is_read);
+        assert_eq!(disk.content(FILE).unwrap().len(), size);
+        if !is_read {
+            assert!(keep(&disk, Theme::Dark));
+            assert_eq!(page(&disk), json!({ "version": 1, "theme": "dark" }));
+            assert!(aside(&disk).is_empty());
+        }
+    }
+    // Le vrai disque, avec un fichier plus gros que tout ce que kyfTopo sait lire.
+    let folder = Folder::new();
+    let place = folder.folders().settings;
+    std::fs::create_dir_all(&place).unwrap();
+    let huge = std::fs::File::create(place.join("reglages.json")).unwrap();
+    huge.set_len(200 * 1024 * 1024).unwrap();
+    drop(huge);
+    let file = SettingsFile::new(place.clone());
+    assert!(file.keep(&SystemDisk, Change::Theme(Theme::Dark)));
+    assert_eq!(file.read(&SystemDisk).theme, Theme::Dark);
+    let all = std::fs::read_dir(&place).unwrap().map(|entry| entry.unwrap());
+    assert!(all.map(|entry| entry.metadata().unwrap().len()).sum::<u64>() < 1_000);
+}
+
+#[test]
+fn un_fichier_vide_ne_dit_rien() {
+    let disk = FakeDisk::default();
+    disk.put(FILE, b"");
+    assert_eq!(theme(&disk), Theme::System);
+    assert!(keep(&disk, Theme::Light));
+    assert_eq!(theme(&disk), Theme::Light);
+    assert!(aside(&disk).is_empty());
+}
+
+/// Un mot inconnu vaut la valeur de départ. Ce qu'une version plus récente a écrit reste, son numéro aussi.
+#[test]
+fn ce_que_l_on_ne_comprend_pas_reste() {
+    for odd in [
+        json!("sepia"),
+        json!("Dark"),
+        json!(3),
+        json!(null),
+        json!(["dark"]),
+    ] {
+        let disk = FakeDisk::default();
+        let newer = json!({ "version": 9, "theme": odd, "grid": { "step": 12 } });
+        disk.put(FILE, newer.to_string().as_bytes());
+        assert_eq!(theme(&disk), Theme::System, "{odd}");
+        assert_eq!(page(&disk), newer);
+        assert!(keep(&disk, Theme::Dark));
+        let kept = json!({ "version": 9, "theme": "dark", "grid": { "step": 12 } });
+        assert_eq!(page(&disk), kept);
+        assert!(aside(&disk).is_empty());
+    }
+}
+
+/// À chaque opération, un refus du disque laisse l'ancien fichier ou le nouveau, entier, et rien ne s'écrit sur ce qui ne se lit pas.
+#[test]
+fn une_panne_laisse_un_fichier_entier() {
+    let old = br#"{"version":1,"theme":"light"}"#;
+    let count = {
+        let disk = FakeDisk::default();
+        disk.put(FILE, old);
+        disk.restart();
+        assert!(keep(&disk, Theme::Dark));
+        disk.operations()
+    };
+    assert!(count > 3);
+    let mut refused = 0;
+    for at in 0..=count {
+        // Accès refusé, puis disque plein.
+        for code in [5, 112] {
+            let disk = FakeDisk::default();
+            disk.put(FILE, old);
+            disk.restart();
+            disk.break_down(Some(Breakdown {
+                at,
+                code,
+                lasts: true,
+                done_anyway: false,
+            }));
+            let is_kept = keep(&disk, Theme::Dark);
+            disk.break_down(None);
+            refused += usize::from(!is_kept);
+            // Écrit, puis illisible au moment de le vérifier : le nouveau est entier, lui aussi.
+            let is_new = theme(&disk) == Theme::Dark;
+            assert!(
+                is_new || !is_kept && disk.content(FILE).unwrap() == old,
+                "{at} {code}"
+            );
+            assert_eq!(page(&disk)["version"], 1);
+            assert!(aside(&disk).is_empty());
+        }
+    }
+    assert!(refused > 0);
+}
+
+/// Une coupure de courant rend l'ancien fichier ou le nouveau, jamais un mélange.
+#[test]
+fn une_coupure_ne_melange_rien() {
+    let old = br#"{"version":1,"theme":"light"}"#;
+    for rank in 0..40 {
+        let disk = FakeDisk::default();
+        disk.put(FILE, old);
+        disk.restart();
+        disk.crash(When::During(rank));
+        keep(&disk, Theme::Dark);
+        for disk in disk.after_reboot() {
+            assert_ne!(theme(&disk), Theme::System, "{rank}");
+        }
+    }
+}
+
+/// Les deux fenêtres partent du même fichier. La dernière gagne, et ce que l'autre a changé à côté reste.
+#[test]
+fn deux_fenetres_la_derniere_gagne() {
+    let disk = FakeDisk::default();
+    assert!(keep(&disk, Theme::Light));
+    let (one, other) = (file(), file());
+    assert_eq!(one.read(&disk), other.read(&disk));
+    assert!(one.keep(&disk, Change::Theme(Theme::Dark)));
+    let mut all = page(&disk);
+    all["grid"] = json!(true);
+    disk.put(FILE, all.to_string().as_bytes());
+    assert!(other.keep(&disk, Change::Theme(Theme::System)));
+    assert_eq!(
+        page(&disk),
+        json!({ "version": 1, "theme": "system", "grid": true })
+    );
+}
+
+/// Le vrai fil, sur le vrai disque : lire ne crée rien, et la fermeture attend le dernier choix.
+#[test]
+fn le_fil_garde_le_dernier_choix() {
+    let folder = Folder::new();
+    let folders = folder.folders();
+    let mut keepers = [(); 2].map(|()| Keeper::new(&folders));
+    assert_eq!(keepers[0].read(), Settings::default());
+    assert!(!folders.settings.exists());
+    for theme in [Theme::Dark, Theme::Light, Theme::Dark] {
+        for keeper in &mut keepers {
+            keeper.keep(Change::Theme(theme));
+        }
+    }
+    for keeper in &mut keepers {
+        keeper.finish(Duration::from_secs(30));
+    }
+    let file = SettingsFile::new(folders.settings.clone());
+    assert_eq!(file.read(&SystemDisk).theme, Theme::Dark);
+    assert!(!format!("{keepers:?} {folders:?}").contains("local"));
+}

@@ -159,6 +159,11 @@ impl Session {
         Ok(self.run(&Command::Delete { objects })?.1)
     }
 
+    /// Vrai s'il se modifie. Sinon, on le regarde seulement.
+    pub fn changes(&self) -> bool {
+        self.can_change().is_ok()
+    }
+
     /// Refuse si le schéma se regarde seulement.
     pub(crate) fn can_change(&self) -> Result<(), Refused> {
         match self.access {

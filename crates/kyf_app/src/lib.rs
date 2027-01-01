@@ -1,7 +1,9 @@
 //! La session : le schéma ouvert, ses changements, la vue et la recherche. Aucune bibliothèque d'interface ici.
 
+pub mod addresses;
 pub mod clipboard;
 pub mod details;
+pub mod display;
 pub mod exporting;
 pub mod file_texts;
 pub mod files;
@@ -11,8 +13,10 @@ pub mod import;
 mod index;
 pub mod launch;
 pub mod plan;
+pub mod review;
 pub mod samples;
 pub mod session;
+pub mod settings;
 pub mod shortcuts;
 pub mod tabs;
 pub mod texts;
@@ -21,6 +25,8 @@ pub mod trial;
 
 /// Les types d'équipement et leurs dessins, tels que la fenêtre les emploie.
 pub use kyf_catalog as catalog;
+/// Les réglages du plan.
+pub use kyf_edit::ViewSetting;
 /// Ce qui se demande à un schéma, et ce que l'action en rend.
 pub use kyf_edit::{Command, Refusal, Report};
 /// Les réglages d'un équipement, d'un port et des VLAN.
@@ -38,5 +44,4 @@ pub use kyf_layout::side as device_side;
 /// Le document, tel que la fenêtre le lit.
 pub use kyf_model as model;
 /// Le même schéma dans un fichier.
-#[cfg(feature = "export")]
 pub use kyf_render as export;
