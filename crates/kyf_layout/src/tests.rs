@@ -453,6 +453,68 @@ fn le_pont_de_chaque_support_est_d_un_seul_tenant() {
     }
 }
 
+/// Du câble au dessin, pour chaque support et chaque forme : le dernier plein s'arrête où s'arrêterait un câble continu, à
+/// moins de deux pixels de la marge.
+#[test]
+fn les_tirets_vont_jusqu_a_l_equipement() {
+    use kyf_model::LineStyle;
+    use kyf_scene::View;
+    let own = [
+        (Medium::MultiModeFiber, None),
+        (Medium::Aoc, None),
+        (Medium::FibreChannel, None),
+        (Medium::Radio, None),
+        (Medium::Virtual, None),
+        (Medium::Wan, None),
+        (Medium::HighAvailability, None),
+        (Medium::Console, None),
+        (Medium::Copper, Some(LineStyle::Dashed)),
+        (Medium::Copper, Some(LineStyle::Dotted)),
+    ];
+    for (medium, style) in own {
+        for shape in SHAPES {
+            for shift in 0..20 {
+                let far = 200.0 + 1.3 * f64::from(shift);
+                let devices = vec![device("a", "", 0.0, 0.0), device("b", "", far, 90.0)];
+                let bodies: Vec<_> = devices.iter().map(body::Body::new).collect();
+                let mut cable = link("l", "a", "b");
+                (cable.medium, cable.style, cable.shape) = (medium, style, Some(shape));
+                let document = Document::new("Bouts", devices, vec![cable]).unwrap();
+                let cables = cables(&document);
+                let (path, stroke) = (&cables[0].paths[0], &cables[0].stroke);
+                for zoom in [0.5, 1.0, 2.0, 4.0] {
+                    let view = View {
+                        zoom,
+                        origin: Point::default(),
+                    };
+                    // De loin, un vide qui ne se verrait pas est plein.
+                    let Some(dash) = view.dash(stroke) else {
+                        continue;
+                    };
+                    let mut left = [f64::MAX; 2];
+                    let zone = Rect::square(Point::default(), 1e6);
+                    path.dashes(&view.pen(stroke.width), &dash, &zone, |start, steps| {
+                        for point in std::iter::once(start).chain(steps.iter().map(|step| step.end())) {
+                            for (left, body) in left.iter_mut().zip(&bodies) {
+                                let edge = view.rect_to_screen(&body.extent);
+                                let x = (edge.min.x - point.x).max(point.x - edge.max.x).max(0.0);
+                                let y = (edge.min.y - point.y).max(point.y - edge.max.y).max(0.0);
+                                // La marge est un rectangle : dans un coin, elle se compte sur chaque axe.
+                                *left = left.min(x.max(y));
+                            }
+                        }
+                    });
+                    let most = 2.0 * zoom + 2.0;
+                    assert!(
+                        left.iter().all(|left| *left <= most),
+                        "{medium:?} {style:?} {shape:?} à {zoom} : {left:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn deux_cables_qui_se_croisent_ont_un_pont_et_un_seul() {
     let devices = vec![
