@@ -984,25 +984,40 @@ impl Session {
         self.revealed.cut = cut.collect();
     }
 
-    /// Le côté et la place à l'écran du nom de l'équipement choisi, s'il est seul et s'écrit à ce zoom.
-    pub fn name_place(&self) -> Option<(Side, Rect)> {
-        let id = self.alone()?;
-        let rank = self.plan.document().rank(id)?;
-        if self.aside.contains(&Target::Device(rank)) {
+    /// Le côté et la place à l'écran du nom de cet équipement, s'il s'écrit à ce zoom. Tant que le plan n'est pas à jour, il suit
+    /// l'équipement, déplacé ou changé de taille.
+    pub fn name_place(&self, id: &ObjectId) -> Option<(Side, Rect)> {
+        let shown = self.plan.document();
+        let rank = shown.rank(id)?;
+        let (from, to) = (shown.devices().get(rank)?, self.document.device(id)?);
+        let own = Target::Device(rank);
+        if self.aside.contains(&own) {
             return None;
         }
-        let revealed = self
-            .revealed
-            .items
-            .iter()
-            .filter(|(item, _)| *item.object == *id.as_str());
-        let revealed = revealed.filter_map(|(item, target)| match (&item.shape, target) {
-            (Shape::Label(label), Target::Device(_)) => Some(label),
-            _ => None,
-        });
-        revealed
-            .chain(self.labels_of(id))
-            .find_map(|label| Some((label.side, self.view.label(label)?.place)))
+        let revealed = self.revealed.items.iter().filter(|(_, target)| *target == own);
+        // Ses éléments à lui, et non toute la scène : des centaines d'équipements choisis le demandent à chaque image.
+        let written = self.plan.ties.written(rank).iter();
+        let written = written.filter_map(|item| self.scene().items.get(*item));
+        let labels = revealed.map(|(item, _)| item).chain(written);
+        labels
+            .filter_map(|item| match &item.shape {
+                Shape::Label(label) => Some(label),
+                _ => None,
+            })
+            .find_map(|label| {
+                let place = self.view.label(label)?.place;
+                // Plus grand, son dessin s'éloigne d'autant de son milieu, et le nom avec lui.
+                let wider = kyf_layout::side(to.size) / kyf_layout::side(from.size) - 1.0;
+                let (right, down) = match label.side {
+                    Side::Right | Side::Left => (label.anchor.x - from.position.x, 0.0),
+                    Side::Below | Side::Above => (0.0, label.anchor.y - from.position.y),
+                    Side::Center => (0.0, 0.0),
+                };
+                let x = (to.position.x - from.position.x + right * wider) * self.view.zoom;
+                let y = (to.position.y - from.position.y + down * wider) * self.view.zoom;
+                let moved = |point: Point| Point::new(point.x + x, point.y + y);
+                Some((label.side, Rect::from_points(moved(place.min), moved(place.max))))
+            })
     }
 
     /// De quel côté d'un équipement s'écrit son nom, s'il s'écrit à ce zoom.
@@ -1819,7 +1834,7 @@ mod tests {
             for id in &ids {
                 session.zoom_to(zoom, Point::default());
                 session.reveal(id);
-                let (_, place) = session.name_place().unwrap();
+                let (_, place) = session.name_place(id).unwrap();
                 let screen = Rect::from_points(Point::default(), Point::new(900.0, 700.0));
                 assert!(place.intersects(&screen), "{id:?} à {zoom}");
             }

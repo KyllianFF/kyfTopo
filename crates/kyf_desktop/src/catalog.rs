@@ -4,8 +4,8 @@ use crate::bar::{BETWEEN, EDGE, drop_down};
 use crate::drawings::Drawings;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, regular, shadow, strong};
 use crate::widgets::{
-    Button, Field, Glyph, HEIGHT, Keyed, Line, Look, announce, bound, clip_node, enter_field, focus_ring,
-    menu_title, panel_frame, scroll_style,
+    Button, Field, Glyph, HEIGHT, Keyed, Line, Look, MOST_SEARCHED, announce, bound, clip_node, enter_field,
+    focus_ring, menu_title, panel_frame, scroll_style,
 };
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Event, EventFilter, Id, Key, Modifiers, PointerButton, Rect,
@@ -244,6 +244,7 @@ impl Catalog {
         ids.push(search);
         let response = Field::new(search, NAME)
             .hint(NAME)
+            .most(MOST_SEARCHED)
             .room(32.0, 8.0)
             .arrives(arrives)
             .show(ui, palette, field, &mut self.text);

@@ -14,6 +14,7 @@ use eframe::egui::{
     self, Align2, PointerButton, Popup, Response, Stroke, Theme, ThemePreference, Ui, accesskit::Role, vec2,
 };
 use kyf_app::arrange::NAME as ARRANGE;
+use kyf_app::details::READ_ONLY;
 use kyf_app::display::NAME as DISPLAY;
 use kyf_app::file_texts;
 use kyf_app::home_texts;
@@ -482,7 +483,15 @@ impl Bars {
                     let button = match is_open {
                         Some(true) => button.open(true).expands(true).framed(),
                         Some(false) => button.open(false).expands(false),
-                        None => button,
+                        None => match does {
+                            Does::Do(action) if !state.session.allows(action) => {
+                                button.because(ui, READ_ONLY)
+                            }
+                            Does::Cables if !state.session.allows(Action::Connect) => {
+                                button.because(ui, READ_ONLY)
+                            }
+                            _ => button,
+                        },
                     };
                     let response = button.show(ui, palette);
                     match does {

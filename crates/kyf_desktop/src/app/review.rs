@@ -83,7 +83,7 @@ impl App {
         let rank = match ask {
             Ask::Close { by_key } => return self.close_review(ui, by_key, bars),
             Ask::Properties if self.open.session().selection().is_empty() => return,
-            Ask::Properties => return self.open_properties(ui),
+            Ask::Properties => return self.open_properties(ui, bars),
             Ask::Choose(rank) => rank,
         };
         self.keep_typing(ui.ctx());

@@ -176,6 +176,8 @@ pub struct App {
     leaves_review: bool,
     /// La dernière saisie que le tiroir n'a pas pu garder. Le message la cite et la copie.
     lost: String,
+    /// Le clic en cours a quitté une saisie qui n'a rien écrit.
+    gives_up: bool,
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
@@ -298,6 +300,7 @@ impl App {
             pointed: Vec::new(),
             leaves_review: false,
             lost: String::new(),
+            gives_up: false,
             carries: false,
             menu: Menu::default(),
             start: Start::default(),
@@ -405,6 +408,17 @@ impl App {
         self.rename.close();
     }
 
+    /// Le schéma se regarde seulement, peut-être depuis cette image : range ce qui servait à le modifier. Un nom ou une saisie en cours
+    /// reste à son champ, qui dira pourquoi il ne se garde pas.
+    fn lock_up(&mut self) {
+        if self.session().changes() {
+            return;
+        }
+        self.catalog.close();
+        self.insert.close();
+        self.tools.disarm(self.open.session_mut());
+    }
+
     /// Dessine une image. `work` : travail du processeur pour l'image précédente, en secondes.
     pub fn show(&mut self, ui: &mut Ui, work: Option<f32>) {
         self.given = 0;
@@ -433,6 +447,7 @@ impl App {
             return;
         }
         self.give_view_back();
+        self.lock_up();
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
         let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
@@ -478,12 +493,16 @@ impl App {
         }
         // Un clic hors du champ garde le nom, avant que le plan ne voie ce clic.
         let was_naming = self.rename.is_open();
+        let before = self.session().version();
         let named = self.rename.left(ui);
         if was_naming && !self.rename.is_open() {
             self.session_mut().go_to(None, bars.insets());
         }
         if let Some(named) = named {
             self.name(ui, named, &bars);
+        }
+        if was_naming && !self.rename.is_open() {
+            self.gives_up = self.rename.had_typed() && self.session().version() == before;
         }
         if let Some(typed) = unkept {
             self.write(typed, false, ui.ctx());
@@ -634,7 +653,7 @@ impl App {
             links: self.tools.cable().is_some(),
             reviews: self.review.is_open(),
             leaves_review: std::mem::take(&mut self.leaves_review),
-            types: self.properties.is_typing(),
+            types: self.properties.is_typing() || self.rename.is_typing(),
             legend: self.legend.is_on(),
         };
         asks.extend(bars.show(ui, &palette, &state));
@@ -656,6 +675,8 @@ impl App {
         }
         for ask in asks {
             match ask {
+                // Il défait ce qui est tapé, pas le pas d'avant.
+                Ask::Do(Action::Undo) if self.gives_up(ui.ctx()) => {}
                 Ask::Do(action) => self.act(action, &bars, ui),
                 Ask::Import => self.import(ui.ctx()),
                 Ask::Export => self.export(ui.ctx()),
@@ -943,7 +964,7 @@ impl App {
                 self.menu.open(at, self.open.session());
                 ctx.request_repaint();
             }
-            Effect::Window(Action::Properties) => self.open_properties(ui),
+            Effect::Window(Action::Properties) => self.open_properties(ui, bars),
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
             Effect::Window(Action::Find) => self.find(ctx, ""),
             Effect::Window(Action::Measures) if self.asks() => {}
@@ -1069,10 +1090,13 @@ impl App {
         };
         let session = self.open.session();
         let (mut asked, mut change) = (None, None);
-        let named = if is_free {
-            let free = between(all, bars);
+        let free = between(all, bars);
+        if is_free {
             let open = self.tools.swaps().map(|(_, side)| (side, self.ports.cuts_bar()));
             change = self.cable_bar.show(ui, palette, session, (all.min, free), open);
+        }
+        // Un équipement que l'on regarde seulement n'a pas la sienne : tout ce qu'elle a modifie.
+        let named = if is_free && session.changes() {
             let bar = self.rename.bar(ui, palette, session, (all.min, free), small);
             bar.and_then(|(named, action)| {
                 asked = action;
@@ -1316,7 +1340,7 @@ impl App {
 
     /// Ce qui se lit sur un schéma vide.
     fn start_here(&mut self, ui: &mut Ui, palette: &Palette, bars: &Bars) {
-        if !self.session().document().devices().is_empty() {
+        if !self.session().document().devices().is_empty() || !self.session().changes() {
             return;
         }
         let (width, size, below) = START;

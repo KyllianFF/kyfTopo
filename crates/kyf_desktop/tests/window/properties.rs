@@ -347,6 +347,57 @@ fn plusieurs_choisis_ne_se_reglent_pas() {
     }
 }
 
+/// Choisi puis perdu de vue, l'équipement revient quand ses propriétés s'ouvrent, et reste là quand elles se ferment.
+#[test]
+fn hors_de_la_vue_l_equipement_revient() {
+    for size in [[470.0, 540.0], [620.0, 540.0], [900.0, 700.0], [1280.0, 800.0]] {
+        for away in [
+            vec2(-3000.0, 0.0),
+            vec2(3000.0, 0.0),
+            vec2(0.0, -3000.0),
+            vec2(0.0, 3000.0),
+        ] {
+            for by_menu in [false, true] {
+                let mut window = sized(size, Sample::Siege);
+                let own = id(&window, "SW-Core");
+                window.state_mut().session_mut().select(Some(own));
+                let session = window.state_mut().session_mut();
+                session.pan_by(f64::from(away.x), f64::from(away.y));
+                settle(&mut window);
+                if by_menu {
+                    window.key_press_modifiers(Modifiers::SHIFT, Key::F10);
+                    window.run();
+                    let session = window.state_mut().session_mut();
+                    session.pan_by(f64::from(away.x), f64::from(away.y));
+                    window.run();
+                    let line = window.get_by_role_and_label(Role::MenuItem, "Propriétés").rect();
+                    click(&mut window, line.center(), Modifiers::NONE);
+                    window.run();
+                    settle(&mut window);
+                } else {
+                    alt_enter(&mut window);
+                }
+                let what = format!("{size:?} {away:?} {by_menu}");
+                let seen = |window: &Window| {
+                    let icon = places(window, "SW-Core").0;
+                    let hides = [DRAWER, TITLE_BAR, STEPS, "Commandes", "Outils"];
+                    let mut hides = hides.into_iter().filter(|name| is_shown(window, name));
+                    let is_bare = hides.all(|name| !area(window, name).intersects(icon));
+                    is_bare && window.ctx.content_rect().contains_rect(icon)
+                };
+                assert!(
+                    is_open(&window) && seen(&window),
+                    "{what} {:?}",
+                    places(&window, "SW-Core").0
+                );
+                key(&mut window, Key::Escape);
+                settle(&mut window);
+                assert!(!is_open(&window) && seen(&window), "{what} : fermé");
+            }
+        }
+    }
+}
+
 /// En bas, un résultat de recherche arrive au-dessus du tiroir, et celui-ci le montre.
 #[test]
 fn un_resultat_de_recherche_n_arrive_pas_sous_le_tiroir() {

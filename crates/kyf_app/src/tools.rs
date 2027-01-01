@@ -469,7 +469,7 @@ impl Tools {
     pub fn look(&mut self, session: &Session) {
         let has_hands = self.placing.is_some() || self.cable.is_some() || self.swap.is_some();
         let is_free = self.hand.is_none() && !has_hands;
-        if is_free && !self.is_hand() && self.run.is_none() {
+        if is_free && !self.is_hand() && self.run.is_none() && session.changes() {
             let at = self.is_over.then_some(self.at);
             self.grips.look(at, session, self.is_shown_only);
         } else {
@@ -797,7 +797,12 @@ impl Tools {
             .into_iter()
             .flatten()
             .filter(|id| session.document().rank(id).is_some());
-        devices.next_back().map_or(Effect::None, Effect::Rename)
+        match devices.next_back() {
+            None => Effect::None,
+            Some(id) => session
+                .can_change()
+                .map_or_else(Effect::Failed, |()| Effect::Rename(id)),
+        }
     }
 
     /// Où est le pointeur, s'il est sur le plan.
@@ -992,6 +997,9 @@ impl Tools {
         session: &mut Session,
         clipboard: &mut Clipboard,
     ) -> Result<Effect, Refused> {
+        if !session.allows(action) {
+            return Err(Refused::ReadOnly);
+        }
         if action != Action::Copy {
             self.swap = None;
         }

@@ -1,6 +1,6 @@
 //! Ce que le menu « Réorganiser » dit et fait. Aucune bibliothèque d'interface ici.
 
-use crate::details::quoted;
+use crate::details::{READ_ONLY, quoted};
 use crate::session::{Refused, Session};
 use crate::texts::{self, Notice, count};
 use kyf_edit::{Arrange, Command, Refusal};
@@ -14,8 +14,6 @@ pub const LINES: [(Arrange, &str); 3] = [
     (Arrange::Column, "Aligner en colonne"),
     (Arrange::Spread, "Espacer également"),
 ];
-/// Quand le schéma ne se modifie pas.
-pub const LOCKED: &str = "Ce schéma est en lecture seule.";
 /// Quand il n'y a pas de quoi aligner.
 const NONE: &str = "Choisissez d'abord deux équipements, ou trois pour espacer.";
 /// Quand il n'y a pas de quoi espacer.
@@ -37,7 +35,7 @@ pub fn title(devices: usize) -> Option<String> {
 /// Pourquoi cette ligne ne sert pas, avec tant d'équipements choisis. `None` : elle sert.
 pub fn why(how: Arrange, devices: usize, changes: bool) -> Option<&'static str> {
     if !changes {
-        Some(LOCKED)
+        Some(READ_ONLY)
     } else if devices >= how.least() {
         None
     } else if devices < Arrange::Row.least() {
@@ -226,7 +224,7 @@ mod tests {
             assert_eq!(why(Arrange::Row, devices, true), row);
             assert_eq!(why(Arrange::Column, devices, true), row);
             assert_eq!(why(Arrange::Spread, devices, true), spread);
-            assert_eq!(why(Arrange::Spread, devices, false), Some(LOCKED));
+            assert_eq!(why(Arrange::Spread, devices, false), Some(READ_ONLY));
         }
         assert_eq!(title(1), None);
         assert_eq!(title(3).unwrap(), "Les 3 équipements choisis");
