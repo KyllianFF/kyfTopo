@@ -344,7 +344,6 @@ impl Properties {
             Note::new(Tone::Plain, details::NO_PORTS.to_owned()).show(ui, see.palette);
         } else {
             if let Some(front) = &seen.front {
-                ui.add_space(ROWS);
                 self.front(ui, see, &key, (front, &seen.list.lines));
             }
             if count > FEW_PORTS {

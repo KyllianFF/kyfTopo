@@ -63,6 +63,28 @@ fn le_numero_donne_la_place() {
     );
 }
 
+/// 0 est au-dessus de 1 si la série compte depuis 0, donc finit par un impair. Sinon, il passe devant, et les impairs restent en haut.
+#[test]
+fn un_port_0_ne_retourne_pas_les_rangees() {
+    for last in [23, 47] {
+        let found = rows(&of(&series("0/", 0..=last)), 0);
+        assert!(found[0].starts_with("0 2 4 6 8 10 | 12"), "{found:?}");
+        assert!(found[1].starts_with("1 3 5 7 9 11 | 13"), "{found:?}");
+    }
+    let front = of(&series("1/", 0..=16));
+    assert_eq!(
+        rows(&front, 0),
+        ["0 | 1 3 5 7 9 11 | 13 15", ". | 2 4 6 8 10 12 | 14 16"]
+    );
+    let small = of(&series("1/", 0..=8));
+    assert_eq!(
+        (small.series[0].rows, &*rows(&small, 0)[0]),
+        (1, "0 | 1 2 3 4 5 6 7 8")
+    );
+    assert_eq!(rows(&of(&series("1/", 0..=6)), 0)[0], "0 1 2 3 4 5 6");
+    assert_eq!(rows(&of(&names(&["1/0", "1/24"])), 0), ["0 | .", ". | 24"]);
+}
+
 #[test]
 fn chaque_serie_a_son_bloc() {
     let all = [
@@ -122,7 +144,7 @@ fn jusqu_a_huit_une_seule_rangee() {
     assert_eq!(one(&series("0/", 0..=7)), "0 1 2 3 4 5 6 7");
     assert_eq!(one(&names(&["1/1", "1/2", "1/8"])), "1 2 . . . . . 8");
     assert_eq!(one(&series("GigabitEthernet", 1..=5)), "1 2 3 4 5");
-    for names in [series("1/", 1..=9), series("0/", 0..=8), series("1/", 7..=9)] {
+    for names in [series("1/", 1..=9), series("0/", 0..=9), series("1/", 7..=9)] {
         assert_eq!(of(&names).series[0].rows, 2, "{names:?}");
     }
     // Six ports qui restent d'un switch de 24.
