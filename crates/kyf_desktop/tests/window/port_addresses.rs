@@ -1,7 +1,7 @@
 //! L'onglet Réseau du tiroir : les adresses des ports, et la liste qui en ajoute une.
 
 use super::add::{letters, message};
-use super::modify::{click, focused, names_chosen, release};
+use super::modify::{at, click, focused, names_chosen, release};
 use super::ports::{id, key};
 use super::properties::{
     DRAWER, alt_enter, device, enter, is_open, many, retype, said, show, sized, tab, undo, value, wide,
@@ -9,6 +9,7 @@ use super::properties::{
 use super::*;
 use kyf_app::Command;
 use kyf_app::model::Document;
+use kyf_app::session::Session;
 
 const ADD: &str = "Donner une adresse à un port…";
 const FILTER: &str = "Filtrer les ports";
@@ -64,6 +65,216 @@ fn rows(window: &Window) -> Vec<String> {
     let all = all.filter_map(|node| node.accesskit_node().label());
     all.filter_map(|name| Some(name.strip_prefix("Adresse du port ")?.to_owned()))
         .collect()
+}
+
+/// Ctrl+Tab, et le temps d'arriver.
+fn other_tab(window: &mut Window) {
+    window.key_press_modifiers(Modifiers::COMMAND, Key::Tab);
+    window.run();
+    settle(window);
+}
+
+/// Deux schémas du même modèle ont les mêmes équipements et les mêmes ports : le champ de l'un n'est pas celui de l'autre.
+fn leaves_with_its_tab(name: &str) {
+    let mut window = sized([1280.0, 800.0], Sample::Empty);
+    for _ in 0..2 {
+        start_model(&mut window, Sample::Siege);
+        settle(&mut window);
+        let core = id(&window, "SW-Core");
+        window.state_mut().session_mut().select(Some(core));
+        window.run();
+    }
+    network(&mut window, "SW-Core");
+    match name {
+        "Nom" => {
+            tab(&mut window, "Général");
+            enter(&mut window, name);
+        }
+        "Adresse de gestion" => enter(&mut window, name),
+        _ => {
+            press(&mut window, ADD);
+            letters(&mut window, "1/7");
+            key(&mut window, Key::Enter);
+        }
+    }
+    window.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    window.run();
+    letters(&mut window, "10.1.1.1");
+    assert_eq!(focused(&window).as_deref(), Some(name));
+    other_tab(&mut window);
+    let before = window.state().session().document().clone();
+    assert!(
+        device(&window, "SW-Core")
+            .interfaces
+            .iter()
+            .all(|port| port.address.is_none())
+    );
+    assert!(is_open(&window), "{name}");
+    assert_eq!(rows(&window), Vec::<String>::new(), "{name}");
+    assert_ne!(focused(&window).as_deref(), Some(name));
+    letters(&mut window, "8");
+    key(&mut window, Key::Enter);
+    assert!(*window.state().session().document() == before, "{name}");
+    assert_eq!(rows(&window), Vec::<String>::new(), "{name}");
+    // L'autre schéma a gardé ce qui y était tapé.
+    other_tab(&mut window);
+    assert!(*window.state().session().document() != before, "{name}");
+}
+
+#[test]
+fn changer_d_onglet_quitte_le_nom() {
+    leaves_with_its_tab("Nom");
+}
+
+#[test]
+fn changer_d_onglet_quitte_l_adresse_de_gestion() {
+    leaves_with_its_tab("Adresse de gestion");
+}
+
+#[test]
+fn changer_d_onglet_quitte_l_adresse_d_un_port() {
+    leaves_with_its_tab("Adresse du port 1/7");
+}
+
+/// La croix non plus : Entrée retirerait l'adresse de l'autre schéma.
+#[test]
+fn changer_d_onglet_quitte_la_croix() {
+    let mut window = sized([1280.0, 800.0], Sample::Empty);
+    for _ in 0..2 {
+        start_model(&mut window, Sample::Siege);
+        settle(&mut window);
+        give(&mut window, "SW-Core", "1/5", "10.0.254.1");
+        network(&mut window, "SW-Core");
+    }
+    window.get_by_role_and_label(Role::Button, &cross("1/5")).focus();
+    window.run();
+    other_tab(&mut window);
+    assert_ne!(focused(&window), Some(cross("1/5")));
+    key(&mut window, Key::Enter);
+    assert!(written(&window, "SW-Core", "1/5").is_some());
+}
+
+/// La liste ouverte ne suit pas non plus : ses ports sont ceux de l'autre schéma.
+#[test]
+fn changer_d_onglet_ferme_la_liste() {
+    let mut window = sized([1280.0, 800.0], Sample::Empty);
+    for _ in 0..2 {
+        start_model(&mut window, Sample::Siege);
+        settle(&mut window);
+        network(&mut window, "SW-Core");
+    }
+    press(&mut window, ADD);
+    assert!(filters(&window));
+    other_tab(&mut window);
+    assert!(!filters(&window) && window.query_by_label(FILTER).is_none());
+}
+
+/// Ce qui est tapé n'écrirait rien : « Annuler » l'abandonne, et ne défait pas le pas d'avant.
+#[test]
+fn annuler_une_saisie_qui_n_ecrit_rien() {
+    for by_reader in [false, true] {
+        for (name, text) in [("Adresse du port 1/5", "10.0.254.1 "), ("Nom", "")] {
+            let mut window = wide();
+            give(&mut window, "SW-Core", "1/5", "10.0.254.1");
+            let before = window.state().session().document().clone();
+            network(&mut window, "SW-Core");
+            if name == "Nom" {
+                tab(&mut window, "Général");
+            }
+            enter(&mut window, name);
+            window.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            window.run();
+            key(&mut window, Key::Backspace);
+            if !text.is_empty() {
+                letters(&mut window, text);
+            }
+            let click = |window: &mut Window| {
+                if by_reader {
+                    window
+                        .get_by_role_and_label(Role::Button, "Annuler")
+                        .click_accesskit();
+                    window.run();
+                } else {
+                    press(window, "Annuler");
+                }
+            };
+            click(&mut window);
+            assert!(
+                *window.state().session().document() == before,
+                "{name} {by_reader}"
+            );
+            let shown = value(&window, name);
+            assert_eq!(shown, if name == "Nom" { "SW-Core" } else { "10.0.254.1" });
+            // Plus rien n'est en cours : il défait le pas d'avant.
+            click(&mut window);
+            assert_eq!(written(&window, "SW-Core", "1/5"), None, "{name} {by_reader}");
+        }
+    }
+}
+
+/// Un texte énorme collé dans un filtre n'y entre pas en entier : la fenêtre se figerait.
+#[test]
+fn les_filtres_ont_une_limite() {
+    let mut window = wide();
+    network(&mut window, "SW-Core");
+    press(&mut window, ADD);
+    window.event(Event::Paste("a".repeat(100_000)));
+    window.run();
+    assert_eq!(value(&window, FILTER).chars().count(), 80);
+    // Le menu des ports d'un câble, puis la recherche.
+    for (is_menu, name) in [(true, FILTER), (false, "Chercher un équipement")] {
+        let mut window = wide();
+        if is_menu {
+            letters(&mut window, "c");
+            let place = at(&window, "SW-Core");
+            click(&mut window, place, Modifiers::NONE);
+        } else {
+            window.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        }
+        window.run();
+        if is_menu {
+            letters(&mut window, "1");
+        }
+        assert_eq!(focused(&window).as_deref(), Some(name));
+        window.event(Event::Paste("1".repeat(100_000)));
+        window.run();
+        assert_eq!(value(&window, name).chars().count(), 80, "{name}");
+    }
+}
+
+/// Un signe du fichier qui retournerait le texte ne se voit pas dans une adresse. Entrer dans son champ et en sortir n'écrit rien.
+#[test]
+fn une_adresse_du_fichier_se_montre_sans_signe_cache() {
+    let mut window = wide();
+    let mut devices = window.state().session().document().devices().to_vec();
+    let own = devices.iter_mut().find(|one| one.name == "SW-Core").unwrap();
+    own.address = Some("10.0.99.1\u{202e}/24".to_owned());
+    own.interfaces[0].address = Some("10.0.0.1\u{202e}9".to_owned());
+    let port = field(&own.interfaces[0].name);
+    let document = Document::new("Signes", devices, Vec::new()).unwrap();
+    *window.state_mut().session_mut() = Session::new(document);
+    settle(&mut window);
+    let before = window.state().session().document().clone();
+    network(&mut window, "SW-Core");
+    for (name, shown) in [
+        ("Adresse de gestion", "10.0.99.1/24"),
+        (port.as_str(), "10.0.0.19"),
+    ] {
+        assert_eq!(value(&window, name), shown);
+        enter(&mut window, name);
+        key(&mut window, Key::Tab);
+    }
+    assert!(*window.state().session().document() == before);
+}
+
+/// Les textes dessinés.
+pub(crate) fn drawn(window: &Window) -> Vec<String> {
+    let shapes = window.output().shapes.iter();
+    let texts = shapes.filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+        _ => None,
+    });
+    texts.collect()
 }
 
 /// Vrai si ce qui se tape va au filtre. Le lecteur d'écran, lui, suit la ligne retenue.
@@ -482,18 +693,92 @@ fn long_names(window: &mut Window) {
 fn un_nom_de_port_trop_long_garde_sa_fin() {
     let mut window = wide();
     long_names(&mut window);
-    let shapes = window.output().shapes.iter();
-    let drawn: Vec<String> = shapes
-        .filter_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
-            _ => None,
-        })
-        .collect();
+    let drawn = drawn(&window);
     for end in ["1/0/1", "1/0/2", "1/0/3"] {
         let is_short = |text: &&String| text.starts_with("Giga") && text.contains('…') && text.ends_with(end);
         assert!(drawn.iter().any(|text| is_short(&text)), "{end} {drawn:?}");
     }
-    assert!(window.query_by_label(&field("GigabitEthernet1/0/2")).is_some());
+    let name = "GigabitEthernet1/0/2";
+    let row = window.get_by_label(&field(name)).rect();
+    assert!(window.query_by_label(&cross(name)).is_some());
+    // La bulle dit le nom entier.
+    assert!(!drawn.contains(&name.to_owned()));
+    window.event(Event::PointerMoved(pos2(row.left() - 40.0, row.center().y)));
+    window.run_steps(60);
+    assert!(super::port_addresses::drawn(&window).contains(&name.to_owned()));
+}
+
+/// En bas d'une fenêtre étroite, il y a la place du nom entier, et le champ garde la sienne. De côté, des noms courts ne la prennent pas.
+#[test]
+fn la_colonne_des_noms_prend_la_place_qu_il_y_a() {
+    let mut window = sized([470.0, 540.0], Sample::Siege);
+    long_names(&mut window);
+    let name = "GigabitEthernet1/0/2";
+    assert!(drawn(&window).contains(&name.to_owned()), "{:?}", drawn(&window));
+    let wide_row = window.get_by_label(&field(name)).rect();
+    assert!(wide_row.width() >= 160.0, "{wide_row:?}");
+    let mut short = sized([470.0, 540.0], Sample::Siege);
+    give(&mut short, "SW-Core", "1/3", "10.0.253.1/30");
+    network(&mut short, "SW-Core");
+    let short_row = short.get_by_label(&field("1/3")).rect();
+    assert!(short_row.left() < wide_row.left() && short_row.width() > wide_row.width());
+}
+
+/// La liste s'ouvre vers le bas dès que quatre lignes y tiennent, sinon vers le haut. Elle se réduit à ce que le filtre trouve, et le champ
+/// du filtre ne bouge pas.
+#[test]
+fn la_liste_se_reduit_sans_bouger_le_filtre() {
+    for (size, rows, is_below) in [
+        ([470.0, 540.0], 3, false),
+        ([620.0, 540.0], 3, false),
+        ([620.0, 540.0], 0, true),
+        ([900.0, 700.0], 3, true),
+        ([1280.0, 800.0], 3, true),
+    ] {
+        let mut window = sized(size, Sample::Siege);
+        network(&mut window, "SW-Core");
+        let all = [("1/7", "10.0.254.1"), ("1/6", "10.0.10.101"), ("1/24", "abc")];
+        for (port, address) in all.into_iter().take(rows) {
+            give(&mut window, "SW-Core", port, address);
+        }
+        // Le bouton peut être plus bas que le bord : il vient sous les yeux avec sa liste, et y reste.
+        window.get_by_role_and_label(Role::Button, ADD).click_accesskit();
+        window.run();
+        settle(&mut window);
+        let button = window.get_by_role_and_label(Role::Button, ADD).rect();
+        assert!(
+            window.ctx.content_rect().contains_rect(button),
+            "{size:?} {button:?}"
+        );
+        let filter = |window: &Window| window.get_by_role_and_label(Role::TextInput, FILTER).rect();
+        let list = |window: &Window| {
+            let list = window.get_by_role_and_label(Role::ListBox, "Adresses des ports");
+            list.rect()
+        };
+        let (place, whole) = (filter(&window), list(&window));
+        assert_eq!(
+            whole.top() > button.bottom(),
+            is_below,
+            "{size:?} {whole:?} {button:?}"
+        );
+        assert!(whole.height() >= 4.0 * 30.0, "{size:?} {whole:?}");
+        assert!(
+            window.ctx.content_rect().contains_rect(whole),
+            "{size:?} {whole:?}"
+        );
+        if !is_below {
+            assert!(whole.bottom() <= button.top(), "{whole:?} {button:?}");
+        }
+        for (text, lines) in [("etage", 2.0), ("2", 1.0), ("zzz", 1.0)] {
+            letters(&mut window, text);
+            window.run();
+            settle(&mut window);
+            assert_eq!(filter(&window), place, "{size:?} {text}");
+            assert_eq!(window.get_by_role_and_label(Role::Button, ADD).rect(), button);
+            assert_eq!(list(&window).height(), lines * 30.0, "{size:?} {text}");
+            assert_eq!(list(&window).top(), whole.top(), "{size:?} {text}");
+        }
+    }
 }
 
 /// Ctrl+Y dans un champ intact rétablit le schéma, comme Ctrl+Z l'annule.

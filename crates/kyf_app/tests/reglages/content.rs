@@ -406,5 +406,16 @@ fn les_phrases_d_un_port_le_nomment() {
     assert_eq!(details::also_on_port("1/2"), "Aussi sur le port 1/2.");
     assert_eq!(details::also_on_port(" "), "Aussi sur le port sans nom.");
     assert_eq!(details::address_of_port("1/2"), "Adresse du port 1/2");
+    assert_eq!(details::address_of_port(""), "Adresse du port sans nom");
+    // Entier pour le lecteur d'écran, sur une seule ligne.
+    let long = "GigabitEthernet1/0/24 de la pile du deuxième étage";
+    assert_eq!(
+        details::address_of_port(&format!("{long}\n")),
+        format!("Adresse du port {long}")
+    );
+    assert_eq!(
+        details::remove_address(long),
+        format!("Retirer l'adresse de {long}")
+    );
     assert_eq!(details::address_removed("1/2"), "Adresse du port 1/2 retirée.");
 }

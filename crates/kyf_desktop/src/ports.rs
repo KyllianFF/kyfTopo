@@ -8,8 +8,8 @@ use crate::cables;
 use crate::catalog::is_repeated;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
 use crate::widgets::{
-    Button, Field, Glyph, HEIGHT, Look, announce, bound, clip_node, enter_field, focus_ring, panel_frame,
-    written,
+    Button, Field, Glyph, HEIGHT, Look, MOST_SEARCHED, announce, bound, clip_node, enter_field, focus_ring,
+    panel_frame, written,
 };
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, Id, Key, Modifiers,
@@ -556,6 +556,7 @@ impl Ports {
         ids.push(filter);
         let field = Field::new(filter, "Filtrer les ports")
             .hint(FILTER)
+            .most(MOST_SEARCHED)
             .arrives(arrives)
             .show(ui, palette, field, &mut self.text);
         if before.is_some_and(|before| before == self.text) {

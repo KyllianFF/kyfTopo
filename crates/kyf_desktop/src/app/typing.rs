@@ -8,7 +8,7 @@ use crate::rename::Named;
 use crate::theme::Palette;
 use eframe::egui::{Context, Event, Key, Ui};
 use kyf_app::details;
-use kyf_app::model::ObjectId;
+use kyf_app::model::{ObjectId, one_line};
 use kyf_app::plan::Version;
 use kyf_app::session::Refused;
 use kyf_app::texts;
@@ -45,11 +45,23 @@ impl App {
 
     /// Les touches et le clic qui quittent un champ du tiroir, avant que le plan ne les voie.
     pub(super) fn type_on(&mut self, ui: &Ui) {
+        let (is_pressed, is_held) = ui.input(|input| {
+            let pointer = &input.pointer;
+            (
+                pointer.any_pressed(),
+                pointer.any_down() || pointer.any_released(),
+            )
+        });
+        self.gives_up &= is_held;
+        let before = self.session().version();
         let Some((typed, field, then)) = self.properties.listen(ui.ctx()) else {
             return;
         };
         ui.ctx().request_repaint();
         let is_kept = typed.is_none_or(|typed| self.write(typed, then == Then::Stay, ui.ctx()));
+        if is_pressed && then == Then::Leave {
+            self.gives_up = self.properties.had_typed() && self.session().version() == before;
+        }
         match then {
             Then::Stay if is_kept => {
                 if let Some(field) = field {
@@ -59,6 +71,13 @@ impl App {
             Then::Plan => self.leave_properties(ui, true),
             Then::Stay | Then::Leave => {}
         }
+    }
+
+    /// Vrai si « Annuler » n'a qu'à abandonner la saisie en cours, qui n'écrit rien. Un lecteur d'écran appuie sans quitter le champ.
+    pub(super) fn gives_up(&mut self, ctx: &Context) -> bool {
+        let (is_typing, before) = (self.properties.is_typing(), self.session().version());
+        self.keep_field(ctx);
+        std::mem::take(&mut self.gives_up) || is_typing && self.session().version() == before
     }
 
     /// Un clic sur un équipement ouvre le tiroir.
@@ -235,9 +254,9 @@ impl App {
                 details::Field::Name => document.device(&typed.device).map(|device| device.name.clone()),
                 details::Field::PortAddress(port) => own().and_then(|own| {
                     let one = own.port_addresses.iter().find(|one| one.port == port)?;
-                    Some(one.address.to_owned())
+                    Some(one_line(one.address))
                 }),
-                _ => own().and_then(|own| own.address.map(str::to_owned)),
+                _ => own().and_then(|own| own.address.map(one_line)),
             };
             self.properties.refuse(typed, value.unwrap_or_default(), why);
         } else {
