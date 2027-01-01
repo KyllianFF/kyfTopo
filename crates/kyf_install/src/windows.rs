@@ -2,9 +2,9 @@
 
 use crate::install::write_new;
 use crate::place::whole;
-use crate::remove::RELAY_NAME;
+use crate::remove::relay_name;
 use crate::{Data, Engine, Machine, Others, Places, Scope, Stop};
-use kyf_storage::{Cause, Disk, Fault, SystemDisk, temporary};
+use kyf_storage::{Cause, Disk, Fault, Identity, SystemDisk};
 use kyf_windows::{Hive, Raw, Turn};
 use std::ffi::OsString;
 use std::fs::File;
@@ -46,6 +46,10 @@ impl Machine for SystemMachine {
 
     fn keep_folder(&self, folder: &Path) -> Result<File, Fault> {
         Ok(kyf_windows::hold_folder(folder)?)
+    }
+
+    fn unlock(&self, path: &Path, known: Identity) -> Result<(), Fault> {
+        Ok(kyf_windows::unlock_file(path, (known.volume, known.file))?)
     }
 
     fn hold(&self, program: &Path) -> Result<Option<File>, Fault> {
@@ -128,9 +132,9 @@ pub fn relay(more: impl IntoIterator<Item = OsString>) -> Result<(), Fault> {
         _ => Fault::new(Cause::Refused),
     })?;
     let (bytes, guard) = SystemDisk.read(&own)?;
-    let drawn: String = temporary().chars().skip(".ecriture-".len()).take(6).collect();
-    let [start, end] = RELAY_NAME;
-    let copy = programs.folder.join(format!("{start}{drawn}{end}"));
+    // Une copie d'avant a pu rester, si elle a été arrêtée net.
+    engine.sweep_relays(&programs.folder);
+    let copy = programs.folder.join(relay_name(&bytes));
     write_new(&engine, &copy, &bytes)?;
     drop(guard);
     // À partir d'ici, elle s'efface même si elle ne se lance pas.
@@ -161,7 +165,7 @@ pub fn relay(more: impl IntoIterator<Item = OsString>) -> Result<(), Fault> {
 ///
 /// # Errors
 /// Elle ne se relance pas. Si seuls les témoins manquent, le retrait se fait quand même ; la copie reste alors dans le dossier des
-/// programmes, et la prochaine installation la retire.
+/// programmes, et le prochain passage de l'installateur ou du désinstallateur la retire.
 pub fn stand_guard(words: impl IntoIterator<Item = OsString>) -> Result<Option<i32>, Fault> {
     let places = SystemMachine.places().ok_or(Fault::new(Cause::Missing))?;
     let _ = kyf_windows::vanish_after_exit(&places.windows);
@@ -171,6 +175,8 @@ pub fn stand_guard(words: impl IntoIterator<Item = OsString>) -> Result<Option<i
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()?;
-    Ok(done.code())
+        .status();
+    // Le dernier geste : Windows ne l'efface que si cette ouverture lui survit assez.
+    let _ = kyf_windows::outlast_exit(&places.windows);
+    Ok(done?.code())
 }

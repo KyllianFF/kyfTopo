@@ -130,7 +130,6 @@ mod tests {
         assert!(shortcut_target(&file).is_err());
         std::fs::write(&file, b"pas un raccourci").unwrap();
         assert!(shortcut_target(&file).is_err());
-        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// Chez GitHub seulement : il écrit un vrai raccourci, dans un dossier d'essai.
@@ -144,6 +143,5 @@ mod tests {
         );
         write_shortcut(&link, &program).unwrap();
         assert_eq!(shortcut_target(&link).unwrap(), Some(program));
-        std::fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -61,7 +61,7 @@ pub use icon::set_icon;
 #[cfg(windows)]
 pub use install::{
     Turn, free_space, hold_folder, hold_own_program, hold_program, make_private_folder, open_to_vanish,
-    take_turn, vanish_after_exit,
+    outlast_exit, take_turn, vanish_after_exit,
 };
 #[cfg(windows)]
 pub use libraries::only_system_libraries;
@@ -79,4 +79,4 @@ pub use shortcut::{shortcut_target, write_shortcut};
 #[cfg(windows)]
 pub use title_bar::{Area, Hover, TitleBar, Zones};
 #[cfg(windows)]
-pub use trash::{erase_file, has_other_name, recycle, restore, show_in_folder};
+pub use trash::{erase_file, has_other_name, recycle, restore, show_in_folder, unlock_file};

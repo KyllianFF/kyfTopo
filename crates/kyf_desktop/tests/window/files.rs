@@ -167,8 +167,55 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let name = self.0.file_name().unwrap().to_string_lossy();
         assert!(name.starts_with(PREFIX));
-        let _ = std::fs::remove_dir_all(&self.0);
+        // Un fil qui finit, ou un antivirus, y tient parfois encore un fichier.
+        let mut tries = 0;
+        while let Err(error) = std::fs::remove_dir_all(&self.0) {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return;
+            }
+            tries += 1;
+            if tries == 40 {
+                let why = format!("dossier d'essai resté : {} ({error})", self.0.display());
+                // Un essai déjà en échec garde sa propre raison.
+                assert!(std::thread::panicking(), "{why}");
+                eprintln!("{why}");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
+}
+
+/// Un fichier encore tenu retarde le nettoyage. S'il ne se libère pas, l'essai échoue au lieu de laisser son dossier sans le dire.
+#[cfg(windows)]
+#[test]
+fn un_dossier_d_essai_ne_reste_pas_sans_le_dire() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let hold = |folder: &Folder| {
+        let path = folder.at("tenu");
+        std::fs::write(&path, b"a").unwrap();
+        let share_read = 1;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share_read)
+            .open(path)
+            .unwrap()
+    };
+    let folder = Folder::new();
+    let (place, held) = (folder.0.clone(), hold(&folder));
+    let later = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    drop(folder);
+    later.join().unwrap();
+    assert!(!place.exists());
+    let folder = Folder::new();
+    let (place, held) = (folder.0.clone(), hold(&folder));
+    let cleaning = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(folder)));
+    drop(held);
+    std::fs::remove_dir_all(place).unwrap();
+    assert!(cleaning.is_err());
 }
 
 /// Ce qui se fait attendre au lancement.

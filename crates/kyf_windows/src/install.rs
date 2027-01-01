@@ -201,12 +201,13 @@ pub fn open_to_vanish(path: &Path) -> io::Result<File> {
 /// Combien de programmes de Windows tiennent l'ouverture l'un après l'autre. Avec un seul, il en restait trois sur sept cents.
 const WITNESSES: usize = 3;
 
-/// Dans le programme lancé avec [`open_to_vanish`] : fait tenir cette ouverture un instant de plus que lui. Windows n'efface pas un
-/// programme dont l'ouverture se ferme pendant qu'il s'arrête.
+/// Dans le programme lancé avec [`open_to_vanish`], dès son début : fait tenir cette ouverture un instant de plus que lui. C'est le filet,
+/// s'il est arrêté net ; s'il finit de lui-même, il appelle aussi [`outlast_exit`]. Windows n'efface pas un programme dont l'ouverture se
+/// ferme pendant qu'il s'arrête.
 ///
-/// C'est `sort.exe`, de System32, qui la tient : sans argument, sans fenêtre, il lit un tuyau où rien ne vient, et s'arrête après nous.
-/// Un programme qui occupe beaucoup de mémoire met plus longtemps à s'arrêter que lui : celui qui appelle ceci doit rester léger, et
-/// laisser le gros du travail à un programme qu'il attend. `windows` : le dossier de Windows.
+/// C'est `sort.exe`, de System32, qui la tient : sans argument, sans fenêtre, il lit un tuyau où rien ne vient, et s'arrête après nous,
+/// de quelques millisecondes. Un programme qui occupe beaucoup de mémoire met plus longtemps à s'arrêter : celui qui appelle ceci doit
+/// rester léger, et laisser le gros du travail à un programme qu'il attend. `windows` : le dossier de Windows.
 ///
 /// # Errors
 /// Il ne se lance pas. Le programme restera sur le disque.
@@ -231,6 +232,29 @@ pub fn vanish_after_exit(windows: &Path) -> io::Result<()> {
     }
     // Ce bout du premier tuyau se ferme quand nous nous arrêtons, et pas avant. Chacun finit alors après celui d'avant.
     std::mem::forget(ours);
+    Ok(())
+}
+
+/// Dans le même programme, juste avant qu'il s'arrête : fait tenir l'ouverture encore un moment. Windows garde l'image d'un programme un
+/// instant après sa mort. Si l'ouverture se ferme à ce moment, l'effacement est refusé, et personne ne réessaie.
+///
+/// C'est `net.exe`, de System32, sans argument : il écrit son aide, que personne ne lit, et s'arrête. rustup fait de même. Mesures et
+/// limites : `docs/adr/0024-moteur-d-installation.md`. `windows` : le dossier de Windows.
+///
+/// # Errors
+/// Il ne se lance pas. Il reste les témoins de [`vanish_after_exit`].
+pub fn outlast_exit(windows: &Path) -> io::Result<()> {
+    let system = windows.join("System32");
+    Command::new(system.join("net.exe"))
+        .current_dir(&system)
+        // Rien de ce que kyfTopo a reçu ne change ce qu'il charge ou ce qu'il fait.
+        .env_clear()
+        .env("SystemRoot", windows)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
     Ok(())
 }
 

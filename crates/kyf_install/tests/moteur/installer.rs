@@ -121,10 +121,17 @@ fn une_version_plus_ancienne_est_refusee_et_la_meme_repare() {
     );
     assert_eq!(world.photo(), before);
     world.put(&usual().join("kyftopo.exe"), b"abime");
-    assert_eq!(
-        install(&world, &NEW, &everything()).unwrap().before,
-        Situation::Same
-    );
+    let done = install(&world, &NEW, &everything()).unwrap();
+    assert_eq!(done.before, Situation::Same);
+    // Il n'est plus tel que nous l'avions posé : peut-être à quelqu'un. Il est gardé à côté, et c'est la seule différence.
+    assert_eq!(done.kept, [Kept::Aside(Object::File(Item::Program))]);
+    let aside = world.disk.names();
+    let aside = aside.iter().filter(|name| name.contains("/mis-de-cote-"));
+    let aside: Vec<_> = aside.filter_map(|name| Path::new(name).file_name()).collect();
+    let [aside] = aside[..] else { panic!("{aside:?}") };
+    let aside = usual().join(aside);
+    assert_eq!(world.content(&aside).unwrap(), b"abime");
+    world.disk.remove(&aside).unwrap();
     assert_eq!(world.photo(), before);
 }
 

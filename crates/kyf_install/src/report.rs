@@ -68,8 +68,13 @@ pub enum Stop {
     /// redemander. Rien n'a changé. Il y en a maintenant autant.
     Drafts(usize),
     /// kyfTopo est installé, mais son inventaire ne se lit plus : on ne sait plus reconnaître ses fichiers. Rien n'a changé, et une seconde
-    /// installation n'est pas faite. Le retrait enlève ses raccourcis et son entrée, et laisse ses fichiers ; ensuite, on peut réinstaller.
+    /// installation n'est pas faite. Le retrait de ce dossier ([`crate::Engine::location`]) enlève ses raccourcis et son entrée, et laisse
+    /// ses fichiers. Ensuite on peut réinstaller, même là : ils y sont gardés à côté ([`Kept::Aside`]).
     Damaged,
+    /// kyfTopo est installé dans un dossier que l'on ne peut pas atteindre, sur un disque débranché par exemple. Rien n'a changé, et une
+    /// seconde installation n'est pas faite. Le rebrancher ; ou retirer ce dossier ([`crate::Engine::location`]) : ses raccourcis et son
+    /// entrée partent, ses fichiers restent sur ce disque, et l'on peut réinstaller ailleurs.
+    Away,
     /// kyfTopo n'est pas installé ici.
     NotInstalled,
     /// Pour tous les comptes : pas encore.
@@ -135,9 +140,12 @@ pub enum Kept {
     Desktop,
     /// Un autre programme ouvre déjà les `.kyftopo`.
     OwnFiles,
+    /// À l'installation, un fichier que nous n'avions pas posé portait ce nom. Il est gardé dans le même dossier, sous son nom précédé de
+    /// `mis-de-cote-` et de six signes.
+    Aside(Object),
     /// Au retrait, un fichier de ce nom n'est pas celui que nous avions posé.
     File(Item),
-    /// Au retrait, le dossier contient autre chose.
+    /// Au retrait, le dossier contient autre chose, ou ne peut pas être atteint ([`Stop::Away`]).
     Folder,
     /// Au retrait, une partie des réglages, versions ou copies de reprise. Tout, si leur dossier est un lien
     /// ([`crate::PersonalData::is_elsewhere`]).

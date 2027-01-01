@@ -2,7 +2,9 @@
 //!
 //! Un fichier se défait par ce qu'il est, jamais par son seul nom : celui qu'un autre a mis entre-temps à sa place reste.
 
+use crate::entries::LOCATION;
 use crate::install::{put, swap, write_new};
+use crate::inventory::INVENTORY;
 use crate::{Data, Engine, Machine};
 use kyf_storage::{Cause, Disk, Fault, Identity, Look, temporary};
 use std::path::{Path, PathBuf};
@@ -36,6 +38,17 @@ pub(crate) enum Undo {
     },
 }
 
+impl Undo {
+    /// Ce qui dit où est kyfTopo, et ce qui peut être là.
+    fn is_trace(&self) -> bool {
+        match self {
+            Self::Placed { path, .. } => path.ends_with(INVENTORY),
+            Self::Value { name, .. } => *name == LOCATION,
+            _ => false,
+        }
+    }
+}
+
 /// Ce que portait un de nos noms.
 pub(crate) enum Before {
     Nothing,
@@ -52,12 +65,16 @@ pub(crate) enum Before {
 }
 
 impl<D: Disk, M: Machine> Engine<'_, D, M> {
-    /// Défait tout, du dernier au premier, sauf les dossiers ([`Engine::undo_folders`]). L'inventaire est donc le dernier fichier à bouger :
-    /// si cela s'arrête au milieu, il dit encore tout ce qui peut être là. Faux si quelque chose a résisté.
+    /// Défait tout, du dernier au premier, sauf les dossiers ([`Engine::undo_folders`]). Faux si quelque chose a résisté.
+    ///
+    /// L'inventaire et l'adresse du dossier sont les derniers. Ils restent si quelque chose a résisté, ou si cela s'arrête au milieu :
+    /// relancer l'installateur ou le retrait retrouve alors tout, et le finit.
     pub(crate) fn undo(&self, journal: &[Undo]) -> bool {
         let mut is_restored = true;
         for undo in journal.iter().rev() {
-            is_restored &= self.undo_one(undo).is_ok();
+            if is_restored || !undo.is_trace() {
+                is_restored &= self.undo_one(undo).is_ok();
+            }
         }
         is_restored
     }
@@ -107,8 +124,12 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
             // Il n'avait pas encore bougé.
             return Ok(());
         }
-        if found.is_none() && now.is_some() {
-            // Ni l'ancien ni le nôtre : quelqu'un d'autre l'a mis là.
+        let is_ours = match found {
+            Some(found) => self.known(path)? == *found,
+            None => now.is_none(),
+        };
+        if !is_ours {
+            // Ni l'ancien ni le nôtre : quelqu'un d'autre l'a mis là, ou a écrit dedans.
             return Err(Fault::new(Cause::Exists));
         }
         let put_back = |from: &Path| match now {
@@ -147,6 +168,16 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
             Ok(false) => Err(Fault::new(Cause::Exists)),
             done => absent_is_done(done.map(|_| ())),
         }
+    }
+
+    /// Pareil au retrait, où la lecture seule ne retient rien. Faux si quelqu'un y a écrit depuis : il reste.
+    pub(crate) fn erase_anyway(&self, path: &Path, known: Known) -> Result<bool, Fault> {
+        let dress = self.disk.dress_of(path);
+        let is_locked = dress.is_ok_and(|dress| self.disk.obstacle(&dress) == Some(Cause::ReadOnly));
+        if is_locked && self.known(path) == Ok(known) {
+            self.patiently(|| self.machine.unlock(path, known.identity))?;
+        }
+        self.patiently(|| self.disk.erase(path, known.identity, known.look))
     }
 
     /// Retire un fichier par son nom : un nom tiré au sort, que nous venons de créer ou que l'inventaire note.

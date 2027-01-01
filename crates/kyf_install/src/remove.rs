@@ -4,23 +4,40 @@
 //! L'entrée de Windows part en dernier : arrêté au milieu, le retrait se relance.
 
 use crate::entries::{Entry, KEYS, LOCATION, Rule, UNINSTALL, entries, is_named};
-use crate::install::{path_to, shortcut};
-use crate::inventory::{INVENTORY, Inventory};
-use crate::journal::absent_is_done;
+use crate::install::{path_to, shortcut, swap, write_new};
+use crate::inventory::{INVENTORY, Inventory, drawn};
+use crate::journal::{Known, absent_is_done};
 use crate::place::{Site, same};
 use crate::{
-    Choices, Drafts, Engine, Failure, Item, Kept, Machine, Object, PersonalData, Places, Progress, Scope,
-    Step, Stop, Version,
+    Choices, Drafts, Engine, Failure, Item, Kept, Machine, Object, PersonalData, Places, Progress, Refusal,
+    Scope, Step, Stop, Version,
 };
-use kyf_storage::{Cause, Disk, Fault, Kind, Step as Act, is_temporary};
+use kyf_storage::{Cause, Disk, Fault, Fingerprint, Kind, Step as Act, is_temporary};
+use std::path::Path;
 
-/// Le nom des copies du désinstallateur, dans le dossier des programmes de ce compte : `kyfTopo-retrait-a1b2c3.exe`.
-pub(crate) const RELAY_NAME: [&str; 2] = ["kyfTopo-retrait-", ".exe"];
+/// Ce qui entoure le nom des copies du désinstallateur, dans le dossier des programmes de ce compte. Entre les deux, le début de leur
+/// empreinte et six signes : `kyfTopo-retrait-0123456789abcdef-a1b2c3.exe`.
+const RELAY_NAME: [&str; 2] = ["kyfTopo-retrait-", ".exe"];
+/// Ce qui est gardé de l'empreinte.
+const PRINT: usize = 16;
 
-pub(crate) fn is_relay(name: &str) -> bool {
+fn print(bytes: &[u8]) -> String {
+    Fingerprint::of(bytes).to_string().chars().take(PRINT).collect()
+}
+
+/// Le nom d'une copie qui a ce contenu.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn relay_name(bytes: &[u8]) -> String {
     let [start, end] = RELAY_NAME;
-    let middle = name.strip_prefix(start).and_then(|rest| rest.strip_suffix(end));
-    middle.is_some_and(|middle| middle.len() == 6 && middle.bytes().all(|one| one.is_ascii_alphanumeric()))
+    format!("{start}{}-{}{end}", print(bytes), drawn())
+}
+
+/// L'empreinte que dit un tel nom.
+fn relay_print(name: &str) -> Option<&str> {
+    let [start, end] = RELAY_NAME;
+    let (print, drawn) = name.strip_prefix(start)?.strip_suffix(end)?.split_once('-')?;
+    let is_drawn = drawn.len() == 6 && drawn.bytes().all(|one| one.is_ascii_alphanumeric());
+    (is_drawn && print.len() == PRINT).then_some(print)
 }
 
 /// Ce que devient ce que kyfTopo gardait pour son utilisateur.
@@ -55,6 +72,25 @@ pub struct Removed {
 }
 
 impl<D: Disk, M: Machine> Engine<'_, D, M> {
+    /// Retire les copies du désinstallateur que Windows a refusé d'effacer. Un nom ne suffit pas : le contenu doit avoir l'empreinte qu'il
+    /// dit. Celle qui tourne encore reste, et s'en chargera.
+    pub(crate) fn sweep_relays(&self, programs: &Path) {
+        for entry in self.disk.list(programs).unwrap_or_default() {
+            let Some(said) = relay_print(&entry.name).filter(|_| entry.kind == Kind::File) else {
+                continue;
+            };
+            let path = programs.join(&entry.name);
+            let Ok(known) = self.known(&path) else { continue };
+            let is_ours = self
+                .disk
+                .read(&path)
+                .is_ok_and(|(bytes, _guard)| print(&bytes) == said);
+            if is_ours {
+                let _ = self.disk.erase(&path, known.identity, known.look);
+            }
+        }
+    }
+
     /// Regarde ce qui sera retiré de ce dossier. Rien ne change.
     ///
     /// # Errors
@@ -122,7 +158,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         let inventory = site.inventory.as_ref().map(|(inventory, _)| inventory);
 
         tell(Step::Shortcuts, 5);
-        self.note_removal(&site, inventory);
+        let noted = self.note_removal(&site, inventory);
         for (folder, which) in [
             (&places.start_menu, Kept::StartMenu),
             (&places.desktop, Kept::Desktop),
@@ -166,8 +202,10 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         tell(Step::Erase, 85);
         self.erase_item(&site, inventory, Item::Uninstaller, &mut kept)
             .map_err(failed(Step::Erase, Object::File(Item::Uninstaller), Act::Remove))?;
-        if inventory.is_some() {
-            self.clear(&site.folder.join(INVENTORY)).map_err(failed(
+        if let Some(known) = noted {
+            // Un autre, mis à sa place, reste avec le dossier.
+            let erased = self.erase_anyway(&site.folder.join(INVENTORY), known);
+            absent_is_done(erased.map(|_| ())).map_err(failed(
                 Step::Erase,
                 Object::Inventory,
                 Act::Remove,
@@ -175,7 +213,11 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         }
         // Seulement s'il est vide : le reste n'est pas à nous. Tenu, il ne partirait pas.
         site.anchor = None;
-        if site.exists() && absent_is_done(self.disk.remove_folder(&site.folder)).is_err() {
+        let is_left = match site.ground.as_os_str().is_empty() {
+            true => true,
+            false => site.exists() && absent_is_done(self.disk.remove_folder(&site.folder)).is_err(),
+        };
+        if is_left {
             kept.push(Kept::Folder);
         }
         self.unregister(&site, inventory, true).map_err(failed(
@@ -190,7 +232,18 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
     /// Le dossier d'une installation. Sans inventaire, l'entrée de Windows doit le désigner : le retrait finit alors le ménage, sans
     /// effacer un seul fichier.
     fn installed(&self, folder: &str, places: &Places) -> Result<Site<M::Anchor>, Stop> {
-        let site = self.site(folder, places)?;
+        let site = match self.site(folder, places) {
+            // Hors d'atteinte, sur un disque débranché par exemple : restent ses raccourcis et le registre.
+            Err(Stop::Refused(reason)) if !matches!(reason, Refusal::Path | Refusal::Root) => {
+                let known = self.location();
+                return if known.is_some_and(|known| same(known.as_ref(), folder.as_ref())) {
+                    Ok(Site::away(folder))
+                } else {
+                    Err(Stop::Refused(reason))
+                };
+            }
+            site => site?,
+        };
         match &site.inventory {
             Some((found, _)) if found.scope == Scope::Everyone => Err(Stop::NotYet),
             Some(_) => Ok(site),
@@ -209,21 +262,27 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         }
     }
 
-    /// Note que le retrait a commencé : s'il s'arrête, l'installateur saura qu'il y a tout à remettre. Sur un disque plein, tant pis.
-    fn note_removal(&self, site: &Site<M::Anchor>, inventory: Option<&Inventory>) {
+    /// Note que le retrait a commencé : s'il s'arrête, l'installateur saura qu'il y a tout à remettre. Sur un disque plein, tant pis. Rend
+    /// l'inventaire à effacer à la fin.
+    fn note_removal(&self, site: &Site<M::Anchor>, inventory: Option<&Inventory>) -> Option<Known> {
+        let known = site.known?;
         let Some(inventory) = inventory.filter(|inventory| inventory.is_finished) else {
-            return;
+            return Some(known);
         };
         let inventory = Inventory {
             is_finished: false,
             ..inventory.clone()
         };
         let draft = site.folder.join(kyf_storage::temporary());
-        if let Ok(known) = crate::install::write_new(self, &draft, inventory.write().as_bytes())
-            && crate::install::swap(self, &draft, &site.folder.join(INVENTORY)).is_err()
-        {
-            let _ = self.erase(&draft, known);
+        let Ok(ours) = write_new(self, &draft, inventory.write().as_bytes()) else {
+            return Some(known);
+        };
+        let path = site.folder.join(INVENTORY);
+        if self.known(&path) == Ok(known) && swap(self, &draft, &path).is_ok() {
+            return Some(ours);
         }
+        let _ = self.erase(&draft, ours);
+        Some(known)
     }
 
     /// Efface un de nos fichiers, si c'est bien celui que nous avons posé.
@@ -243,13 +302,13 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 return Ok(false);
             }
             // Désigné avant d'être lu : un autre, mis à sa place ensuite, ne s'effacerait pas.
-            let (identity, look) = (self.disk.identity(&path)?, self.disk.look(&path)?);
+            let known = self.known(&path)?;
             let (bytes, guard) = self.disk.read(&path)?;
             drop(guard);
             if !inventory.is_some_and(|inventory| inventory.knows(item, &bytes)) {
                 return Ok(false);
             }
-            self.disk.erase(&path, identity, look)
+            self.erase_anyway(&path, known)
         });
         match erased {
             Ok(true) => Ok(()),

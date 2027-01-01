@@ -4,6 +4,7 @@ use crate::faux_disque::{Breakdown, When};
 use crate::faux_systeme::{Photo, World};
 use crate::{NEW, OLD, everything, install, remove};
 use kyf_install::{Fate, Package, Stop};
+use kyf_storage::Disk;
 
 /// Le poste avant, et ce que l'on y installe.
 fn cases() -> [(bool, &'static Package<'static>); 2] {
@@ -107,8 +108,19 @@ fn une_panne_qui_dure_ne_laisse_jamais_un_programme_abime() {
             {
                 assert_eq!(world.photo(), before, "{at} {failure}");
             }
-            // Le disque rendu, relancer répare.
+            // Le disque rendu, le retrait enlève tout ce qui a pu rester, et relancer répare.
             world.disk.break_down(None);
+            let other = world.after_reboot().remove(0);
+            match remove(&other, Fate::Keep) {
+                Ok(_) => assert_eq!(other.photo(), World::new().photo(), "{at}"),
+                // Rien n'a pu se poser, pas même l'inventaire : au pire un temporaire, que l'installation suivante retire.
+                Err(Stop::NotInstalled) => {
+                    for name in ["kyftopo.exe", "desinstaller.exe", "AVIS-DE-LICENCE.txt"] {
+                        assert_eq!(other.content(&crate::usual().join(name)), None, "{at}");
+                    }
+                }
+                Err(stop) => panic!("{at} {stop:?}"),
+            }
             install(&world, package, &everything()).unwrap();
             assert_eq!(
                 world.content(&crate::usual().join("kyftopo.exe")).unwrap(),
@@ -143,6 +155,48 @@ fn une_coupure_a_chaque_operation_se_repare_ou_se_retire() {
                     assert!(done.is_ok(), "{when:?} {done:?}");
                     assert_eq!(sorted(&after), good, "{when:?}");
                 }
+            }
+        }
+    }
+}
+
+/// Un fichier qui n'est pas à nous porte l'un de nos noms : ni une panne, ni une coupure, ni la reprise ne le perdent.
+#[test]
+fn ce_qui_n_est_pas_a_nous_survit_a_chaque_coupure() {
+    let prepare = || {
+        let world = start(true);
+        world.put(&crate::usual().join("AVIS-DE-LICENCE.txt"), b"a quelqu'un");
+        world.disk.restart();
+        world
+    };
+    let is_there = |world: &World| {
+        let folder = crate::usual();
+        let entries = world.disk.list(&folder).unwrap();
+        let mut bytes = entries
+            .iter()
+            .map(|entry| world.content(&folder.join(&entry.name)));
+        bytes.any(|bytes| bytes.as_deref() == Some(b"a quelqu'un"))
+    };
+    let world = prepare();
+    install(&world, &NEW, &everything()).unwrap();
+    for at in 0..world.disk.operations() {
+        let world = prepare();
+        world.disk.break_down(Some(Breakdown {
+            at,
+            code: 112,
+            lasts: false,
+            done_anyway: false,
+        }));
+        let _ = install(&world, &NEW, &everything());
+        assert!(is_there(&world), "{at}");
+        for when in [When::Before(at), When::During(at)] {
+            let world = prepare();
+            world.disk.crash(when);
+            let _ = install(&world, &NEW, &everything());
+            for after in world.after_reboot() {
+                assert!(is_there(&after), "{when:?}");
+                install(&after, &NEW, &everything()).unwrap();
+                assert!(is_there(&after), "{when:?}");
             }
         }
     }

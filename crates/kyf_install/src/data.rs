@@ -1,7 +1,8 @@
 //! Ce que kyfTopo garde pour son utilisateur : réglages, récents, versions, copies de reprise. Jamais ses schémas.
 
+use crate::journal::Known;
 use crate::{Engine, Machine, Places};
-use kyf_storage::{Cause, Disk, Fault, Identity, Kind, Look};
+use kyf_storage::{Cause, Disk, Entry, Fault, Identity, Kind, Look};
 use std::path::{Path, PathBuf};
 
 /// Les sous-dossiers de `kyf_app::files::Folders`. Un essai les compare.
@@ -120,8 +121,12 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 Ok(lock) => hoard.locks.push(lock),
                 // Sans verrou, aucune fenêtre n'est là : chacune prend le sien avant d'écrire.
                 Err(fault) if matches!(fault.cause, Cause::Missing | Cause::Unreachable) => {}
-                // Dans le doute, quelqu'un s'en sert.
-                Err(_) => hoard.seen.is_used = true,
+                Err(_) => {
+                    // Un dossier de ce nom n'est le verrou de personne. Dans le doute, quelqu'un s'en sert.
+                    let entries = self.disk.list(folder).unwrap_or_default();
+                    let is_folder = |entry: &Entry| entry.name == name && entry.kind == Kind::Folder;
+                    hoard.seen.is_used |= !entries.iter().any(is_folder);
+                }
             }
         }
     }
@@ -142,7 +147,13 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 if shown.is_some_and(|(_, shown, _)| *shown != Some(identity)) {
                     return Ok(false);
                 }
-                self.disk.erase(path, identity, *look)
+                self.erase_anyway(
+                    path,
+                    Known {
+                        identity,
+                        look: *look,
+                    },
+                )
             });
             erased == Ok(true)
         };

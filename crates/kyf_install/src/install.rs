@@ -4,10 +4,9 @@
 //! n'importe où, l'installateur relancé répare, et le désinstallateur nettoie.
 
 use crate::entries::{DISPLAY_VERSION, Entry, KEYS, LOCATION, Rule, UNINSTALL, entries, is_named};
-use crate::inventory::{INVENTORY, Inventory};
+use crate::inventory::{INVENTORY, Inventory, aside, is_ours};
 use crate::journal::{Before, Known, Undo};
 use crate::place::{Site, same};
-use crate::remove::is_relay;
 use crate::{
     Choices, Data, Engine, Failure, Flow, Item, Kept, Machine, NAME, Object, Package, Places, Progress,
     Refusal, Scope, Step, Stop, Version,
@@ -166,7 +165,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 for (copy, known) in copies {
                     let _ = self.erase(&copy, known);
                 }
-                self.sweep_relays(&places);
+                self.sweep_relays(&places.programs());
                 self.machine.announce();
                 Ok(Installed {
                     program: site.folder.join(Item::Program.name()),
@@ -221,16 +220,22 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         }
         // Ne jamais installer ce qui ne se retirerait pas.
         self.relay_site(places)?;
-        let known = self.location().and_then(|folder| self.site(&folder, places).ok());
-        let mut names = Item::ALL.into_iter().map(Item::name).chain([INVENTORY]);
+        let known = match self.location().map(|folder| self.site(&folder, places)) {
+            None => None,
+            Some(Ok(site)) => Some(site),
+            // Ce n'est pas un dossier que nous aurions écrit là.
+            Some(Err(Stop::Refused(Refusal::Path | Refusal::Root))) => None,
+            Some(Err(Stop::Refused(_))) => return Err(Stop::Away),
+            Some(Err(stop)) => return Err(stop),
+        };
         if let Some(site) = &known
             && site.inventory.is_none()
-            && names.any(|name| site.has(name).is_some())
+            && site.entries.iter().any(|entry| is_ours(&entry.name))
         {
             return Err(Stop::Damaged);
         }
-        // Sans inventaire, mais à peine commencée : elle reprend au même endroit.
-        let is_begun = |site: &Site<_>| site.inventory.is_some() || (site.exists() && site.is_bare());
+        // À peine commencée : elle reprend au même endroit.
+        let is_begun = |site: &Site<_>| site.is_installed() || (site.exists() && site.is_bare());
         let site = match known.filter(is_begun) {
             // Relu par la porte commune : ses droits comptent autant.
             Some(site) => self.settle(&site.folder.to_string_lossy(), places)?,
@@ -248,7 +253,13 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 Situation::Fresh
             }
             Some((found, _)) if found.scope != Scope::Me => return Err(Stop::Refused(Refusal::Occupied)),
-            Some((found, _)) if found.version > package.version => return Err(Stop::Newer(found.version)),
+            // Une installation coupée avant le programme n'en a pas encore posé.
+            Some((found, _))
+                if found.version > package.version
+                    && (found.is_finished || site.placed.contains(&Item::Program)) =>
+            {
+                return Err(Stop::Newer(found.version));
+            }
             Some((found, _)) if !found.is_finished => Situation::Interrupted,
             Some((found, _)) if found.version == package.version => Situation::Same,
             Some((found, _)) => Situation::Update(found.version),
@@ -262,8 +273,8 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         Ok((site, situation))
     }
 
-    /// Le dossier que dit l'entrée de Windows de ce compte.
-    pub(crate) fn location(&self) -> Option<String> {
+    /// Le dossier où Windows dit que kyfTopo est installé, pour ce compte. C'est celui à retirer après [`Stop::Damaged`] ou [`Stop::Away`].
+    pub fn location(&self) -> Option<String> {
         self.text(Scope::Me, LOCATION)
     }
 
@@ -316,17 +327,6 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 } else {
                     fault
                 })
-            }
-        }
-    }
-
-    /// Retire ce qu'un désinstallateur n'a pas pu effacer de lui-même.
-    fn sweep_relays(&self, places: &Places) {
-        let programs = places.programs();
-        for entry in self.disk.list(&programs).unwrap_or_default() {
-            if entry.kind == Kind::File && is_relay(&entry.name) {
-                // S'il tourne encore, il s'en chargera.
-                let _ = self.disk.remove(&programs.join(entry.name));
             }
         }
     }
@@ -427,8 +427,17 @@ struct Staged {
     item: Item,
     new: PathBuf,
     ours: Known,
-    /// La copie, ce qu'elle est, et ce qu'était l'ancien.
-    old: Option<(PathBuf, Known, Known)>,
+    old: Option<Old>,
+}
+
+/// L'ancien fichier.
+struct Old {
+    was: Known,
+    /// Sa copie, et ce qu'elle est.
+    copy: PathBuf,
+    known: Known,
+    /// Nous l'avions posé : sa copie ne sert que le temps de réussir. Sinon, elle reste.
+    is_ours: bool,
 }
 
 impl<D: Disk, M: Machine> Job<'_, D, M> {
@@ -456,7 +465,8 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
         let mut inventory = self.new_inventory(old, choices, &entries)?;
         self.make_folder()?;
         self.sweep(old);
-        self.write_inventory(&inventory)?;
+        let before = self.old_inventory()?;
+        self.write_inventory(&inventory, before)?;
         // Aussitôt après l'inventaire, et avant les fichiers : coupée, une installation se retrouve où qu'elle soit. Sans nom, Windows ne
         // montre pas encore cette entrée.
         self.register(
@@ -472,7 +482,8 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
             self.tell(Step::Files, percent)?;
         }
         let copies = staged.iter().filter_map(|staged| staged.old.as_ref());
-        let copies = copies.map(|(copy, known, _)| (copy.clone(), *known)).collect();
+        let copies = copies.filter(|old| old.is_ours);
+        let copies = copies.map(|old| (old.copy.clone(), old.known)).collect();
         for one in &staged {
             match one.item {
                 Item::Program => {
@@ -506,7 +517,7 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
         inventory.temporary = None;
         let print = |item: Item| (item, Fingerprint::of(self.package.content(item)).to_string());
         inventory.files = Item::ALL.into_iter().map(print).collect();
-        self.write_inventory(&inventory)?;
+        self.write_inventory(&inventory, Before::Nothing)?;
         self.percent = 100;
         // Plus rien ne peut s'arrêter ici : la réponse ne compte plus.
         (self.watch)(Progress {
@@ -590,8 +601,25 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
 
     /// Écrit un fichier neuf à côté de sa place, et le note.
     fn draft(&mut self, bytes: &[u8], object: Object, act: Act) -> Result<(PathBuf, Known), Halt> {
+        self.draft_at(&temporary(), bytes, object, act)
+    }
+
+    /// Garde à côté un fichier qui n'est pas à nous : son nom va servir. Coupée ici, l'installation le laisse en double, jamais perdu.
+    fn set_aside(&mut self, name: &str, bytes: &[u8], object: Object) -> Result<(PathBuf, Known), Halt> {
+        let copy = self.draft_at(&aside(name), bytes, object, Act::Keep)?;
+        self.kept.push(Kept::Aside(object));
+        Ok(copy)
+    }
+
+    fn draft_at(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        object: Object,
+        act: Act,
+    ) -> Result<(PathBuf, Known), Halt> {
         let engine = self.engine;
-        let path = self.site.folder.join(temporary());
+        let path = self.site.folder.join(name);
         let file = engine.patiently(|| engine.disk.create(&path, Secrecy::Ordinary));
         let file = file.map_err(failed(object, act))?;
         self.journal.push(Undo::Draft {
@@ -628,24 +656,35 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
         let Some(expected) = expected else {
             return engine.patiently(|| engine.disk.place(draft, &path));
         };
-        if engine.patiently(|| engine.disk.identity(&path))? != expected.identity {
+        if engine.known(&path)? != expected {
             return Err(Fault::new(Cause::Exists));
         }
         swap(engine, draft, &path)
     }
 
-    fn write_inventory(&mut self, inventory: &Inventory) -> Result<(), Halt> {
+    /// Ce qui porte le nom de l'inventaire avant que l'on y écrive.
+    fn old_inventory(&mut self) -> Result<Before, Halt> {
+        let (engine, site) = (self.engine, self.site);
+        if let (Some((_, bytes)), Some(was)) = (&site.inventory, site.known) {
+            let bytes = bytes.clone();
+            return Ok(Before::Content { was, bytes });
+        }
+        if site.has(INVENTORY).is_none() {
+            return Ok(Before::Nothing);
+        }
+        let path = site.folder.join(INVENTORY);
+        let read = || Ok((engine.known(&path)?, engine.disk.read(&path)?.0));
+        let (was, bytes) = engine
+            .patiently(read)
+            .map_err(failed(Object::Inventory, Act::Read))?;
+        let (copy, _) = self.set_aside(INVENTORY, &bytes, Object::Inventory)?;
+        Ok(Before::Copy { was, copy })
+    }
+
+    /// `before` ne compte que la première fois.
+    fn write_inventory(&mut self, inventory: &Inventory, before: Before) -> Result<(), Halt> {
         let engine = self.engine;
         let path = self.site.folder.join(INVENTORY);
-        let before = match &self.site.inventory {
-            Some((_, bytes)) => Before::Content {
-                was: engine
-                    .known(&path)
-                    .map_err(failed(Object::Inventory, Act::Read))?,
-                bytes: bytes.clone(),
-            },
-            None => Before::Nothing,
-        };
         let (draft, ours) = self.draft(inventory.write().as_bytes(), Object::Inventory, Act::Write)?;
         // Vide, le dossier pouvait encore devenir un lien. Il ne l'est plus : c'est le dernier regard qu'il faut.
         let place = engine.is_in_place(&self.site.folder);
@@ -665,8 +704,21 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
             let (bytes, _guard) = engine
                 .patiently(|| engine.disk.read(&path))
                 .map_err(failed(object, Act::Read))?;
-            let (copy, known) = self.draft(&bytes, object, Act::Keep)?;
-            old = Some((copy, known, was));
+            // Comparé à l'inventaire : un autre a pu prendre ce nom. Sans inventaire, seul le même contenu est à nous.
+            let inventory = self.site.inventory.as_ref();
+            let is_ours = bytes == self.package.content(item)
+                || inventory.is_some_and(|(inventory, _)| inventory.knows(item, &bytes));
+            let (copy, known) = if is_ours {
+                self.draft(&bytes, object, Act::Keep)?
+            } else {
+                self.set_aside(item.name(), &bytes, object)?
+            };
+            old = Some(Old {
+                was,
+                copy,
+                known,
+                is_ours,
+            });
         }
         Ok(Staged { item, new, ours, old })
     }
@@ -674,9 +726,9 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
     fn place(&mut self, staged: &Staged) -> Result<(), Halt> {
         let path = self.site.folder.join(staged.item.name());
         let before = match &staged.old {
-            Some((copy, _, was)) => Before::Copy {
-                was: *was,
-                copy: copy.clone(),
+            Some(old) => Before::Copy {
+                was: old.was,
+                copy: old.copy.clone(),
             },
             None => Before::Nothing,
         };

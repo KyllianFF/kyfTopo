@@ -6,14 +6,39 @@
 use crate::entries::KEYS;
 use crate::package::Item;
 use crate::{Scope, Version};
-use kyf_storage::{Fingerprint, is_temporary};
+use kyf_storage::{Fingerprint, is_temporary, temporary};
 use std::fmt::Write;
 
 /// Son nom.
 pub(crate) const INVENTORY: &str = "installation.txt";
+/// Ce qui précède le nom d'un fichier qui n'est pas à nous, gardé à côté : `mis-de-cote-a1b2c3-kyftopo.exe`.
+const ASIDE: &str = "mis-de-cote-";
 const FIRST: &str = "kyfTopo, inventaire 1";
 /// Bien plus que le nôtre.
 pub(crate) const LARGEST: u64 = 64 * 1024;
+
+/// Vrai si c'est un des noms que nous posons, comme Windows le lit.
+pub(crate) fn is_ours(name: &str) -> bool {
+    let mut names = Item::ALL.into_iter().map(Item::name).chain([INVENTORY]);
+    names.any(|ours| ours.eq_ignore_ascii_case(name))
+}
+
+/// Le nom sous lequel garder un fichier qui porte l'un des nôtres.
+pub(crate) fn aside(name: &str) -> String {
+    format!("{ASIDE}{}-{name}", drawn())
+}
+
+pub(crate) fn is_aside(name: &str) -> bool {
+    let rest = name.strip_prefix(ASIDE).and_then(|rest| rest.split_once('-'));
+    rest.is_some_and(|(drawn, name)| {
+        drawn.len() == 6 && drawn.bytes().all(|one| one.is_ascii_alphanumeric()) && is_ours(name)
+    })
+}
+
+/// Six signes tirés au sort.
+pub(crate) fn drawn() -> String {
+    temporary().chars().skip(".ecriture-".len()).take(6).collect()
+}
 
 /// Ce que l'utilisateur a choisi, à part le dossier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,6 +205,20 @@ mod tests {
         let found = Inventory::read((inventory().write() + &more).as_bytes()).unwrap();
         assert_eq!((found.files, found.keys), (inventory().files, inventory().keys));
         assert_eq!(found.temporary, None);
+    }
+
+    #[test]
+    fn un_fichier_garde_a_cote_se_reconnait() {
+        let name = aside("kyftopo.exe");
+        assert!(is_aside(&name) && !is_ours(&name) && is_ours("KYFTOPO.exe"));
+        for name in [
+            "mis-de-cote-a1b2c3-notes.txt",
+            "mis-de-cote-a1b2-kyftopo.exe",
+            "kyftopo.exe",
+            "mis-de-cote-",
+        ] {
+            assert!(!is_aside(name), "{name}");
+        }
     }
 
     #[test]

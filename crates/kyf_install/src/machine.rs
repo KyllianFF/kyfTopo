@@ -1,7 +1,7 @@
 //! Ce que l'installateur demande au système en plus du disque. Les essais en ont un faux.
 
 use crate::Scope;
-use kyf_storage::Fault;
+use kyf_storage::{Fault, Identity};
 use std::path::{Path, PathBuf};
 
 /// Le système, vu de l'installateur. Ce que l'on y écrit ne vaut que pour ce compte.
@@ -39,6 +39,12 @@ pub trait Machine {
     /// # Errors
     /// Il est absent, c'est un lien, ou un autre programme est en train de le renommer.
     fn keep_folder(&self, folder: &Path) -> Result<Self::Anchor, Fault>;
+
+    /// Retire la lecture seule d'un fichier, s'il est encore celui-là. Son contenu et sa date restent.
+    ///
+    /// # Errors
+    /// Il est absent, c'en est un autre, ou ce compte n'en a pas le droit.
+    fn unlock(&self, path: &Path, known: Identity) -> Result<(), Fault>;
 
     /// Retient un programme fermé. Il peut encore être remplacé ou retiré. `None` : il tourne.
     ///

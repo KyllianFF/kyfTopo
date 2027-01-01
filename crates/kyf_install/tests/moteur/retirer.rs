@@ -3,6 +3,7 @@
 use crate::faux_systeme::{World, home, places};
 use crate::{NEW, OLD, everything, install, remove, usual};
 use kyf_install::{Data, Fate, Item, Kept, Machine, Stop};
+use kyf_storage::Fingerprint;
 
 fn draft(name: &str) -> std::path::PathBuf {
     home()
@@ -124,20 +125,24 @@ fn rien_n_est_retire_si_kyftopo_est_ouvert() {
     assert_eq!(world.photo(), before);
 }
 
-/// Un désinstallateur resté là est ramassé par l'installation suivante, et lui seul.
+/// Un désinstallateur resté là est ramassé par l'installation suivante, et lui seul : son nom dit ce qu'il contient.
 #[test]
 fn un_reste_de_desinstallateur_est_ramasse() {
     let world = World::new();
     let programs = home().join("Programs");
+    let print = &Fingerprint::of(b"reste").to_string()[..16];
     let names = [
-        "kyfTopo-retrait-a1b2c3.exe",
-        "kyfTopo-retrait-.exe",
-        "kyfTopo-retrait-a1b2c3.exe.txt",
+        format!("kyfTopo-retrait-{print}-a1b2c3.exe"),
+        // Le même genre de nom, mais un autre contenu.
+        "kyfTopo-retrait-0123456789abcdef-a1b2c3.exe".into(),
+        "kyfTopo-retrait-a1b2c3.exe".into(),
+        "kyfTopo-retrait-.exe".into(),
+        format!("kyfTopo-retrait-{print}-a1b2c3.exe.txt"),
     ];
-    for name in names {
+    for name in &names {
         world.put(&programs.join(name), b"reste");
     }
     install(&world, &OLD, &everything()).unwrap();
     let left = names.map(|name| world.content(&programs.join(name)).is_some());
-    assert_eq!(left, [false, true, true]);
+    assert_eq!(left, [false, true, true, true, true]);
 }

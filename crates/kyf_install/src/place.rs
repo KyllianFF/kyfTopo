@@ -1,7 +1,8 @@
 //! Où kyfTopo peut s'installer.
 
-use crate::inventory::{INVENTORY, Inventory, LARGEST};
-use crate::{Engine, Failure, Machine, NAME, Object, Places, Step, Stop};
+use crate::inventory::{INVENTORY, Inventory, LARGEST, is_aside, is_ours};
+use crate::journal::Known;
+use crate::{Engine, Failure, Item, Machine, NAME, Object, Places, Step, Stop};
 use kyf_storage::{Cause, Disk, Entry, Fault, Kind, Step as Act, Whereabouts, is_kept, is_temporary};
 use std::path::{Path, PathBuf};
 
@@ -48,6 +49,10 @@ pub(crate) struct Site<A> {
     pub entries: Vec<Entry>,
     /// Notre inventaire, et ses octets.
     pub inventory: Option<(Inventory, Vec<u8>)>,
+    /// Lequel c'était : un autre mis à sa place ne se remplace pas et ne s'efface pas.
+    pub known: Option<Known>,
+    /// Ceux de nos fichiers que l'inventaire reconnaît. Cherchés seulement s'il n'est pas fini.
+    pub placed: Vec<Item>,
 }
 
 impl<A> Site<A> {
@@ -58,11 +63,34 @@ impl<A> Site<A> {
             .find(|entry| entry.name.eq_ignore_ascii_case(name))
     }
 
-    /// Rien, ou seulement les temporaires d'une installation arrêtée.
+    /// Un dossier que l'on ne peut pas atteindre : on n'en sait que le nom.
+    pub fn away(folder: &str) -> Self {
+        Self {
+            folder: PathBuf::from(folder),
+            ground: PathBuf::new(),
+            anchor: None,
+            entries: Vec::new(),
+            inventory: None,
+            known: None,
+            placed: Vec::new(),
+        }
+    }
+
+    /// kyfTopo y est, entier ou en partie. Un inventaire seul n'installe rien : ce qui est à côté est venu depuis.
+    pub fn is_installed(&self) -> bool {
+        let inventory = self.inventory.as_ref();
+        inventory.is_some_and(|(inventory, _)| inventory.is_finished || !self.placed.is_empty())
+    }
+
+    /// Rien, ou seulement les restes d'une installation : ses temporaires, son inventaire seul, et ce qu'elle a gardé à côté.
     pub fn is_bare(&self) -> bool {
-        self.entries
-            .iter()
-            .all(|entry| entry.kind == Kind::File && is_temporary(&entry.name))
+        self.holds_only(|name| self.inventory.is_some() && name.eq_ignore_ascii_case(INVENTORY))
+    }
+
+    fn holds_only(&self, also: impl Fn(&str) -> bool) -> bool {
+        self.entries.iter().all(|Entry { name, kind, .. }| {
+            *kind == Kind::File && (is_temporary(name) || is_aside(name) || also(name))
+        })
     }
 
     pub fn exists(&self) -> bool {
@@ -149,14 +177,17 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
     /// Le dossier où s'installer, à partir de celui que l'on demande.
     pub(crate) fn settle(&self, text: &str, places: &Places) -> Result<Site<M::Anchor>, Stop> {
         let site = self.site(text, places)?;
-        let is_free = |site: &Site<_>| site.inventory.is_some() || site.is_bare();
+        let is_named = |site: &Site<_>| {
+            let name = site.folder.file_name();
+            name.is_some_and(|name| name.eq_ignore_ascii_case(NAME))
+        };
+        // Dans un dossier à notre nom, un fichier qui porte l'un des nôtres se garde à côté. Ailleurs, ce dossier est à quelqu'un.
+        let is_free = |site: &Site<_>| {
+            site.is_installed() || site.is_bare() || (is_named(site) && site.holds_only(is_ours))
+        };
         let site = if is_free(&site) {
             site
-        } else if site
-            .folder
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case(NAME))
-        {
+        } else if is_named(&site) {
             return Err(Stop::Refused(Refusal::Occupied));
         } else {
             let inside = self.site(&site.folder.join(NAME).to_string_lossy(), places)?;
@@ -215,11 +246,18 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
             anchor: Some(anchor),
             entries: Vec::new(),
             inventory: None,
+            known: None,
+            placed: Vec::new(),
         };
         if site.exists() {
             let entries = self.disk.list(&site.folder);
             site.entries = entries.map_err(|fault| unreadable(fault, Act::List))?;
-            site.inventory = self.inventory(&site);
+            if let Some((inventory, bytes, known)) = self.inventory(&site) {
+                if !inventory.is_finished {
+                    site.placed = self.placed(&site, &inventory);
+                }
+                (site.inventory, site.known) = (Some((inventory, bytes)), Some(known));
+            }
         }
         Ok(site)
     }
@@ -253,14 +291,31 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
     }
 
     /// Notre inventaire, s'il est là et se lit.
-    fn inventory(&self, site: &Site<M::Anchor>) -> Option<(Inventory, Vec<u8>)> {
+    fn inventory(&self, site: &Site<M::Anchor>) -> Option<(Inventory, Vec<u8>, Known)> {
         let entry = site.has(INVENTORY)?;
         if entry.kind != Kind::File || entry.look.size > LARGEST {
             return None;
         }
         let path = site.folder.join(INVENTORY);
+        // Désigné avant d'être lu.
+        let known = self.known(&path).ok()?;
         let (bytes, _guard) = self.patiently(|| self.disk.read(&path)).ok()?;
-        Some((Inventory::read(&bytes)?, bytes))
+        Some((Inventory::read(&bytes)?, bytes, known))
+    }
+
+    /// Ceux de nos fichiers qui sont là. Dans le doute, celui qui ne se lit pas en est un.
+    fn placed(&self, site: &Site<M::Anchor>, inventory: &Inventory) -> Vec<Item> {
+        let is_placed = |item: &Item| {
+            let is_file = site
+                .has(item.name())
+                .is_some_and(|entry| entry.kind == Kind::File);
+            is_file
+                && match self.patiently(|| self.disk.read(&site.folder.join(item.name()))) {
+                    Ok((bytes, _guard)) => inventory.knows(*item, &bytes),
+                    Err(fault) => fault.cause != Cause::Missing,
+                }
+        };
+        Item::ALL.into_iter().filter(is_placed).collect()
     }
 
     /// Aucun autre compte ne peut changer ce dossier, ni le remplacer par un autre en renommant l'un de ceux qui le contiennent.

@@ -3,19 +3,36 @@ use crate::owner::{Others, is_private, others};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// Un dossier neuf, à cet essai.
-pub(crate) fn folder(name: &str) -> PathBuf {
+/// Un dossier neuf, à cet essai. Il part avec lui, même s'il échoue.
+pub(crate) struct Folder(PathBuf);
+
+impl std::ops::Deref for Folder {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // Un programme qui vient de s'arrêter se tient encore un instant.
+        comes(|| !self.0.exists() || std::fs::remove_dir_all(&self.0).is_ok());
+    }
+}
+
+pub(crate) fn folder(name: &str) -> Folder {
     let place = std::env::var_os("KYFTOPO_ESSAI_DISQUE").map_or_else(std::env::temp_dir, PathBuf::from);
     let folder = place.join(format!("kyftopo-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    folder
+    Folder(folder)
 }
 
-/// Attend que ceci soit vrai, dix secondes au plus.
+/// Attend que ceci soit vrai, vingt secondes au plus : l'effacement vient quelques secondes après l'arrêt, et le poste peut être chargé.
 fn comes(mut is_true: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     while !is_true() {
-        if start.elapsed() > Duration::from_secs(10) {
+        if start.elapsed() > Duration::from_secs(20) {
             return false;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -37,7 +54,6 @@ fn un_dossier_nait_prive() {
         make_private_folder(&private).unwrap_err().kind(),
         io::ErrorKind::AlreadyExists
     );
-    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -77,6 +93,13 @@ fn again(path: &Path, role: &str) -> Command {
     command
 }
 
+/// Lancé comme la copie du désinstallateur.
+fn vanishing(program: &Path, role: &str) -> std::process::Child {
+    let mut command = copy(program, role);
+    let _open = open_to_vanish(program).unwrap();
+    command.spawn().unwrap()
+}
+
 /// Ne fait rien, sauf relancé par un des essais qui suivent.
 #[test]
 fn le_programme_relance() {
@@ -103,8 +126,10 @@ fn le_programme_relance() {
     }
     // Jusqu'à ce que l'essai ferme le tuyau.
     let _ = io::stdin().read_line(&mut String::new());
-    if role == "meurt" {
-        std::process::abort();
+    match &*role {
+        "meurt" => std::process::abort(),
+        "finit" => outlast_exit(&crate::folders::windows().unwrap()).unwrap(),
+        _ => {}
     }
 }
 
@@ -128,7 +153,6 @@ fn un_programme_ouvert_ne_se_retient_pas_et_un_retenu_ne_se_lance_pas() {
     drop((held, new.stdin.take()));
     assert!(new.wait().unwrap().success());
     assert!(hold_program(&folder.join("absent.exe")).is_err());
-    assert!(comes(|| std::fs::remove_dir_all(&folder).is_ok()));
 }
 
 /// Tenu, un dossier garde son nom et sa place, et ceux qui le contiennent aussi. On y travaille comme avant.
@@ -140,7 +164,7 @@ fn un_dossier_tenu_ne_bouge_pas() {
     let anchor = hold_folder(&held).unwrap();
     let other = above.with_extension("autre");
     assert!(std::fs::rename(&held, above.join("ailleurs")).is_err());
-    assert!(std::fs::rename(&above, &other).is_err());
+    assert!(std::fs::rename(&*above, &other).is_err());
     assert!(std::fs::remove_dir(&held).is_err());
     std::fs::write(held.join("a"), b"a").unwrap();
     std::fs::rename(held.join("a"), held.join("b")).unwrap();
@@ -148,7 +172,60 @@ fn un_dossier_tenu_ne_bouge_pas() {
     drop(anchor);
     std::fs::remove_dir(&held).unwrap();
     assert!(hold_folder(&held).is_err());
-    std::fs::remove_dir(&above).unwrap();
+}
+
+/// Un antivirus le lit encore à sa mort : il part quand cette lecture finit.
+#[test]
+fn un_lecteur_ne_fait_que_retarder_l_effacement() {
+    let folder = folder("lecteur");
+    let program = folder.join("programme.exe");
+    let mut running = vanishing(&program, "finit");
+    let reader = File::open(&program).unwrap();
+    drop(running.stdin.take());
+    running.wait().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    drop(reader);
+    assert!(comes(|| !program.exists()));
+}
+
+/// Un autre tient encore son image à sa mort, plus longtemps que `net.exe` : il peut rester pour de bon. Il est alors entier, et libre : le
+/// passage suivant l'efface (`kyf_install`, `une_copie_restee_part_au_passage_suivant`).
+#[test]
+fn une_image_tenue_laisse_au_pire_un_programme_libre() {
+    let folder = folder("image");
+    let program = folder.join("programme.exe");
+    let mut running = vanishing(&program, "finit");
+    let mut other = again(&program, "attend").spawn().unwrap();
+    drop(running.stdin.take());
+    running.wait().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(program.exists());
+    drop(other.stdin.take());
+    other.wait().unwrap();
+    assert!(comes(
+        || !program.exists() || std::fs::remove_file(&program).is_ok()
+    ));
+}
+
+/// Arrêté net, il n'a pas pu se faire suivre : il part presque toujours. Sinon il reste seul, libre, et le passage suivant l'efface.
+#[test]
+fn un_programme_arrete_net_part_ou_reste_libre() {
+    let folder = folder("net");
+    let mut gone = 0;
+    for rank in 0..5 {
+        let program = folder.join(format!("{rank}.exe"));
+        let mut running = vanishing(&program, "meurt");
+        drop(running.stdin.take());
+        running.wait().unwrap();
+        if comes(|| !program.exists()) {
+            gone += 1;
+        } else {
+            eprintln!("{rank} : Windows l'a laissé");
+            std::fs::remove_file(&program).unwrap();
+        }
+    }
+    // Sans les témoins, aucun ne partirait.
+    assert!(gone >= 2, "{gone}");
 }
 
 #[test]
@@ -156,33 +233,23 @@ fn l_installateur_tient_son_propre_fichier() {
     let folder = folder("tient");
     let program = folder.join("installateur.exe");
     assert!(copy(&program, "tient").status().unwrap().success());
-    assert!(comes(|| std::fs::remove_dir_all(&folder).is_ok()));
 }
 
-/// Le désinstallateur : il s'efface en s'arrêtant, même brutalement.
+/// Le désinstallateur : il s'efface en s'arrêtant.
 #[test]
 fn un_programme_s_efface_en_s_arretant() {
     let folder = folder("efface");
-    for role in ["finit", "meurt"] {
-        let program = folder.join(format!("{role}.exe"));
-        let mut command = copy(&program, role);
-        let open = open_to_vanish(&program).unwrap();
-        let mut running = command.spawn().unwrap();
-        drop(open);
-        std::thread::sleep(Duration::from_millis(300));
-        // Il tourne toujours, et il est encore là.
-        assert!(
-            running.try_wait().unwrap().is_none() && program.exists(),
-            "{role}"
-        );
-        drop(running.stdin.take());
-        running.wait().unwrap();
-        assert!(comes(|| !program.exists()), "{role}");
-    }
+    let program = folder.join("finit.exe");
+    let mut running = vanishing(&program, "finit");
+    std::thread::sleep(Duration::from_millis(300));
+    // Il tourne toujours, et il est encore là.
+    assert!(running.try_wait().unwrap().is_none() && program.exists());
+    drop(running.stdin.take());
+    running.wait().unwrap();
+    assert!(comes(|| !program.exists()));
     // S'il ne se lance pas, il s'efface quand même.
     let program = folder.join("jamais.exe");
     std::fs::write(&program, b"rien").unwrap();
     drop(open_to_vanish(&program).unwrap());
     assert!(!program.exists());
-    std::fs::remove_dir(folder).unwrap();
 }

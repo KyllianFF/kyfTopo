@@ -4,19 +4,22 @@
 use crate::windows::{Folder, junction};
 use crate::{NEW, OLD};
 use kyf_install::{
-    Data, Engine, Fate, Flow, Installed, Kept, Machine, Order, Others, Package, Places, Refusal, Removed,
-    Scope, Stop, SystemMachine,
+    Data, Engine, Fate, Flow, Installed, Item, Kept, Machine, Object, Order, Others, Package, Places,
+    Refusal, Removed, Scope, Stop, SystemMachine,
 };
-use kyf_storage::{Disk, Fault, SystemDisk};
-use std::cell::RefCell;
+use kyf_storage::{Disk, Fault, Fingerprint, Identity, SystemDisk};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 const NOT_OURS: &[u8] = b"a quelqu'un";
 
 struct Desk {
     folder: Folder,
+    /// Le courant se coupe à la prochaine écriture dans le registre.
+    is_cut: Cell<bool>,
     values: RefCell<BTreeMap<(String, String), Data>>,
 }
 
@@ -36,6 +39,7 @@ impl Desk {
         }
         Self {
             folder,
+            is_cut: Cell::new(false),
             values: RefCell::default(),
         }
     }
@@ -46,6 +50,14 @@ impl Desk {
 
     fn usual(&self) -> PathBuf {
         self.at("local/Programs/kyfTopo")
+    }
+
+    /// Un dossier choisi.
+    fn order(&self, path: &str) -> Order {
+        Order {
+            folder: Some(self.at(path).to_string_lossy().into_owned()),
+            ..Order::default()
+        }
     }
 
     fn engine(&self) -> Engine<'_, SystemDisk, Self> {
@@ -112,6 +124,10 @@ impl Machine for Desk {
         SystemMachine.keep_folder(folder)
     }
 
+    fn unlock(&self, path: &Path, known: Identity) -> Result<(), Fault> {
+        SystemMachine.unlock(path, known)
+    }
+
     fn hold(&self, program: &Path) -> Result<Option<fs::File>, Fault> {
         SystemMachine.hold(program)
     }
@@ -131,6 +147,9 @@ impl Machine for Desk {
     }
 
     fn set_value(&self, key: &str, name: &str, data: &Data) -> Result<(), Fault> {
+        if self.is_cut.get() {
+            std::panic::resume_unwind(Box::new(()));
+        }
         let name = (key.to_owned(), name.to_owned());
         self.values.borrow_mut().insert(name, data.clone());
         Ok(())
@@ -311,10 +330,7 @@ fn rien_ne_s_installe_qui_ne_se_retirerait_pas() {
     assert!(real.join("kyfTopo").join("kyftopo.exe").exists());
     assert_eq!(desk.remove(Fate::Keep).unwrap().kept, []);
     crate::windows::open_to_others(&real);
-    let order = Order {
-        folder: Some(desk.at("choisi/kyfTopo").to_string_lossy().into_owned()),
-        ..Order::default()
-    };
+    let order = desk.order("choisi/kyfTopo");
     for order in [Order::default(), order] {
         let done = desk.engine().install(&OLD, &order, &mut |_| Flow::Go);
         assert!(done == Err(Stop::Refused(Refusal::Programs)), "{done:?}");
@@ -333,4 +349,290 @@ fn des_donnees_derriere_un_lien_se_disent() {
     junction(&data, &real);
     assert_eq!(desk.remove(desk.seen()).unwrap().kept, [Kept::PersonalData]);
     assert!(real.join(r"reprise\0123456789abc\schema-1.kyftopo").exists());
+}
+
+/// Windows a refusé d'effacer la copie du désinstallateur : un autre tenait son image à sa mort. Elle reste jusqu'au passage suivant, qui
+/// l'emporte, et elle seule. `sort.exe`, copié ici, tient son rôle : il attend la fin d'un tuyau.
+#[test]
+fn une_copie_restee_part_au_passage_suivant() {
+    let desk = Desk::new("copie");
+    let bytes = fs::read(SystemMachine.places().unwrap().windows.join(r"System32\sort.exe")).unwrap();
+    let print = Fingerprint::of(&bytes).to_string();
+    let programs = desk.at("local/Programs");
+    let copy = programs.join(format!("kyfTopo-retrait-{}-a1b2c3.exe", &print[..16]));
+    let other = programs.join("kyfTopo-retrait-0123456789abcdef-a1b2c3.exe");
+    fs::write(&copy, &bytes).unwrap();
+    fs::write(&other, &bytes).unwrap();
+    let start = || {
+        let mut command = std::process::Command::new(&copy);
+        command.stdin(Stdio::piped()).stdout(Stdio::null());
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        command.spawn().unwrap()
+    };
+    let open = kyf_windows::open_to_vanish(&copy).unwrap();
+    let mut running = start();
+    drop(open);
+    let mut holder = start();
+    drop(running.stdin.take());
+    running.wait().unwrap();
+    // Tant que l'image est tenue, elle reste, et rien n'échoue.
+    desk.install(&OLD).unwrap();
+    assert!(copy.exists());
+    drop(holder.stdin.take());
+    holder.wait().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    desk.install(&OLD).unwrap();
+    assert!(!copy.exists());
+    assert_eq!(fs::read(&other).unwrap(), bytes);
+}
+
+/// Un autre programme tient ce fichier : il se lit, mais ne se remplace pas et ne s'efface pas.
+fn clutch(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let share_read = 1;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(share_read)
+        .open(path)
+        .unwrap()
+}
+
+fn lock_up(path: &Path) {
+    let mut rights = fs::metadata(path).unwrap().permissions();
+    rights.set_readonly(true);
+    fs::set_permissions(path, rights).unwrap();
+}
+
+/// Ce que contient chaque fichier de ce dossier.
+fn contents(folder: &Path) -> Vec<Vec<u8>> {
+    let files = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+    files
+        .filter(|path| path.is_file())
+        .map(|path| fs::read(path).unwrap())
+        .collect()
+}
+
+/// Le courant coupé à la première écriture dans le registre : il ne reste que l'inventaire.
+fn cut_after_the_inventory(desk: &Desk, package: &Package<'_>, order: &Order) {
+    desk.is_cut.set(true);
+    let run = || desk.engine().install(package, order, &mut |_| Flow::Go);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err());
+    desk.is_cut.set(false);
+}
+
+/// Le nouveau programme est là, une valeur du registre disparaît, et un antivirus retient le programme : tout ne peut pas être remis.
+#[test]
+fn un_retour_incomplet_se_finit() {
+    for is_update in [false, true] {
+        for repairs in [false, true] {
+            let desk = Desk::new("incomplet");
+            let folder = desk.at("choisi/kyfTopo");
+            let order = desk.order("choisi/kyfTopo");
+            if is_update {
+                desk.engine().install(&OLD, &order, &mut |_| Flow::Go).unwrap();
+            }
+            let mut held = None;
+            let done = desk.engine().install(&NEW, &order, &mut |progress| {
+                if progress.percent == 75 {
+                    held = Some(clutch(&folder.join("kyftopo.exe")));
+                    desk.values
+                        .borrow_mut()
+                        .retain(|(_, name), _| name != "DisplayName");
+                }
+                Flow::Go
+            });
+            let Err(Stop::Failed(failure)) = done else {
+                panic!("{done:?}")
+            };
+            assert!(!failure.is_restored);
+            drop(held);
+            if repairs {
+                // Relancé sans rien choisir, il finit au même endroit.
+                let done = desk.install(&NEW).unwrap();
+                assert_eq!(done.program, folder.join("kyftopo.exe"));
+                assert_eq!(fs::read(done.program).unwrap(), NEW.program);
+                assert_eq!(fs::read_dir(&folder).unwrap().count(), 4);
+            } else {
+                let removed = desk
+                    .engine()
+                    .remove(&folder.to_string_lossy(), Fate::Keep, &mut |_| {});
+                assert_eq!(removed.unwrap().kept, []);
+                assert!(!folder.exists() && desk.values.borrow().is_empty());
+            }
+        }
+    }
+}
+
+/// Il ne reste d'une installation coupée que son inventaire : rien n'est installé, et rien de ce qui est venu depuis n'est à nous.
+#[test]
+fn un_inventaire_seul_n_est_pas_une_installation() {
+    let desk = Desk::new("reste");
+    cut_after_the_inventory(&desk, &NEW, &Order::default());
+    assert_eq!(
+        desk.install(&OLD).unwrap().program,
+        desk.usual().join("kyftopo.exe")
+    );
+    for others in [
+        &["AVIS-DE-LICENCE.txt", "notes.txt"][..],
+        &["AVIS-DE-LICENCE.txt"],
+    ] {
+        let desk = Desk::new("rempli");
+        let order = desk.order("projets");
+        cut_after_the_inventory(&desk, &OLD, &order);
+        for name in others {
+            fs::write(desk.at("projets").join(name), NOT_OURS).unwrap();
+        }
+        let done = desk.engine().install(&OLD, &order, &mut |_| Flow::Go).unwrap();
+        assert_eq!(done.program, desk.at("projets/kyfTopo/kyftopo.exe"));
+        for name in others {
+            assert_eq!(
+                fs::read(desk.at("projets").join(name)).unwrap(),
+                NOT_OURS,
+                "{name}"
+            );
+        }
+    }
+}
+
+/// Quelqu'un a mis ses fichiers à nos noms avant la mise à jour : elle se fait, et ils sont encore là.
+#[test]
+fn une_mise_a_jour_garde_ce_qui_n_est_pas_a_nous() {
+    for cancel in [false, true] {
+        let desk = Desk::new("garde");
+        desk.install(&OLD).unwrap();
+        let names = ["kyftopo.exe", "desinstaller.exe", "AVIS-DE-LICENCE.txt"];
+        for name in names {
+            fs::write(desk.usual().join(name), name).unwrap();
+        }
+        let done = desk.engine().install(&NEW, &Order::default(), &mut |progress| {
+            if cancel && progress.percent == 70 {
+                Flow::Cancel
+            } else {
+                Flow::Go
+            }
+        });
+        let left = contents(&desk.usual());
+        for name in names {
+            assert!(left.contains(&name.as_bytes().to_vec()), "{cancel} {name}");
+        }
+        if cancel {
+            assert_eq!(done, Err(Stop::Cancelled));
+            assert_eq!(left.len(), 4);
+        } else {
+            let kept =
+                [Item::Uninstaller, Item::Notices, Item::Program].map(|item| Kept::Aside(Object::File(item)));
+            assert_eq!(done.unwrap().kept, kept);
+            assert_eq!(fs::read(desk.usual().join("kyftopo.exe")).unwrap(), NEW.program);
+        }
+    }
+}
+
+/// L'inventaire remplacé par quelqu'un, avant le retrait ou pendant.
+#[test]
+fn le_retrait_laisse_l_inventaire_d_un_autre() {
+    for at in [5, 45] {
+        let desk = Desk::new("inventaire");
+        desk.install(&OLD).unwrap();
+        let path = desk.usual().join("installation.txt");
+        let done = desk
+            .engine()
+            .remove(&desk.usual().to_string_lossy(), Fate::Keep, &mut |progress| {
+                if progress.percent == at {
+                    fs::remove_file(&path).unwrap();
+                    fs::write(&path, NOT_OURS).unwrap();
+                }
+            });
+        assert_eq!(done.unwrap().kept, [Kept::Folder]);
+        assert_eq!(contents(&desk.usual()), [NOT_OURS]);
+    }
+}
+
+/// Un inventaire abîmé, puis le retrait : on réinstalle au même endroit, et ce que le retrait n'a pas reconnu y est encore.
+#[test]
+fn apres_un_inventaire_abime_on_reinstalle_au_meme_endroit() {
+    let desk = Desk::new("abime");
+    desk.install(&OLD).unwrap();
+    fs::write(desk.usual().join("installation.txt"), NOT_OURS).unwrap();
+    assert_eq!(desk.install(&NEW), Err(Stop::Damaged));
+    assert!(desk.remove(Fate::Keep).unwrap().kept.contains(&Kept::Folder));
+    let done = desk.install(&NEW).unwrap();
+    assert_eq!(done.program, desk.usual().join("kyftopo.exe"));
+    let left = contents(&desk.usual());
+    for bytes in [OLD.program, OLD.uninstaller, OLD.notices, NOT_OURS, NEW.program] {
+        assert!(left.contains(&bytes.to_vec()));
+    }
+    // Ce qui est gardé à côté n'empêche ni de retirer, ni de recommencer.
+    assert_eq!(desk.remove(Fate::Keep).unwrap().kept, [Kept::Folder]);
+    assert!(desk.install(&NEW).is_ok());
+}
+
+/// Installé sur un disque débranché : pas de seconde installation sans le dire, et une sortie si le disque ne revient pas.
+#[test]
+fn un_disque_absent_se_dit() {
+    let desk = Desk::new("absent");
+    desk.install(&OLD).unwrap();
+    fs::remove_dir_all(desk.usual()).unwrap();
+    let letter = ('D'..='Z')
+        .rev()
+        .find(|one| !Path::new(&format!("{one}:\\")).exists());
+    let away = format!(r"{}:\Outils\kyfTopo", letter.unwrap());
+    for ((_, name), data) in desk.values.borrow_mut().iter_mut() {
+        if name == "InstallLocation" {
+            *data = Data::text(&away);
+        }
+    }
+    fs::write(desk.at("menu/kyfTopo.lnk"), format!(r"{away}\kyftopo.exe")).unwrap();
+    let before = desk.values.borrow().clone();
+    assert_eq!(desk.install(&NEW), Err(Stop::Away));
+    assert_eq!(desk.engine().location().as_deref(), Some(&*away));
+    assert!(!desk.usual().exists() && *desk.values.borrow() == before);
+    let removed = desk.engine().remove(&away, Fate::Keep, &mut |_| {}).unwrap();
+    assert_eq!(removed.kept, [Kept::Folder]);
+    assert!(desk.values.borrow().is_empty() && !desk.at("menu/kyfTopo.lnk").exists());
+    assert!(desk.install(&NEW).is_ok());
+}
+
+/// Un verrou en lecture seule, ou un dossier à son nom, n'est celui d'aucune fenêtre. Tenu, il compte toujours.
+#[test]
+fn un_verrou_en_lecture_seule_ne_bloque_pas() {
+    for kind in ["lecture", "tenu", "dossier"] {
+        let desk = Desk::new("verrou");
+        desk.install(&OLD).unwrap();
+        let (folder, draft) = desk.draft(1);
+        let path = folder.join("lock");
+        let held = if kind == "dossier" {
+            fs::create_dir(&path).unwrap();
+            None
+        } else {
+            let held = SystemDisk.lock(&path, true).unwrap().unwrap();
+            lock_up(&path);
+            lock_up(&draft);
+            (kind == "tenu").then_some(held)
+        };
+        let done = desk.remove(desk.seen());
+        assert_eq!(draft.exists(), kind == "tenu", "{kind}");
+        match kind {
+            "tenu" => assert_eq!(done, Err(Stop::Open)),
+            // Ce dossier-là n'est pas à nous.
+            "dossier" => assert_eq!(done.unwrap().kept, [Kept::PersonalData]),
+            _ => {
+                assert_eq!(done.unwrap().kept, []);
+                assert!(!desk.at("local/kyfTopo").exists());
+            }
+        }
+        drop(held);
+    }
+}
+
+/// Le retrait commencé va au bout, même si nos fichiers sont en lecture seule.
+#[test]
+fn le_retrait_finit_malgre_la_lecture_seule() {
+    for name in ["AVIS-DE-LICENCE.txt", "desinstaller.exe", "installation.txt"] {
+        let desk = Desk::new("lecture");
+        desk.install(&OLD).unwrap();
+        lock_up(&desk.usual().join(name));
+        let done = desk.remove(Fate::Keep);
+        assert_eq!(done.unwrap().kept, [], "{name}");
+        assert!(!desk.usual().exists() && desk.values.borrow().is_empty());
+    }
 }

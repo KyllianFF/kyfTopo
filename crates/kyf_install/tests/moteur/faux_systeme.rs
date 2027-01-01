@@ -3,7 +3,7 @@
 
 use crate::faux_disque::FakeDisk;
 use kyf_install::{Data, Engine, Machine, Others, Places, Scope};
-use kyf_storage::{Disk, Fault, Secrecy};
+use kyf_storage::{Disk, Fault, Identity, Secrecy};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -229,6 +229,15 @@ impl Machine for FakeMachine {
 
     fn keep_folder(&self, _folder: &Path) -> Result<(), Fault> {
         self.act("keep_folder")
+    }
+
+    fn unlock(&self, path: &Path, _known: Identity) -> Result<(), Fault> {
+        self.act("unlock")?;
+        let path = path.to_str().unwrap();
+        let mut dress = self.disk.dress(path);
+        dress.read_only = false;
+        self.disk.set_dress(path, dress);
+        Ok(())
     }
 
     fn hold(&self, program: &Path) -> Result<Option<()>, Fault> {
