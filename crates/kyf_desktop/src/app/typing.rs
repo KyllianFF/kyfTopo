@@ -1,10 +1,10 @@
 //! Le tiroir dans la fenêtre : qui a sa place, et ce qui se tape dans les propriétés. La revue est dans [`super::review`].
 
-use super::{App, between};
+use super::{App, Legend, between};
 use crate::bar::Bars;
 use crate::properties::panel::See;
 use crate::properties::{self, Ask, Click, Hands, Then, Typed};
-use crate::rename::Named;
+use crate::rename::{Named, place_on};
 use crate::theme::Palette;
 use eframe::egui::{Context, Event, Key, Ui};
 use kyf_app::details;
@@ -103,11 +103,14 @@ impl App {
     }
 
     /// Alt+Entrée, « Propriétés » d'un menu ou de la petite barre.
-    pub(super) fn open_properties(&mut self, ui: &Ui) {
+    pub(super) fn open_properties(&mut self, ui: &Ui, bars: &Bars) {
         if self.session().selection().is_empty() && self.canvas.has_keyboard(ui) {
             // Rien n'est choisi, mais le clavier est sur un équipement.
             let current = self.session().stops(true).current.map(|spot| spot.id);
             self.session_mut().select(current);
+        }
+        if let Some(id) = self.session().selected().map(|device| device.id.clone()) {
+            self.bring_back(ui, bars, &id);
         }
         self.catalog.close();
         self.insert.close();
@@ -121,6 +124,32 @@ impl App {
         self.review.close();
         self.properties.open(!by_mouse);
         ui.ctx().request_repaint();
+    }
+
+    /// Perdu de vue, l'équipement dont le tiroir s'ouvre revient pour de bon. S'il se voit, rien ne bouge ici : ce que le tiroir couvrira
+    /// ne glisse que le temps qu'il est ouvert.
+    fn bring_back(&mut self, ui: &Ui, bars: &Bars, id: &ObjectId) {
+        if self.travel.is_some() && self.is_pointed() {
+            // La revue l'y amène déjà.
+            return;
+        }
+        let (all, room) = (ui.max_rect(), properties::room(ui, bars));
+        let right = if room.is_below {
+            0.0
+        } else {
+            all.right() - room.rect.left()
+        };
+        // La légende peut se plier pour le tiroir : ce qu'elle couvre alors n'est pas perdu.
+        let taken = self.legend.takes(all.width(), right);
+        let legend = Legend::place(ui).filter(|_| taken > 0.0);
+        let place = self.session().place(id).map(|place| place_on(all.min, &place));
+        let is_under = place
+            .zip(legend)
+            .is_some_and(|(place, legend)| legend.intersects(place));
+        if is_under || !self.session().sees(id, bars.with_legend(0.0).insets()) {
+            self.session_mut()
+                .go_to(Some(id), bars.with_legend(taken).insets());
+        }
     }
 
     /// Ferme le tiroir et rend le clavier à l'équipement. `rings` : son cadre se montre.
@@ -283,7 +312,6 @@ mod tests {
     use super::*;
     use crate::app::Sample;
     use kyf_app::files::Work;
-    use kyf_app::model::ObjectId;
 
     /// Le schéma montré n'est plus celui de la saisie, ou son équipement n'est plus là : rien ne s'écrit, et la saisie se copie encore.
     #[test]

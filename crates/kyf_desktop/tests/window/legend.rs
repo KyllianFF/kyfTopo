@@ -365,6 +365,28 @@ fn le_tiroir_et_la_legende_tiennent_ensemble() {
     }
 }
 
+/// Ouverte à côté du tiroir, elle ne se plie pas : l'équipement qu'elle couvrait en sort.
+#[test]
+fn les_proprietes_sortent_l_equipement_de_dessous_la_legende() {
+    let mut window = plain([1280.0, 800.0]);
+    open_legend(&mut window);
+    let (icon, legend) = (places(&window, "SW-Core").0, area(&window, NAME));
+    let by = legend.center() - icon.center();
+    window
+        .state_mut()
+        .session_mut()
+        .pan_by(f64::from(by.x), f64::from(by.y));
+    settle(&mut window);
+    assert!(area(&window, NAME).contains_rect(places(&window, "SW-Core").0));
+    open_both(&mut window, "SW-Core");
+    let icon = places(&window, "SW-Core").0;
+    assert!(!is_folded(&window) && is_shown(&window, DRAWER));
+    assert!(
+        !icon.intersects(area(&window, NAME)) && !icon.intersects(area(&window, DRAWER)),
+        "{icon:?}"
+    );
+}
+
 pub(crate) fn is_folded(window: &Window) -> bool {
     assert!(is_shown(window, NAME));
     area(window, NAME).width() < 110.0

@@ -292,14 +292,14 @@ fn un_geste_ne_revele_rien_a_l_ancienne_place() {
                 .revealed()
                 .all(|(item, _)| *item.object != *device.id.as_str())
         );
-        assert!(session.name_place().is_none());
+        assert!(session.name_place(&device.id).is_none());
         session.cancel_drag();
         assert!(
             session
                 .revealed()
                 .any(|(item, _)| *item.object == *device.id.as_str())
         );
-        assert!(session.name_place().is_some());
+        assert!(session.name_place(&device.id).is_some());
     }
     assert!(tried > 10, "{tried}");
 }

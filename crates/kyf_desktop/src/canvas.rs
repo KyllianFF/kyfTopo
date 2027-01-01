@@ -52,6 +52,8 @@ const SHARP: f32 = 0.7;
 const FRAME_AWAY: f32 = 6.0;
 /// Épaisseur de ce cadre au-dehors.
 const FRAME_LINE: f32 = 2.0;
+/// Le côté d'un coin plein de ce cadre.
+const CORNER: f32 = 7.0;
 /// Le relief d'un équipement choisi, entier.
 const CHOSEN: Raised = {
     let mut shares = [0.0; MARKS];
@@ -1482,14 +1484,16 @@ fn selection(
             continue;
         }
         let mut frame = place.expand(FRAME_AWAY);
-        // Le cadre ne déborde pas du côté où est le nom.
-        if let Some((side, back)) = session.name_place() {
-            let back = screen.place(&view, &back).expand(FRAME_LINE);
+        let name = session.name_place(id);
+        let name = name.map(|(side, back)| (side, screen.place(&view, &back)));
+        // Le cadre s'arrête au nom, même quand celui-ci touche un dessin moins haut ou moins large que sa place.
+        if let Some((side, back)) = name {
+            let (back, middle) = (back.expand(FRAME_LINE), place.center());
             match side {
-                Side::Right => frame.max.x = frame.max.x.min(back.min.x.max(place.max.x - 1.0)),
-                Side::Left => frame.min.x = frame.min.x.max(back.max.x.min(place.min.x + 1.0)),
-                Side::Below => frame.max.y = frame.max.y.min(back.min.y.max(place.max.y - 1.0)),
-                Side::Above => frame.min.y = frame.min.y.max(back.max.y.min(place.min.y + 1.0)),
+                Side::Right => frame.max.x = frame.max.x.min(back.min.x.max(middle.x)),
+                Side::Left => frame.min.x = frame.min.x.max(back.max.x.min(middle.x)),
+                Side::Below => frame.max.y = frame.max.y.min(back.min.y.max(middle.y)),
+                Side::Above => frame.min.y = frame.min.y.max(back.max.y.min(middle.y)),
                 Side::Center => {}
             }
         }
@@ -1503,7 +1507,20 @@ fn selection(
             frame.left_bottom(),
             frame.right_bottom(),
         ] {
-            painter.rect_filled(Rect::from_center_size(corner, vec2(7.0, 7.0)), 0, ink);
+            let corner = Rect::from_center_size(corner, Vec2::splat(CORNER));
+            // Du côté du nom, un coin ne dépasse pas du trait.
+            let over = CORNER / 2.0 - FRAME_LINE;
+            let by = match name {
+                Some((side, back)) if back.intersects(corner) => match side {
+                    Side::Right => vec2(-over, 0.0),
+                    Side::Left => vec2(over, 0.0),
+                    Side::Below => vec2(0.0, -over),
+                    Side::Above => vec2(0.0, over),
+                    Side::Center => Vec2::ZERO,
+                },
+                _ => Vec2::ZERO,
+            };
+            painter.rect_filled(corner.translate(by), 0, ink);
         }
     }
 

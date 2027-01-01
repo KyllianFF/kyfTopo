@@ -41,6 +41,8 @@ pub struct List {
     wants: Option<Option<Stop>>,
     /// Ses boutons, à la dernière image.
     ids: Vec<Id>,
+    /// De combien la faire défiler : voir [`List::scroll`].
+    moves: f32,
 }
 
 /// Une ligne : le câble, et ce que disent ses deux boutons.
@@ -80,6 +82,11 @@ impl List {
         self.ids.contains(&id)
     }
 
+    /// Au clavier, les flèches de son bouton la font défiler quand ses ports se lisent seulement : ils ne s'atteignent pas.
+    pub fn scroll(&mut self, rows: f32) {
+        self.moves += rows * (HEIGHT + ROWS);
+    }
+
     /// Rend le clavier au bouton de ce bout. Faux si elle est fermée, ou s'il n'y est pas.
     pub fn take_keyboard(&mut self, link: &ObjectId, side: Side) -> bool {
         let is_here = self.links.contains(link);
@@ -101,6 +108,21 @@ impl List {
     ) -> Option<(Change, bool)> {
         let first = links.first()?;
         let document = session.document();
+        // Un port que l'on ne change pas est un texte.
+        let reads = !session.changes();
+        if reads {
+            self.wants = None;
+        }
+        let needs = |spoken: &str, port: &str| {
+            if reads {
+                let port = ui
+                    .painter()
+                    .layout_no_wrap(port.to_owned(), strong(TEXT), Color32::PLACEHOLDER);
+                port.size().x.ceil() + 4.0
+            } else {
+                button(spoken, port).needs(ui)
+            }
+        };
         let devices = [&first.a.device, &first.b.device];
         let names = devices.map(|id| document.device(id).map_or("", |device| &*device.name));
         let names = names.map(texts::named);
@@ -110,7 +132,7 @@ impl List {
         // Chaque colonne a la largeur de ce qu'elle a de plus long.
         let widths = [0, 1].map(|rank| {
             let ends = rows.iter().map(|row| &row.ends[rank]);
-            let ports = ends.map(|(_, spoken, port)| button(spoken, port).needs(ui));
+            let ports = ends.map(|(_, spoken, port)| needs(spoken, port));
             let name =
                 ui.painter()
                     .layout_no_wrap(names[rank].to_owned(), strong(TEXT), Color32::PLACEHOLDER);
@@ -119,7 +141,7 @@ impl List {
         });
         for row in &mut rows {
             for ((_, spoken, port), width) in row.ends.iter_mut().zip(widths) {
-                *port = super::tail(port, |text| button(spoken, text).needs(ui) <= width);
+                *port = super::tail(port, |text| needs(spoken, text) <= width);
             }
         }
         let tall = rows.len() as f32 * (HEIGHT + ROWS) - ROWS + 2.0 * RING;
@@ -170,6 +192,10 @@ impl List {
                     let shown = area.show(ui, |ui| {
                         ui.set_width(wide - 2.0 * RING);
                         ui.spacing_mut().item_spacing.y = ROWS;
+                        let moves = std::mem::take(&mut self.moves);
+                        if moves != 0.0 {
+                            ui.scroll_with_delta(vec2(0.0, moves));
+                        }
                         let mut stops = Vec::new();
                         for row in &rows {
                             ui.horizontal(|ui| {
@@ -179,6 +205,10 @@ impl List {
                                             ui.allocate_exact_size(vec2(ARROW, HEIGHT), Sense::hover());
                                         let center = place.center();
                                         Glyph::Both.paint_in(ui.painter(), center, 14.0, palette.second);
+                                    }
+                                    if reads {
+                                        said(ui, palette, (spoken, port), widths[rank]);
+                                        continue;
                                     }
                                     let button = button(spoken, port).width(widths[rank]).rings(rings);
                                     let button = button.show(ui, palette);
@@ -219,6 +249,23 @@ impl List {
         }
         asked
     }
+}
+
+/// Un port qui se lit : son texte, à la place du bouton.
+fn said(ui: &mut Ui, palette: &Palette, (spoken, port): (&str, &str), width: f32) {
+    let (place, label) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
+    label.widget_info(|| WidgetInfo::labeled(Role::Label, true, spoken));
+    clip_node(ui, &label);
+    let at = place.min + vec2(2.0, 0.0);
+    written(
+        ui,
+        port,
+        strong(TEXT),
+        palette.ink,
+        at,
+        place.size() - vec2(1.0, 0.0),
+    );
+    label.on_hover_text(spoken);
 }
 
 fn button<'a>(spoken: &'a str, port: &'a str) -> Button<'a> {

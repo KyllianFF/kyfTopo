@@ -12,7 +12,7 @@ const CONTEXT: &str = "Menu du plan";
 const LINES: [&str; 3] = ["Aligner en ligne", "Aligner en colonne", "Espacer également"];
 const NONE: &str = "Choisissez d'abord deux équipements, ou trois pour espacer.";
 const PAIR: &str = "Choisissez un troisième équipement pour espacer.";
-const LOCKED: &str = "Ce schéma est en lecture seule.";
+const LOCKED: &str = "Lecture seule : rien ne se change ici.";
 const THREE: [&str; 3] = ["SW-Coeur", "SW-Etage", "SW-Atelier"];
 
 /// Quatre équipements de travers, et un câble plié à la main entre les deux premiers.
@@ -278,8 +278,11 @@ fn le_clic_droit_a_les_memes_lignes_pour_plusieurs_equipements() {
     for name in LINES {
         assert_eq!(why(&window, name).as_deref(), Some(LOCKED));
     }
+    // En bas du menu, et dans la bulle de la ligne.
+    let said = |window: &Window| window.query_all_by_label(LOCKED).count();
+    assert_eq!(said(&window), 1);
     hover(&mut window, LINES[0]);
-    window.get_by_label(LOCKED);
+    assert_eq!(said(&window), 2);
 }
 
 /// Elle se lit à droite du menu, ou dessous s'il n'y a pas la place : jamais sur une autre ligne.
@@ -427,7 +430,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, &[&str], Act); 11] = [
+        let scenes: [(&str, &[&str], Act); 12] = [
             ("r1-trois", &THREE, |window| {
                 show(window);
                 window.event(Event::PointerGone);
@@ -437,6 +440,12 @@ mod images {
             ("r4-lecture-seule", &THREE, |window| {
                 window.state_mut().session_mut().freeze(true);
                 show(window);
+            }),
+            ("r12-lecture-clic-droit", &THREE, |window| {
+                window.state_mut().session_mut().freeze(true);
+                settle(window);
+                show_context(window, "SW-Etage");
+                hover(window, LINES[0]);
             }),
             ("r5-ligne", &THREE, |window| {
                 show(window);

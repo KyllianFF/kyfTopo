@@ -314,7 +314,7 @@ impl Rename {
         let on_window = |place: &kyf_scene::Rect| place_on(corner, place);
         // Le texte ne bouge pas : il est dans le champ là où il était sur le plan.
         let name = session
-            .name_place()
+            .name_place(&editing.device)
             .map(|(side, place)| (side, on_window(&place)));
         let device = session.place(&editing.device).map(|place| on_window(&place))?;
         let at = match name {

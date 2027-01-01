@@ -81,6 +81,11 @@ impl Panel {
         }
     }
 
+    /// Où elle est posée, d'après la dernière image qui l'a montrée.
+    pub fn place(ui: &Ui) -> Option<Rect> {
+        ui.memory(|memory| memory.area_rect(egui::Id::unique(words::NAME)))
+    }
+
     /// À chaque image, avant de la poser. `beside` : ce que prend à droite le panneau ouvert à côté du plan, quel qu'il soit ; zéro s'il est
     /// en bas. Elle se plie avec lui s'il ne lui laisse pas sa place, et se rouvre quand il s'en va.
     pub fn give_way(&mut self, window: f32, beside: Option<f32>) {

@@ -560,6 +560,14 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Un bouton inactif, qui dit pourquoi au survol et au lecteur d'écran. Il garde sa largeur : rien ne bouge autour de lui.
+    pub fn because(mut self, ui: &Ui, why: &'a str) -> Self {
+        self.width = Some(self.needs(ui));
+        self.enabled = false;
+        self.held = None;
+        self.tip(why)
+    }
+
     /// Le bouton principal perd son fond si `rests` est vrai, sans changer de largeur : un autre outil est en main.
     pub fn rests(mut self, rests: bool) -> Self {
         self.rests = rests;
@@ -902,7 +910,7 @@ impl<'a> Line<'a> {
         let font = if self.on { strong(TEXT) } else { regular(TEXT) };
         let mut end = rect.right() - 8.0;
         if let Some(key) = self.key.or(self.note) {
-            let color = if lit { ink } else { palette.second };
+            let color = if lit || !self.enabled { ink } else { palette.second };
             let place = pos2(rect.right() - 10.0, rect.center().y);
             let place = painter.text(place, Align2::RIGHT_CENTER, key, regular(SMALL), color);
             end = place.left() - 8.0;

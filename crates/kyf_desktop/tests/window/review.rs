@@ -751,7 +751,76 @@ fn en_lecture_seule_aussi() {
     key(&mut window, Key::End);
     settle(&mut window);
     assert!(!window.state().session().selection().is_empty());
+    for gone in ["Équipement choisi", "Câble choisi"] {
+        assert!(!is_shown(&window, gone), "{gone}");
+    }
+    assert!(window.state().tools().grips().is_empty());
+    for name in ["Ajouter", "Connecter"] {
+        let button = window.get_by_role_and_label(Role::Button, name);
+        assert!(button.accesskit_node().is_disabled(), "{name}");
+    }
+    for pressed in [Key::A, Key::C, Key::F2, Key::Delete] {
+        key(&mut window, pressed);
+        settle(&mut window);
+        assert!(
+            is_shown(&window, REVIEW) && !is_shown(&window, "Catalogue"),
+            "{pressed:?}"
+        );
+        assert!(window.state().tools().cable().is_none(), "{pressed:?}");
+    }
     assert!(Arc::ptr_eq(&before, &document(&window)));
+}
+
+/// Le câble d'un point se montre sans sa barre, même en lecture. Choisi sur le plan, il l'a.
+#[test]
+fn en_lecture_seule_le_cable_d_un_point_n_a_pas_de_barre() {
+    let mut window = sized([1280.0, 800.0], planche());
+    window.state_mut().session_mut().freeze(true);
+    enter(&mut window);
+    key(&mut window, Key::Home);
+    while !chosen(&window).unwrap().contains("VLAN") {
+        key(&mut window, Key::ArrowDown);
+    }
+    settle(&mut window);
+    assert!(window.state().session().chosen_cables().is_some());
+    assert!(!is_shown(&window, "Câble choisi"));
+    press(&mut window);
+    super::swap::choose(&mut window, "SW-Core", "SW-Serveurs");
+    settle(&mut window);
+    assert!(is_shown(&window, "Câble choisi"));
+}
+
+/// Ouvrir les propriétés pendant que la vue va au point choisi ne la fait pas sauter : elle y va toujours peu à peu, et arrive au même
+/// endroit.
+#[test]
+fn les_proprietes_n_arretent_pas_la_vue_en_route() {
+    let ends = [false, true].map(|opens| {
+        let mut window = sized([1280.0, 800.0], planche());
+        enter(&mut window);
+        // Le premier point n'a qu'un équipement. On part du dernier.
+        key(&mut window, Key::End);
+        animate(&mut window);
+        let mut away = window.state().session().view();
+        away.origin.x -= 3000.0;
+        window.state_mut().session_mut().set_view(away);
+        window.key_press(Key::Home);
+        window.step();
+        window.step();
+        window.step();
+        assert_eq!(names_chosen(&window), ["SW-Core"]);
+        if opens {
+            window.key_press_modifiers(Modifiers::ALT, Key::Enter);
+            window.step();
+        }
+        let on_the_way = window.state().session().view();
+        window.run_steps(90);
+        let left = window.state().session().view().origin.x - on_the_way.origin.x;
+        assert!(left.abs() > 200.0, "{opens} : d'un coup, {left}");
+        assert_eq!(is_shown(&window, super::properties::DRAWER), opens);
+        window.state().session().view()
+    });
+    assert!((ends[0].origin.x - ends[1].origin.x).abs() < 1.0, "{ends:?}");
+    assert!((ends[0].zoom - ends[1].zoom).abs() < 1e-6, "{ends:?}");
 }
 
 /// Deux mille postes qui ont la même adresse deux par deux : la fenêtre répond, et seuls les points qui se voient se dessinent.
@@ -1108,7 +1177,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 7] = [
+        let scenes: [(&str, Act); 8] = [
             ("1-ouverte", enter),
             ("2-choisie", |window| {
                 enter(window);
@@ -1132,6 +1201,11 @@ mod images {
                 put(window, fair());
                 window.state_mut().session_mut().fit(Default::default());
                 enter(window);
+            }),
+            ("8-lecture-seule", |window| {
+                window.state_mut().session_mut().freeze(true);
+                enter(window);
+                key(window, Key::ArrowDown);
             }),
             ("6-legende", |window| {
                 unfold(window);
