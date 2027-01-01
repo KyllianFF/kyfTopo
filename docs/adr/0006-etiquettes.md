@@ -15,7 +15,7 @@
 
 **Un nom trop long.** Sans place avec son adresse, un nom s'essaie seul, puis sur deux lignes, puis coupé au milieu par « … », à quatre largeurs fixes, et de très loin avec le début et la fin l'un sous l'autre. Son début et sa fin restent : « étage 1 » et « étage 2 » ne deviennent jamais le même nom. Le texte entier reste dans l'étiquette, pour le survol.
 
-- Un nom pour chaque équipement passe avant un nom entier. Si un nom n'a aucune place, ceux qui le gênent et apparaissent au même palier se raccourcissent, s'ils sont longs. Un nom court ne cède pas : les schémas aux noms courts ne changent pas.
+- Un nom pour chaque équipement passe avant un nom entier. Si un nom n'a aucune place, ceux qui le gênent et apparaissent au même palier se raccourcissent, s'ils sont longs. Un nom court ne cède pas. Les schémas aux noms courts ne changent pas, sauf très serrés (un équipement tous les 75 à 160) : plus de noms s'écrivent, quelques-uns changent de place, et quelques adresses n'ont plus la leur.
 - Un nom ne se raccourcit que pour un équipement, un câble ou un autre nom, jamais pour une adresse ou un VLAN : ils passent après lui.
 - En s'approchant, un nom ne fait que se compléter, sans changer de côté. L'adresse ne s'écrit que si elle tient aussi sous le nom plus complet qui viendra : une fois là, elle reste.
 - Les largeurs sont fixes pour que des voisins soient coupés pareil et que le texte ne change pas à chaque palier. Sous une dizaine de lettres, un nom coupé ne dirait plus rien : il attend.
