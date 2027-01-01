@@ -7,16 +7,19 @@ use super::icon::{self, Paint, Piece};
 use super::zip;
 use super::{Loss, Options, Report};
 use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
-use crate::to_drawio::cells::{self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Tag, Wire, draw};
+use crate::to_drawio::cells::{
+    self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Tag, Way, Wire, draw,
+};
+use crate::to_drawio::pages::{Book, Look, Past, Sheet};
 use crate::to_drawio::xml::{Color, Escaped};
 use kyf_catalog::DeviceKind;
-use kyf_layout::{Drawing, Layout, medium_stroke};
-use kyf_model::{CableShape, Document, Medium, one_line, shorten};
+use kyf_layout::{Drawing, Layout, Texts, medium_stroke};
+use kyf_model::{CableShape, Document, Medium, fold, one_line, shorten};
 use kyf_scene::label::{Side, TEXT_SIZE};
 use kyf_scene::path::Ellipse;
 use kyf_scene::theme::Theme;
 use kyf_scene::{Dash, Point, Rect, Token};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Display, Write as _};
 
 /// Unités du plan dans un pouce.
@@ -39,7 +42,7 @@ const HEAD: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n";
 const SPACE: &str = "xmlns=\"http://schemas.microsoft.com/office/visio/2012/main\" \
                      xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xml:space=\"preserve\"";
 const LINKS: &str = "http://schemas.microsoft.com/visio/2010/relationships";
-const FIXED: [(&str, &str); 3] = [
+const FIXED: [(&str, &str); 2] = [
     (
         "_rels/.rels",
         "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
@@ -53,12 +56,6 @@ const FIXED: [(&str, &str); 3] = [
          Target=\"masters/masters.xml\"/>\
          <Relationship Id=\"rId2\" Type=\"http://schemas.microsoft.com/visio/2010/relationships/pages\" \
          Target=\"pages/pages.xml\"/></Relationships>",
-    ),
-    (
-        "visio/pages/_rels/pages.xml.rels",
-        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
-         <Relationship Id=\"rId1\" Type=\"http://schemas.microsoft.com/visio/2010/relationships/page\" \
-         Target=\"page1.xml\"/></Relationships>",
     ),
 ];
 /// Le style de départ : un trait fin, sans flèche ni marge.
@@ -246,21 +243,95 @@ pub fn write(
 ) -> Option<(Vec<u8>, Report)> {
     let page = Page::new(cells::bounds(document, drawing));
     let ink = Shapes::new(page, options.theme, document.devices().len());
-    let (ink, mut report) = draw(document, layout, drawing, options, ink)?;
+    let (ink, past) = draw(document, layout, drawing, options, ink, (Past::default(), None))?;
+    let mut report = past.finish();
     report.add(Loss::LooseLabel, ink.loose);
     report.add(Loss::Dash, ink.dashed);
     let title = one_line(document.title());
     let (title, is_cut) = shorten(&title, MAX_NAME);
     report.add(Loss::Title, usize::from(is_cut));
-    let files = ink.finish(if title.is_empty() { "Page-1" } else { &title });
+    let page = ink.leaf(if title.is_empty() { "Page-1" } else { &title });
+    Some((pack(&files(&[page], &ink.masters))?, report))
+}
+
+/// Écrit toutes ces pages. Comme [`write`], `None` si le fichier est trop gros.
+pub fn write_pages(sheets: &[Sheet], look: Look) -> Option<(Vec<u8>, Report)> {
+    let (options, book) = (look.options(), Book::new(sheets));
+    let (names, changed) = names(&book, sheets.len());
+    let (mut past, mut leaves) = (Past::default(), Vec::<Leaf>::new());
+    let (mut masters, mut ranks) = (Vec::new(), HashMap::new());
+    let (mut loose, mut dashed) = (0, 0);
+    for (sheet, name) in sheets.iter().zip(&names) {
+        let drawing = sheet
+            .layout
+            .clone()
+            .write(sheet.document, &Texts::of(sheet.document));
+        let page = Page::new(cells::bounds(sheet.document, &drawing));
+        let ink = Shapes {
+            masters,
+            ranks,
+            names: names.clone(),
+            before: leaves.iter().map(|leaf| leaf.contents.len()).sum(),
+            ..Shapes::new(page, look.theme, sheet.document.devices().len())
+        };
+        let (ink, told) = draw(
+            sheet.document,
+            sheet.layout,
+            &drawing,
+            &options,
+            ink,
+            (past, Some(&book)),
+        )?;
+        leaves.push(ink.leaf(name));
+        loose += ink.loose;
+        dashed += ink.dashed;
+        (past, masters, ranks) = (told, ink.masters, ink.ranks);
+    }
+    let has_title = sheets
+        .iter()
+        .any(|sheet| !one_line(sheet.document.title()).is_empty());
+    let mut report = past.finish();
+    report.add(Loss::LooseLabel, loose);
+    report.add(Loss::Dash, dashed);
+    report.add(Loss::PageName, changed);
+    report.add(Loss::TitleOff, usize::from(has_title));
+    Some((pack(&files(&leaves, &masters))?, report))
+}
+
+/// Les noms des pages, et combien ont changé. Visio les veut courts, et tous différents : un lien ne connaît une page que par son nom.
+fn names(book: &Book, count: usize) -> (Vec<String>, usize) {
+    let mut seen = HashSet::new();
+    let (mut names, mut changed) = (Vec::with_capacity(count), 0);
+    for rank in 0..count {
+        let own = book.name(rank);
+        let wanted = if own.is_empty() {
+            format!("Page-{}", rank + 1)
+        } else {
+            own.clone()
+        };
+        let (mut name, _) = shorten(&wanted, MAX_NAME);
+        let mut number = 1;
+        // Au plus un essai par page déjà nommée.
+        while !seen.insert(fold(&name)) {
+            number += 1;
+            let end = format!(" ({number})");
+            name = shorten(&wanted, MAX_NAME - end.len()).0 + &end;
+        }
+        changed += usize::from(!own.is_empty() && name != own);
+        names.push(name);
+    }
+    (names, changed)
+}
+
+/// L'archive, si notre lecture l'accepte.
+fn pack(files: &[(String, String)]) -> Option<Vec<u8>> {
     let texts = || files.iter().map(|(_, text)| text.as_bytes());
     let elements = texts().flat_map(|text| text.windows(2));
     let elements = elements.filter(|pair| pair[0] == b'<' && pair[1] != b'/');
     if texts().any(|text| text.len() > MAX_BYTES) || elements.count() > MAX_ELEMENTS {
         return None;
     }
-    let bytes = zip::pack(&files).filter(|bytes| bytes.len() <= MAX_BYTES)?;
-    Some((bytes, report))
+    zip::pack(files).filter(|bytes| bytes.len() <= MAX_BYTES)
 }
 
 /// La page : ce qu'elle montre du plan.
@@ -311,6 +382,18 @@ struct Shapes {
     touches: Vec<Vec<Point>>,
     loose: usize,
     dashed: usize,
+    /// Le nom de chaque page du fichier : un renvoi y mène.
+    names: Vec<String>,
+    /// Octets des pages d'avant.
+    before: usize,
+}
+
+/// Une page écrite.
+struct Leaf {
+    name: String,
+    /// Ce que la liste des pages en dit.
+    sheet: String,
+    contents: String,
 }
 
 impl Shapes {
@@ -329,6 +412,8 @@ impl Shapes {
             touches: vec![Vec::new(); devices],
             loose: 0,
             dashed: 0,
+            names: Vec::new(),
+            before: 0,
         }
     }
 
@@ -379,8 +464,8 @@ impl Shapes {
         rank
     }
 
-    /// Tous les fichiers de l'archive.
-    fn finish(self, title: &str) -> Vec<(String, String)> {
+    /// La page, avec son fond.
+    fn leaf(&self, name: &str) -> Leaf {
         let size = [self.page.0.width(), self.page.0.height()];
         let mut back =
             String::from("<Shape ID=\"1\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
@@ -402,95 +487,122 @@ impl Shapes {
         sheet.push_str("<Section N=\"Layer\"><Row IX=\"0\"><Cell N=\"Name\" V=\"Fond\"/><Cell N=\"Visible\" V=\"1\"/>\
                         <Cell N=\"Print\" V=\"1\"/><Cell N=\"Active\" V=\"0\"/><Cell N=\"Lock\" V=\"1\"/></Row></Section>");
 
-        let mut types = String::from(
-            "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
-             <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
-             <Default Extension=\"xml\" ContentType=\"application/xml\"/>",
-        );
-        let mut add_type = |name: &str, kind: &str| {
-            let _ = write!(
-                types,
-                "<Override PartName=\"/visio/{name}.xml\" ContentType=\"application/vnd.ms-visio.{kind}+xml\"/>"
-            );
-        };
-        add_type("document", "drawing.main");
-        add_type("masters/masters", "masters");
-        add_type("pages/pages", "pages");
-        add_type("pages/page1", "page");
-        let mut list = String::new();
-        let mut links = String::from(
-            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
-        );
-        let mut files = Vec::new();
-        let mut seen: HashMap<&str, usize> = HashMap::new();
-        for (rank, master) in self.masters.iter().enumerate() {
-            let number = rank + 1;
-            add_type(&format!("masters/master{number}"), "master");
-            // Un même type à deux tailles donne deux maîtres, et deux noms.
-            let same = seen.entry(master.kind.key).or_default();
-            *same += 1;
-            let name = if *same > 1 {
-                format!("{} {same}", master.kind.name)
-            } else {
-                master.kind.name.to_owned()
-            };
-            let _ = write!(
-                list,
-                "<Master ID=\"{number}\" NameU=\"{0}\" Name=\"{0}\"><PageSheet LineStyle=\"0\" FillStyle=\"0\" \
-                 TextStyle=\"0\">",
-                Escaped(&name)
-            );
-            cell(&mut list, "PageWidth", inches(master.side));
-            cell(&mut list, "PageHeight", inches(master.side));
-            let _ = write!(list, "</PageSheet><Rel r:id=\"rId{number}\"/></Master>");
-            let _ = write!(
-                links,
-                "<Relationship Id=\"rId{number}\" Type=\"{LINKS}/master\" Target=\"master{number}.xml\"/>"
-            );
-            files.push((
-                format!("visio/masters/master{number}.xml"),
-                format!("{HEAD}<MasterContents {SPACE}>{}</MasterContents>", master.text),
-            ));
-        }
-        types.push_str("</Types>");
-        links.push_str("</Relationships>");
-        let mut all = vec![("[Content_Types].xml".to_owned(), HEAD.to_owned() + &types)];
-        all.extend(FIXED.map(|(name, text)| (name.to_owned(), HEAD.to_owned() + text)));
-        all.push((
-            "visio/document.xml".to_owned(),
-            format!("{HEAD}<VisioDocument {SPACE}>{STYLES}</VisioDocument>"),
-        ));
-        all.push((
-            "visio/masters/masters.xml".to_owned(),
-            format!("{HEAD}<Masters {SPACE}>{list}</Masters>"),
-        ));
-        all.push((
-            "visio/masters/_rels/masters.xml.rels".to_owned(),
-            HEAD.to_owned() + &links,
-        ));
-        all.push((
-            "visio/pages/pages.xml".to_owned(),
-            format!(
-                "{HEAD}<Pages {SPACE}><Page ID=\"0\" NameU=\"Page-1\" Name=\"{}\"><PageSheet LineStyle=\"0\" FillStyle=\"0\" \
-                 TextStyle=\"0\">{sheet}</PageSheet><Rel r:id=\"rId1\"/></Page></Pages>",
-                Escaped(title)
-            ),
-        ));
         let connects = if self.connects.is_empty() {
             String::new()
         } else {
             format!("<Connects>{}</Connects>", self.connects)
         };
-        all.push((
-            "visio/pages/page1.xml".to_owned(),
-            format!(
+        Leaf {
+            name: name.to_owned(),
+            sheet,
+            contents: format!(
                 "{HEAD}<PageContents {SPACE}><Shapes>{back}{}{}{}{}</Shapes>{connects}</PageContents>",
                 self.wires, self.rings, self.nodes, self.tags
             ),
-        ));
-        all.extend(files);
-        all
+        }
     }
+}
+
+/// Tous les fichiers de l'archive.
+fn files(pages: &[Leaf], masters: &[Master]) -> Vec<(String, String)> {
+    let mut types = String::from(
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+             <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+             <Default Extension=\"xml\" ContentType=\"application/xml\"/>",
+    );
+    let mut add_type = |name: &str, kind: &str| {
+        let _ = write!(
+            types,
+            "<Override PartName=\"/visio/{name}.xml\" ContentType=\"application/vnd.ms-visio.{kind}+xml\"/>"
+        );
+    };
+    add_type("document", "drawing.main");
+    add_type("masters/masters", "masters");
+    add_type("pages/pages", "pages");
+    let mut rels = String::from(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+    );
+    let mut book = String::new();
+    for (rank, page) in pages.iter().enumerate() {
+        let number = rank + 1;
+        add_type(&format!("pages/page{number}"), "page");
+        let _ = write!(
+            rels,
+            "<Relationship Id=\"rId{number}\" Type=\"{LINKS}/page\" Target=\"page{number}.xml\"/>"
+        );
+        let _ = write!(
+            book,
+            "<Page ID=\"{rank}\" NameU=\"Page-{number}\" Name=\"{}\"><PageSheet LineStyle=\"0\" FillStyle=\"0\" \
+                 TextStyle=\"0\">{}</PageSheet><Rel r:id=\"rId{number}\"/></Page>",
+            Escaped(&page.name),
+            page.sheet
+        );
+    }
+    rels.push_str("</Relationships>");
+    let mut list = String::new();
+    let mut links = String::from(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+    );
+    let mut files = Vec::new();
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for (rank, master) in masters.iter().enumerate() {
+        let number = rank + 1;
+        add_type(&format!("masters/master{number}"), "master");
+        // Un même type à deux tailles donne deux maîtres, et deux noms.
+        let same = seen.entry(master.kind.key).or_default();
+        *same += 1;
+        let name = if *same > 1 {
+            format!("{} {same}", master.kind.name)
+        } else {
+            master.kind.name.to_owned()
+        };
+        let _ = write!(
+            list,
+            "<Master ID=\"{number}\" NameU=\"{0}\" Name=\"{0}\"><PageSheet LineStyle=\"0\" FillStyle=\"0\" \
+                 TextStyle=\"0\">",
+            Escaped(&name)
+        );
+        cell(&mut list, "PageWidth", inches(master.side));
+        cell(&mut list, "PageHeight", inches(master.side));
+        let _ = write!(list, "</PageSheet><Rel r:id=\"rId{number}\"/></Master>");
+        let _ = write!(
+            links,
+            "<Relationship Id=\"rId{number}\" Type=\"{LINKS}/master\" Target=\"master{number}.xml\"/>"
+        );
+        files.push((
+            format!("visio/masters/master{number}.xml"),
+            format!("{HEAD}<MasterContents {SPACE}>{}</MasterContents>", master.text),
+        ));
+    }
+    types.push_str("</Types>");
+    links.push_str("</Relationships>");
+    let mut all = vec![("[Content_Types].xml".to_owned(), HEAD.to_owned() + &types)];
+    all.extend(FIXED.map(|(name, text)| (name.to_owned(), HEAD.to_owned() + text)));
+    all.push((
+        "visio/pages/_rels/pages.xml.rels".to_owned(),
+        HEAD.to_owned() + &rels,
+    ));
+    all.push((
+        "visio/document.xml".to_owned(),
+        format!("{HEAD}<VisioDocument {SPACE}>{STYLES}</VisioDocument>"),
+    ));
+    all.push((
+        "visio/masters/masters.xml".to_owned(),
+        format!("{HEAD}<Masters {SPACE}>{list}</Masters>"),
+    ));
+    all.push((
+        "visio/masters/_rels/masters.xml.rels".to_owned(),
+        HEAD.to_owned() + &links,
+    ));
+    all.push((
+        "visio/pages/pages.xml".to_owned(),
+        format!("{HEAD}<Pages {SPACE}>{book}</Pages>"),
+    ));
+    for (rank, page) in pages.iter().enumerate() {
+        all.push((format!("visio/pages/page{}.xml", rank + 1), page.contents.clone()));
+    }
+    all.extend(files);
+    all
 }
 
 /// Un carré de la couleur du type, si son icône ne se lit pas.
@@ -582,7 +694,8 @@ impl Ink for Shapes {
         [&self.wires, &self.rings, &self.nodes, &self.tags, &self.connects]
             .iter()
             .map(|text| text.len())
-            .sum()
+            .sum::<usize>()
+            + self.before
     }
 
     /// Une icône n'est écrite qu'une fois, dans son maître.
@@ -863,6 +976,112 @@ impl Ink for Shapes {
         fonts(&mut out, &[Font(TEXT_SIZE, self.color(entry.token), false)], 0);
         properties(&mut out, entry.data);
         let _ = write!(out, "<Text>{}</Text></Shape>", Escaped(entry.text));
+        self.tags.push_str(&out);
+    }
+
+    /// Le trait part d'un point de l'équipement et le suit ; le cadre reste où il est, et y mène d'un clic.
+    fn exit(&mut self, way: &Way) {
+        let (Some(from), Some(to)) = (way.route.first().copied(), way.route.last().copied()) else {
+            return;
+        };
+        let (rank, square) = way.device;
+        let id = self.id();
+        let mut out =
+            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
+        let (wide, high) = (to.x - from.x, from.y - to.y);
+        let [x, y] = self.page.at(Point::new(
+            f64::midpoint(from.x, to.x),
+            f64::midpoint(from.y, to.y),
+        ));
+        formula(&mut out, "PinX", x, "GUARD((BeginX+EndX)/2)");
+        formula(&mut out, "PinY", y, "GUARD((BeginY+EndY)/2)");
+        formula(&mut out, "Width", inches(wide), "GUARD(EndX-BeginX)");
+        formula(&mut out, "Height", inches(high), "GUARD(EndY-BeginY)");
+        formula(&mut out, "LocPinX", inches(wide / 2.0), "GUARD(Width*0.5)");
+        formula(&mut out, "LocPinY", inches(high / 2.0), "GUARD(Height*0.5)");
+        cell(&mut out, "Angle", 0);
+        let sheet = rank + 2;
+        let place = self.touches.get_mut(rank).map_or(0, |touches| {
+            touches.push(Point::new(from.x - square.min.x, square.max.y - from.y));
+            touches.len()
+        });
+        let glue = format!("PAR(PNT(Sheet.{sheet}!Connections.X{place},Sheet.{sheet}!Connections.Y{place}))");
+        let [x, y] = self.page.at(from);
+        formula(&mut out, "BeginX", x, &glue);
+        formula(&mut out, "BeginY", y, &glue);
+        let [x, y] = self.page.at(to);
+        cell(&mut out, "EndX", x);
+        cell(&mut out, "EndY", y);
+        let _ = write!(
+            self.connects,
+            "<Connect FromSheet=\"{id}\" FromCell=\"BeginX\" FromPart=\"9\" ToSheet=\"{sheet}\" \
+             ToCell=\"Connections.X{place}\" ToPart=\"{}\"/>",
+            99 + place
+        );
+        cell(&mut out, "ObjType", 2);
+        cell(&mut out, "ConFixedCode", 2);
+        cell(&mut out, "ShapeRouteStyle", 1);
+        cell(&mut out, "ConLineRouteExt", 1);
+        cell(&mut out, "LineWeight", inches(way.stroke.width));
+        cell(&mut out, "LineColor", self.color(way.stroke.token));
+        cell(&mut out, "LinePattern", pattern(way.stroke.dash));
+        cell(&mut out, "Rounding", inches(ROUNDING));
+        mark(&mut out, "brin");
+        out.push_str("<Section N=\"Geometry\" IX=\"0\"><Cell N=\"NoFill\" V=\"1\"/>");
+        let last = way.route.len();
+        for (rank, point) in way.route.iter().enumerate() {
+            let (x, y) = (inches(point.x - from.x), inches(from.y - point.y));
+            if rank + 1 == last {
+                let _ = write!(out, "<Row T=\"LineTo\" IX=\"{last}\">");
+                formula(&mut out, "X", x, "Width*1");
+                formula(&mut out, "Y", y, "Height*1");
+                out.push_str("</Row>");
+            } else {
+                let kind = if rank == 0 { "MoveTo" } else { "LineTo" };
+                row(&mut out, rank + 1, kind, &[("X", x), ("Y", y)]);
+            }
+        }
+        out.push_str("</Section></Shape>");
+        self.wires.push_str(&out);
+
+        let id = self.id();
+        let mut out =
+            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
+        let size = [way.frame.width(), way.frame.height()];
+        placed(&mut out, self.page.at(way.frame.center()), size);
+        cell(&mut out, "LineWeight", inches(1.0));
+        cell(&mut out, "LineColor", self.color(Token::Second));
+        cell(&mut out, "FillForegnd", self.color(Token::Plan));
+        cell(&mut out, "Rounding", inches(2.0));
+        formula(&mut out, "TxtPinX", inches(size[0] / 2.0), "Width*0.5");
+        formula(&mut out, "TxtPinY", inches(size[1] / 2.0), "Height*0.5");
+        cell(&mut out, "TxtWidth", inches(size[0] * LOOSE));
+        cell(&mut out, "TxtHeight", inches(size[1]));
+        cell(&mut out, "TxtLocPinX", inches(size[0] * LOOSE / 2.0));
+        cell(&mut out, "TxtLocPinY", inches(size[1] / 2.0));
+        let [first, second] = way.sizes;
+        let all = [
+            Font(first, self.color(Token::Text), false),
+            Font(first, self.color(Token::Text), true),
+            Font(second, self.color(Token::Second), false),
+        ];
+        fonts(&mut out, &all, 1);
+        mark(&mut out, "renvoi");
+        if let Some(name) = way.target.and_then(|page| self.names.get(page)) {
+            let _ = write!(
+                out,
+                "<Section N=\"Hyperlink\"><Row N=\"kyfTopo\"><Cell N=\"Description\" V=\"\"/><Cell N=\"Address\" V=\"\"/>\
+                 <Cell N=\"SubAddress\" V=\"{}\"/><Cell N=\"NewWindow\" V=\"0\"/><Cell N=\"Default\" V=\"1\"/></Row></Section>",
+                Escaped(name)
+            );
+        }
+        frame(&mut out);
+        let _ = write!(
+            out,
+            "<Text><cp IX=\"0\"/>vers <cp IX=\"1\"/>{}\n<cp IX=\"2\"/>{}</Text></Shape>",
+            Escaped(way.name),
+            Escaped(way.page)
+        );
         self.tags.push_str(&out);
     }
 }

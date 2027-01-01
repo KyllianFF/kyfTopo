@@ -55,6 +55,12 @@ Ce qui reste en clair sans être annoncé :
 
 La lecture a été complétée pour cela : débit et VLAN de chaque bout, port hybride, tirets habituels d'un support, taille exacte, et une étiquette qui répète ses données n'est plus devinée.
 
+**Plusieurs pages** (1er janvier 2027). Un schéma de plusieurs pages s'écrit dans un seul fichier, avec les pages cochées, toutes d'office. Un schéma d'une page donne les mêmes octets qu'avant. Chaque page porte son nom ; le titre du schéma n'y est plus, et c'est dit. Un équipement présent sur deux pages est dessiné sur les deux, compté une fois ; réimporté, il y en aura deux, et c'est dit aussi.
+
+Un câble dont l'autre bout est ailleurs devient un renvoi : un trait et un cadre « vers SW-3, Étage 1 », avec le nom entier. Le cadre porte un lien de page (`data:page/id,page-2`), la forme que draw.io écrit lui-même. Vers une page non cochée, le texte reste sans lien. Notre lecture reconnaît ces décors et ne les prend pas pour des équipements.
+
+`write_pages` ne sait rien masquer, exprès : un renvoi nomme un équipement d'une autre page, donc le schéma entier se masque avant que l'on prenne ses pages.
+
 **Choix faits au plus prudent**
 
 - Une courbe garde sept points de passage, tous sur le tracé : draw.io les longe sans tout à fait y passer. Avec plus, elle ne se retoucherait plus.

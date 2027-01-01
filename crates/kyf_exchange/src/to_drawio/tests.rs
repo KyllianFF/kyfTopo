@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) mod plan;
 pub(crate) mod random;
 pub(crate) mod secrets;
+pub(crate) mod sheets;
 
 use random::Random;
 
@@ -454,12 +455,19 @@ pub(crate) fn check_read(
 }
 
 /// Ce que draw.io exige, et ce qui le ferait mal lire.
-fn check_syntax(name: &str, text: &str) {
+pub(crate) fn check_syntax(name: &str, text: &str) {
     let xml = roxmltree::Document::parse(text).unwrap_or_else(|error| panic!("{name} : {error}"));
     let file = xml.root_element();
     assert_eq!(file.tag_name().name(), "mxfile");
-    let path = ["diagram", "mxGraphModel", "root"];
-    let root = path.iter().fold(file, |node, wanted| {
+    for diagram in file.children().filter(roxmltree::Node::is_element) {
+        assert!(diagram.has_tag_name("diagram"));
+        check_diagram(name, diagram);
+    }
+}
+
+fn check_diagram(name: &str, diagram: roxmltree::Node) {
+    let path = ["mxGraphModel", "root"];
+    let root = path.iter().fold(diagram, |node, wanted| {
         let children: Vec<_> = node.children().filter(roxmltree::Node::is_element).collect();
         assert_eq!(children.len(), 1, "{name}");
         assert_eq!(children[0].tag_name().name(), *wanted);

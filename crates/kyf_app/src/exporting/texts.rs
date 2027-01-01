@@ -22,7 +22,7 @@ pub const PREVIEW: &str = "Aperçu";
 /// Au-dessus des valeurs que l'on peut masquer. Un fichier de kyfTopo a aussi ce que son plan ne montre pas.
 pub fn shows(format: Format) -> &'static str {
     match format {
-        Format::Kyftopo => "Ce fichier contient",
+        Format::Kyftopo | Format::KyfRev => "Ce fichier contient",
         _ => "Ce fichier montre",
     }
 }
@@ -54,6 +54,15 @@ pub fn following(vlan: VlanId) -> String {
 
 /// Au-dessus de l'image, quand le plan n'y tient pas.
 pub const PART: &str = "Une partie du plan, à faire glisser";
+/// À droite de « Aperçu » : la page qu'il montre, son rang à partir de 0 puis combien sortent, et vrai si elle n'y tient pas.
+pub fn shown_page(page: Option<(usize, usize)>, is_part: bool) -> String {
+    let Some((rank, count)) = page else {
+        return if is_part { PART.to_owned() } else { String::new() };
+    };
+    let slides = if is_part { ", à faire glisser" } else { "" };
+    format!("Page {} sur {}{slides}", rank + 1, self::count(count))
+}
+
 /// Quand rien ne se masque.
 pub const NOTHING: &str = "Ni adresse, ni nom d'équipement.";
 /// Dans un dessin d'un autre programme, quand des objets ont des détails.
@@ -68,12 +77,13 @@ pub const CITED: usize = 3;
 const QUOTED: usize = 40;
 
 /// Un format de la liste : son nom, ce qu'il permet, et lequel c'est.
-pub const FORMATS: [(&str, &str, Format); 7] = [
+pub const FORMATS: [(&str, &str, Format); 8] = [
     (
         "kyfTopo (.kyftopo)",
         "Tout, pour le rouvrir ici.",
         Format::Kyftopo,
     ),
+    ("kyfRev (.json)", "Pour le rouvrir dans kyfRev.", Format::KyfRev),
     ("draw.io", "À retoucher dans draw.io.", Format::DrawIo),
     (
         "Visio (.vsdx)",
@@ -103,6 +113,7 @@ pub fn short(format: Format) -> Option<&'static str> {
 pub fn change(format: Format) -> &'static str {
     match format {
         Format::Kyftopo => "Dans ce fichier\u{a0}:",
+        Format::KyfRev => "Dans kyfRev, ceci change\u{a0}:",
         Format::DrawIo => "Dans draw.io, ceci change\u{a0}:",
         Format::Visio => "Dans Visio, ceci change\u{a0}:",
         Format::Svg | Format::Png => "Dans cette image\u{a0}:",
@@ -117,7 +128,7 @@ pub fn subject(name: &str) -> String {
 }
 
 /// Le singulier pour un seul, sinon le pluriel, après leur nombre.
-fn many(number: usize, one: &str, several: &str) -> String {
+pub(super) fn many(number: usize, one: &str, several: &str) -> String {
     let words = if number < 2 { one } else { several };
     format!("{} {words}", count(number))
 }
@@ -308,6 +319,10 @@ pub(super) fn stays_printed([has_pages, has_title, has_author]: [bool; 3], told:
     format!("{start}\u{a0}: {}.", listed(&all, names.len() < 2))
 }
 
+/// Dans un fichier que l'on rouvre, quand des valeurs y sont masquées.
+pub(super) const REPLACED: &str =
+    "les valeurs masquées sont remplacées pour de bon\u{a0}: le rouvrir ne les rend pas";
+
 /// Ce qu'il faut savoir d'un fichier de kyfTopo. `hides` : il a des adresses que son plan ne montre pas.
 /// `has_images` : ses notes ont des images.
 pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool, has_images: bool) -> Vec<String> {
@@ -316,9 +331,7 @@ pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool, has_images: boo
         all.push(HIDDEN.to_owned());
     }
     if is_masked {
-        all.push(
-            "les valeurs masquées sont remplacées pour de bon\u{a0}: le rouvrir ne les rend pas".to_owned(),
-        );
+        all.push(REPLACED.to_owned());
         if has_more {
             all.push("ce qu'une version plus récente de kyfTopo y a ajouté n'est pas repris".to_owned());
         }
@@ -332,16 +345,9 @@ pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool, has_images: boo
     all
 }
 
-/// Ce qu'un dessin ou une image prend d'un schéma de plusieurs pages.
+/// Ce qu'une image prend d'un schéma de plusieurs pages.
 pub(super) fn one_page(name: &str) -> String {
     format!("seule la page «\u{a0}{name}\u{a0}» est reprise")
-}
-
-/// Les renvois d'une page : un dessin ne les a pas.
-pub(super) fn no_exits(number: usize) -> Option<String> {
-    let one = "renvoi vers une autre page n'y est pas";
-    let several = "renvois vers d'autres pages n'y sont pas";
-    (number > 0).then(|| many(number, one, several))
 }
 
 /// Ce qui change dans un dessin, d'après ce qui l'a écrit.
@@ -496,6 +502,23 @@ fn said(loss: Loss, number: usize) -> Option<String> {
             "câble en tirets prend ceux de Visio, un peu différents",
             "câbles en tirets prennent ceux de Visio, un peu différents",
         ),
+        Loss::Exit => all(
+            "câble entre deux pages n'y est qu'un renvoi",
+            "câbles entre deux pages n'y sont que des renvois",
+        ),
+        Loss::DeadExit => all(
+            "renvoi vers une page non cochée n'y est que du texte, sans lien",
+            "renvois vers des pages non cochées n'y sont que du texte, sans lien",
+        ),
+        Loss::SharedDevice => all(
+            "équipement est sur plusieurs pages\u{a0}: réimporté, il y en aura un par page",
+            "équipements sont sur plusieurs pages\u{a0}: réimportés, il y en aura un par page",
+        ),
+        Loss::TitleOff => Some("le titre du schéma n'y est pas\u{a0}: chaque page porte son nom".to_owned()),
+        Loss::PageName => all(
+            "nom de page change\u{a0}: Visio les veut différents, et de 31 caractères au plus",
+            "noms de pages changent\u{a0}: Visio les veut différents, et de 31 caractères au plus",
+        ),
         Loss::Title => Some("le nom de la page est coupé à 31 caractères".to_owned()),
         Loss::Vlan => all(
             "VLAN manque à la légende\u{a0}: un autre a le même numéro",
@@ -505,7 +528,7 @@ fn said(loss: Loss, number: usize) -> Option<String> {
 }
 
 /// Ce texte, coupé s'il est trop long pour une citation.
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     if text.chars().nth(QUOTED).is_none() {
         return text.to_owned();
     }
@@ -610,6 +633,7 @@ pub fn unmade(why: &Unmade) -> String {
             return "Ce schéma est trop gros pour ce format.".to_owned();
         }
         Unmade::Write(error) => error.code(),
+        Unmade::KyfRev(why) => return super::back::refused(why),
         Unmade::Format(error) => error.code(),
         Unmade::Model(error) => error.code(),
         Unmade::Empty => return "Rien à exporter\u{a0}: le schéma est vide.".to_owned(),
@@ -695,6 +719,11 @@ pub fn unwritten(path: &Path, why: &Unwritten) -> Asked {
     let other = [Button::Cancel, OTHER_NAME];
     match why {
         Unwritten::Exists => file_texts::replace(path),
+        Unwritten::Taken => ask(
+            not_written(),
+            "Un fichier porte déjà ce nom. L'export pour kyfRev est toujours un nouveau fichier\u{a0}: choisissez un autre nom.".to_owned(),
+            &other,
+        ),
         Unwritten::Open => ask(
             not_written(),
             format!(

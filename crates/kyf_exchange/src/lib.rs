@@ -4,5 +4,6 @@
 pub mod drawio;
 pub mod kyfrev;
 pub mod to_drawio;
+pub mod to_kyfrev;
 pub mod to_visio;
 pub mod visio;

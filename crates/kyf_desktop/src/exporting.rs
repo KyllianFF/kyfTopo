@@ -27,6 +27,7 @@ use kyf_app::session::Insets;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+mod choice;
 mod grid;
 mod paper;
 
@@ -400,6 +401,7 @@ impl Exporting {
             open,
             imported: self.imported.clone(),
             replaces: !is_added,
+            is_always_new: made.wish.format.is_always_new(),
             secrecy: *secrecy,
             in_clear: false,
         };
@@ -436,7 +438,7 @@ impl Exporting {
         ctx.request_repaint();
     }
 
-    /// Ce qui est demandé. Le fond n'est qu'à une image, les feuilles qu'à un PDF, et le VLAN suivi qu'à eux deux : les changer ne refait pas les autres formats.
+    /// Ce qui est demandé. Le fond n'est qu'à une image, les pages qu'à un PDF et à un dessin, et le VLAN suivi qu'à une image et à un PDF : les changer ne refait pas les autres formats.
     fn asked(&self) -> Wish {
         let own = &self.wish;
         let mut asked = Wish::new(own.format, own.hidden);
@@ -445,12 +447,14 @@ impl Exporting {
         }
         if own.format == Format::Pdf {
             asked.sheets = own.sheets.clone();
+        } else if own.format.has_pages() {
+            asked.sheets.apart = own.sheets.apart.clone();
         }
         if own.format.is_picture() || own.format == Format::Pdf {
             asked.following = own.following;
         }
         // Les autres n'ont pas ce champ, donc pas de case : un numéro cité dans un texte y suit les noms et les adresses.
-        if matches!(own.format, Format::Kyftopo | Format::Csv) {
+        if matches!(own.format, Format::Kyftopo | Format::KyfRev | Format::Csv) {
             asked.hides_numbers = own.hides_numbers;
         }
         asked
@@ -760,6 +764,7 @@ impl Exporting {
                 } else {
                     self.preview(ui, palette, preview);
                 }
+                self.drawn_pages(ui, palette);
                 self.backdrop(ui, palette);
             }
             self.values(ui, palette, place.top());
@@ -1039,6 +1044,7 @@ impl Exporting {
         }
         let whole = ui.available_width();
         let mut made = self.made.as_mut().and_then(|made| made.as_mut().ok());
+        let page = made.as_ref().and_then(|made| made.page);
         let mut is_part = false;
         if let Some(made) = &mut made {
             let session = &mut made.session;
@@ -1066,12 +1072,7 @@ impl Exporting {
             let all = session.scene().on_screen(&view);
             is_part = all.is_some_and(|all| all.width() > wanted.x || all.height() > wanted.y);
         }
-        title(
-            ui,
-            palette,
-            texts::PREVIEW,
-            if is_part { texts::PART } else { "" },
-        );
+        title(ui, palette, texts::PREVIEW, &texts::shown_page(page, is_part));
         let (rect, plan, by) = stage(ui, height, is_part);
         if ui.is_rect_visible(rect)
             && let Some(made) = made

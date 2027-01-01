@@ -9,11 +9,13 @@
 pub(crate) mod cells;
 mod ink;
 mod leaks;
+pub(crate) mod pages;
 mod said;
 pub(crate) mod xml;
 
-pub(crate) use cells::legend_text;
+pub(crate) use cells::{legend_text, medium_word};
 pub(crate) use ink::dash_pattern;
+pub use pages::{Look, Sheet, texts_of};
 
 use crate::drawio::MAX_BYTES;
 use kyf_layout::{Drawing, Layout, Texts};
@@ -77,6 +79,16 @@ pub enum Loss {
     Negotiation,
     /// Étiquettes de câble qui n'ont pas trouvé leur place.
     WaitingLabel,
+    /// Câbles qu'aucune page du fichier ne dessine en entier : il n'en reste qu'un renvoi.
+    Exit,
+    /// Renvois vers une page qui n'est pas dans le fichier : leur texte y est, sans lien.
+    DeadExit,
+    /// Équipements dessinés sur plusieurs pages : relus, il y en aura un par page.
+    SharedDevice,
+    /// Le titre du schéma, quand chaque page porte son propre nom.
+    TitleOff,
+    /// Noms de pages que le format n'accepte pas tels quels : trop longs, ou pris deux fois.
+    PageName,
     /// Types que cette version ne connaît pas : ils ont le dessin du type générique.
     UnknownKind,
     /// Câbles d'un équipement à lui-même, sans point de passage hors de lui : ils ne se voient pas.
@@ -306,6 +318,15 @@ pub fn texts<'a>(document: &'a Document, layout: &Layout, options: &Options) -> 
 /// Voir [`WriteError`].
 pub fn write(document: &Document, layout: &Layout, options: &Options) -> Result<Export, WriteError> {
     let (text, report) = write_masked(document, layout, options, ink::write)?;
+    Ok(Export { text, report })
+}
+
+/// Écrit ces pages dans un même fichier. Un renvoi mène à sa page d'un clic, si elle y est.
+///
+/// # Errors
+/// Voir [`WriteError`].
+pub fn write_pages(sheets: &[Sheet], look: Look) -> Result<Export, WriteError> {
+    let (text, report) = ink::write_pages(sheets, look).ok_or(WriteError::TooLarge)?;
     Ok(Export { text, report })
 }
 

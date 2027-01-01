@@ -3,6 +3,8 @@
 //! Rien ici ne touche le schéma ouvert, son fichier ni l'historique : tout part d'une copie. Les valeurs masquées sont remplacées avant
 //! d'écrire, voir [`mask`]. Les phrases sont dans [`texts`].
 
+mod back;
+mod drawing;
 mod lacks;
 pub mod mask;
 mod picture;
@@ -14,8 +16,8 @@ mod told;
 
 use crate::files::{self, Folders, Saving, Unfinished, Version};
 use crate::session::Session;
-use kyf_exchange::to_drawio::{self, Options, Place, WriteError};
-use kyf_exchange::to_visio;
+use kyf_exchange::to_drawio::{Place, WriteError};
+use kyf_exchange::to_kyfrev;
 use kyf_format::{Access, FormatError, Kept};
 use kyf_layout::Hints;
 use kyf_model::{Document, ModelError, VlanId};
@@ -40,6 +42,8 @@ use table::Table;
 pub enum Format {
     /// Le nôtre.
     Kyftopo,
+    /// Celui de kyfRev, pour y revenir. Toujours un nouveau fichier.
+    KyfRev,
     /// draw.io.
     DrawIo,
     /// Visio, encore à l'essai.
@@ -56,8 +60,9 @@ pub enum Format {
 
 impl Format {
     /// Tous, dans l'ordre de la fenêtre.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Kyftopo,
+        Self::KyfRev,
         Self::DrawIo,
         Self::Visio,
         Self::Svg,
@@ -70,6 +75,7 @@ impl Format {
     pub fn extension(self) -> &'static str {
         match self {
             Self::Kyftopo => files::EXTENSION,
+            Self::KyfRev => "json",
             Self::DrawIo => "drawio",
             Self::Visio => "vsdx",
             Self::Svg => "svg",
@@ -82,6 +88,16 @@ impl Format {
     /// Vrai pour une image : elle se regarde, et ne se modifie pas.
     pub fn is_picture(self) -> bool {
         matches!(self, Self::Svg | Self::Png)
+    }
+
+    /// Vrai s'il ne prend jamais la place d'un fichier : celui d'où vient le schéma a ce que l'import n'a pas repris.
+    pub fn is_always_new(self) -> bool {
+        self == Self::KyfRev
+    }
+
+    /// Vrai si l'on y choisit les pages, toutes cochées d'office.
+    pub fn has_pages(self) -> bool {
+        matches!(self, Self::DrawIo | Self::Visio | Self::Pdf)
     }
 
     /// Ce chemin, avec l'extension de ce format. Vrai si elle manquait : Windows a donc parlé d'un autre fichier.
@@ -120,7 +136,7 @@ pub struct Wish {
     pub backdrop: Backdrop,
     /// Le VLAN que suivent une image et un PDF : le reste y pâlit. Les autres formats restent entiers.
     pub following: Option<VlanId>,
-    /// Comment un PDF s'imprime. Les autres formats n'en tiennent pas compte.
+    /// Comment un PDF s'imprime. Un dessin n'en lit que les pages, et les autres formats rien.
     pub sheets: Sheets,
     /// Vrai si les numéros de série et d'inventaire ne doivent pas sortir non plus, ceux des membres d'une pile compris.
     pub hides_numbers: bool,
@@ -162,6 +178,8 @@ pub enum Unmade {
     Write(WriteError),
     /// Dans notre format.
     Format(Arc<FormatError>),
+    /// Pour kyfRev : une de ses limites est dépassée.
+    KyfRev(to_kyfrev::Refusal),
     /// Une fois masqué.
     Model(ModelError),
     /// Rien ne se voit sur le plan : il n'y a pas d'image à en faire.
@@ -198,6 +216,8 @@ pub struct Made {
     pub shot: Option<Shot>,
     /// Les feuilles d'un PDF.
     pub album: Option<Arc<Album>>,
+    /// La page que montre l'aperçu d'un fichier qui en a plusieurs : son rang parmi elles, à partir de 0, et leur nombre.
+    pub page: Option<(usize, usize)>,
     /// Le tableau d'un CSV.
     pub table: Option<Arc<Table>>,
     /// Combien de numéros de série et d'inventaire le fichier montre, ou montrerait sans masque. Zéro pour un format qui n'en a pas le champ.
@@ -277,9 +297,15 @@ fn redrawn(document: &Document, memory: &Hints, whole: &Document, following: Opt
 /// Voir [`Unmade`].
 pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> bool) -> Result<Made, Unmade> {
     let saving = &subject.saving;
-    let whole = saving.document();
-    // Une image ou un dessin n'a que la page que l'on regarde ; le fichier de kyfTopo, le PDF et le tableau les ont toutes.
-    let has_all = matches!(wish.format, Format::Kyftopo | Format::Pdf | Format::Csv);
+    let carried;
+    let whole = if wish.format == Format::KyfRev {
+        carried = Arc::new(back::carried(saving.document()).map_err(Unmade::Model)?);
+        &carried
+    } else {
+        saving.document()
+    };
+    // Seule une image n'a que la page que l'on regarde.
+    let has_all = !wish.format.is_picture();
     let original = if has_all { whole } else { &saving.sheet };
     // Un nom d'une autre page peut se lire sur celle-ci, dans une étiquette ou un titre : on masque ceux de tout le schéma.
     let mut mask = Mask::new(whole, wish.hidden);
@@ -318,10 +344,10 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let (mut shot, mut warns) = (None, wish.format != Format::Kyftopo);
     let (mut album, mut table, mut numbers, mut said) = (None, None, 0, None);
     let (mut session, mut closer) = (None, (false, false));
-    let mut readable = Readable::default();
+    let (mut readable, mut page) = (Readable::default(), saving.page);
     let has_numbers;
     let (bytes, mut changes) = match wish.format {
-        Format::Kyftopo => {
+        Format::Kyftopo | Format::KyfRev => {
             let fields = mask::addresses(original).filter(|text| !text.trim().is_empty());
             let fields = fields.count();
             addresses = fields
@@ -338,32 +364,33 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             has_numbers = mask::has_vlan_numbers(original);
             numbers = all_numbers;
             readable = Readable::in_file(original);
-            let bytes = if is_masked {
-                masked(saving, &document)?
+            if wish.format == Format::KyfRev {
+                let (bytes, mut all) = back::write(saving.document(), &document, is_masked)?;
+                if hides {
+                    all.insert(0, texts::HIDDEN.to_owned());
+                }
+                (bytes, all)
             } else {
-                saving.copied().map_err(unmade)?
-            };
-            // GARDE : verrouillé sans être plus récent, il n'a peut-être rien d'inconnu.
-            let is_newer = saving.kept.is_locked() && saving.not_yet.is_none();
-            let has_more = is_newer || saving.kept.has_unknown();
-            let has_images = original.notes().iter().any(|note| note.image.is_some());
-            (bytes, texts::kept(is_masked, has_more, hides, has_images))
+                let bytes = if is_masked {
+                    masked(saving, &document)?
+                } else {
+                    saving.copied().map_err(unmade)?
+                };
+                // GARDE : verrouillé sans être plus récent, il n'a peut-être rien d'inconnu.
+                let is_newer = saving.kept.is_locked() && saving.not_yet.is_none();
+                let has_more = is_newer || saving.kept.has_unknown();
+                let has_images = original.notes().iter().any(|note| note.image.is_some());
+                (bytes, texts::kept(is_masked, has_more, hides, has_images))
+            }
         }
         Format::DrawIo | Format::Visio => {
-            let layout = kyf_layout::layout_after(&document, &saving.memory);
             // Tout est déjà masqué : ce qui écrit n'a plus rien à cacher, et rien à laisser passer.
-            let options = Options::default();
-            let (bytes, report) = if wish.format == Format::DrawIo {
-                let export = to_drawio::write(&document, &layout, &options).map_err(Unmade::Write)?;
-                (export.text.into_bytes(), export.report)
-            } else {
-                let export = to_visio::write(&document, &layout, &options).map_err(Unmade::Write)?;
-                (export.bytes, export.report)
-            };
+            let drawn = drawing::draw(subject, &entire, (wish.format, &wish.sheets.apart), stops)?;
+            page = drawn.page;
             // Seuls comptent les textes que ce dessin écrit : ni les ports qu'il tait, ni une adresse qu'il ne montre pas.
             mask.forget();
             let mut count = 0;
-            for (place, text) in to_drawio::texts(original, &layout, &options) {
+            for (place, text) in drawn.texts() {
                 let is_field = place == Place::DeviceAddress;
                 count += usize::from(is_field || probe.has_address(text));
                 if !text.trim().is_empty() {
@@ -376,18 +403,16 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                 }
             }
             addresses = count;
+            let report = &drawn.report;
             names = report.shown.devices;
             has_numbers = report.shown.numbers > 0;
-            let mut changes = texts::changes(&report);
-            changes.extend(told::missing(original));
+            let mut changes = texts::changes(report);
+            changes.extend(told::missing(&drawn.sources));
             // Le document la dit non précisée : ce qui écrit ne peut pas la compter.
-            let newer = original.aggregates().iter();
-            let newer = newer.filter(|group| !saving.kept.unknown_negotiation(&group.id).is_empty());
-            changes.extend(texts::newer_negotiations(newer.count()));
-            changes.extend(texts::no_exits(
-                original.beyond().map_or(0, |beyond| beyond.leads.len()),
-            ));
-            (bytes, changes)
+            let newer = drawn.count_aggregates(|group| !saving.kept.unknown_negotiation(group).is_empty());
+            changes.extend(texts::newer_negotiations(newer));
+            changes.extend(crate::relations::left_out(&drawn.sources));
+            (drawn.bytes, changes)
         }
         Format::Svg | Format::Png => {
             // Les étiquettes se placent d'après leur texte masqué : leur largeur ne dit rien du vrai.
@@ -443,9 +468,6 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         changes.push(texts::one_page(&kyf_edit::page_name(whole, saving.page)));
     }
     let lacks = Lacks::of(original, wish.format, closer);
-    if matches!(wish.format, Format::DrawIo | Format::Visio) {
-        changes.extend(crate::relations::left_out(original));
-    }
     // Le nom proposé est un texte comme un autre : ce qui y reste se dit aussi.
     let name = safe_stem(&mask.text(&subject.name));
     let mut left = mask.left();
@@ -467,8 +489,10 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         .map(|(_, own)| *own)
         .collect();
     let has_addresses = addresses > 0 && !wish.hidden.addresses;
-    // Ni une image ni un tableau ne portent le titre du schéma.
-    let title = if wish.format.is_picture() || wish.format == Format::Csv {
+    // Ni une image ni un tableau ne portent le titre du schéma, ni un dessin où chaque page a son nom.
+    let is_drawing = matches!(wish.format, Format::DrawIo | Format::Visio);
+    let is_untitled = is_drawing && whole.page_count() > 1;
+    let title = if wish.format.is_picture() || wish.format == Format::Csv || is_untitled {
         ""
     } else {
         document.title()
@@ -488,10 +512,19 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             say(&details.iter().map(|own| (*own).to_owned()).collect::<Vec<_>>()),
         ),
     };
+    let pages = match wish.format {
+        Format::DrawIo | Format::Visio => drawing::chosen(whole, &wish.sheets.apart),
+        Format::KyfRev => (0..whole.page_count()).collect(),
+        _ => Vec::new(),
+    };
+    let rank = pages.iter().position(|own| *own == page);
+    let shown = rank
+        .filter(|_| whole.page_count() > 1)
+        .map(|rank| (rank, pages.len()));
     let session = session.unwrap_or_else(|| {
-        // L'aperçu montre la page que l'on regarde.
-        let sheet = Arc::unwrap_or_clone(entire.on_page(saving.page));
-        Session::reopened(sheet, &saving.memory, Kept::default(), Access::Write)
+        // L'aperçu montre la page que l'on regarde, ou la première de celles qui sortent.
+        let sheet = Arc::unwrap_or_clone(entire.on_page(page));
+        Session::reopened(sheet, &saving.drawing(page), Kept::default(), Access::Write)
     });
     Ok(Made {
         wish,
@@ -505,6 +538,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         warns,
         shot,
         album,
+        page: shown,
         table,
         numbers,
         left,
@@ -555,6 +589,8 @@ pub struct Order {
     pub imported: Vec<PathBuf>,
     /// L'utilisateur accepte de remplacer ce qui porte ce nom.
     pub replaces: bool,
+    /// Il ne prend la place d'aucun fichier, même après un oui.
+    pub is_always_new: bool,
     /// Si le système chiffre le schéma.
     pub secrecy: Secrecy,
     /// L'utilisateur accepte que le fichier ne soit pas chiffré.
@@ -570,6 +606,8 @@ pub enum Unwritten {
     Imported,
     /// Un fichier porte ce nom, et personne n'a dit de le remplacer.
     Exists,
+    /// Un fichier porte ce nom, et cet export n'en remplace aucun.
+    Taken,
     /// Le schéma est chiffré, et ce fichier ne le serait pas.
     Unprotected,
     /// Le disque refuse.
@@ -643,6 +681,9 @@ fn write<D: Disk>(disk: &D, versions: Option<&Path>, order: &Order) -> Result<()
             Err(error) => Err(error.into()),
         };
     };
+    if order.is_always_new {
+        return Err(Unwritten::Taken);
+    }
     let Some(versions) = versions.filter(|_| order.replaces) else {
         return Err(Unwritten::Exists);
     };

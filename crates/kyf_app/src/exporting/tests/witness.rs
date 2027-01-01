@@ -387,10 +387,25 @@ fn nothing_gets_out(session: &Session, own: &Witnesses) {
     }
     let numbers = [REPLACED, TOLD, STACKED];
     assert!(numbers.iter().all(|text| is_in(&whole, text)));
-    for format in Format::ALL {
+    // Le retour vers kyfRev n'a ni les relations, ni les points ignorés : le reste y est.
+    let back = make(&subject, wish(Format::KyfRev, NOTHING)).unwrap_or_else(|why| panic!("{why:?}"));
+    let back = parts_of(&back.bytes);
+    assert!(
+        own.names
+            .iter()
+            .chain(&own.addresses)
+            .all(|text| is_in(&back, text))
+    );
+    assert!(numbers.iter().all(|text| is_in(&back, text)));
+    // Toutes les pages, puis une seule : un renvoi dit alors une page qui n'est pas dans le fichier.
+    let drawings = Format::ALL.into_iter().filter(|format| format.has_pages());
+    let parts = drawings.flat_map(|format| [(format, Some(0)), (format, Some(1))]);
+    for (format, apart) in Format::ALL.map(|format| (format, None)).into_iter().chain(parts) {
         for hidden in [NAMES, ADDRESSES, BOTH] {
-            let made = make(&subject, wish(format, hidden)).unwrap_or_else(|why| panic!("{why:?}"));
-            let what = format!("page {}, {format:?}, {hidden:?}", session.page());
+            let mut wish = wish(format, hidden);
+            wish.sheets.apart.extend(apart);
+            let made = make(&subject, wish).unwrap_or_else(|why| panic!("{why:?}"));
+            let what = format!("page {}, {format:?} sans {apart:?}, {hidden:?}", session.page());
             let all = parts_of(&made.bytes);
             let absent = |text: &str| assert!(!is_in(&all, text), "{what} : {text}");
             own.ids.iter().for_each(|text| absent(text));
@@ -427,7 +442,7 @@ fn les_numeros_se_masquent_seuls_dans_le_notre_aussi() {
         name: "Plan".to_owned(),
     };
     let made = |wish| make(&subject, wish).unwrap_or_else(|why| panic!("{why:?}"));
-    for (format, count) in [(Format::Kyftopo, 9), (Format::Csv, 6)] {
+    for (format, count) in [(Format::Kyftopo, 9), (Format::KyfRev, 9), (Format::Csv, 6)] {
         let all = parts_of(&made(only(format, true)).bytes);
         assert!(!is_in(&all, REPLACED) && !is_in(&all, STACKED), "{format:?}");
         assert!(is_in(&all, &own.names[0]) && is_in(&all, &own.addresses[0]));
@@ -540,7 +555,9 @@ fn une_perte_ne_se_dit_qu_une_fois() {
             let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
             let count = |text: &str| made.changes.iter().filter(|line| line.contains(text)).count();
             assert_eq!(count("numéros de série"), usize::from(is_drawing), "{case}");
+            // Un câble de l'une à l'autre, et un équipement sur les deux.
             assert_eq!(count("renvoi"), usize::from(is_drawing), "{case}");
+            assert_eq!(count("plusieurs pages"), usize::from(is_drawing), "{case}");
             assert_eq!(count("sans câble"), 0, "{case}");
             assert!(!(is_drawing && made.lacks.is_some()), "{case}");
         }
