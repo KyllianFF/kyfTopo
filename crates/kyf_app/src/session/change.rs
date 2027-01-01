@@ -600,13 +600,25 @@ impl Session {
         (!is_shown).then(|| self.drafted())
     }
 
-    /// De quoi calculer le plan de la page regardée.
-    pub(super) fn drafted(&self) -> Draft {
+    /// De quoi calculer le plan de la page regardée, même s'il est déjà là.
+    pub(crate) fn drafted(&self) -> Draft {
         Draft {
             version: self.seen,
             document: Arc::clone(&self.sheet),
             memory: Arc::clone(&self.memory),
             following: self.following.clone(),
+        }
+    }
+
+    /// Montre tout de suite ce plan, déjà calculé ailleurs, s'il est celui de la page regardée.
+    pub(crate) fn show_at_once(&mut self, plan: &Arc<Plan>) {
+        if self.sheet == *plan.document() {
+            self.seen = plan.version();
+            // Avec une seule page, le schéma et sa page ont le même numéro : voir [`Session::seen`].
+            if self.document.page_count() < 2 {
+                self.version = self.seen;
+            }
+            self.take_plan(Arc::clone(plan));
         }
     }
 

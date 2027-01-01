@@ -41,7 +41,7 @@ impl Session {
     }
 
     /// Ce schéma entier, à cette page et pour de bon : rien ne s'y modifie.
-    fn placed(whole: &Arc<Document>, page: usize, plan: Arc<crate::plan::Plan>) -> Self {
+    pub(crate) fn placed(whole: &Arc<Document>, page: usize, plan: Arc<crate::plan::Plan>) -> Self {
         let mut own = Self::with_plan(Arc::clone(whole), plan, Pages::only(whole, page));
         own.freeze(true);
         own
