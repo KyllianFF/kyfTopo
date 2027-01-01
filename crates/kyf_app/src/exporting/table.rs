@@ -5,7 +5,7 @@
 
 use super::mask::{Hidden, Mask, Reading};
 use super::{Unmade, going};
-use kyf_model::{Criticality, Device, Document, Status};
+use kyf_model::{Criticality, Device, Document, Status, one_line};
 
 /// Les titres des colonnes.
 pub const HEAD: [&str; 18] = [
@@ -33,6 +33,8 @@ const NUMBERS: [usize; 2] = [6, 7];
 /// Celle d'une date, et celle où un numéro se remplace aussi.
 const WARRANTY: usize = 15;
 const DESCRIPTION: usize = 16;
+/// Les chiffres qu'un tableur garde d'un nombre.
+const PRECISE: usize = 15;
 /// Ce par quoi commence une formule, même en pleine largeur.
 const FORMULA: [char; 8] = ['=', '+', '-', '@', '＝', '＋', '－', '＠'];
 
@@ -73,6 +75,26 @@ impl Table {
             .map(|device| row(document, device))
             .collect();
         Self { rows }
+    }
+
+    /// Les colonnes où un tableur changerait un numéro en l'ouvrant, puis vrai s'il en enlèverait des zéros, et vrai s'il en
+    /// arrondirait. Le fichier, lui, les a entiers.
+    pub(super) fn risky(&self) -> (Vec<&'static str>, [bool; 2]) {
+        let mut kinds = [false; 2];
+        let columns = HEAD.iter().enumerate().filter(|(column, _)| {
+            let mut is_risky = false;
+            for own in self
+                .rows
+                .iter()
+                .filter_map(|row| row.get(*column))
+                .map(|text| loss(text))
+            {
+                is_risky |= own.contains(&true);
+                kinds = [kinds[0] | own[0], kinds[1] | own[1]];
+            }
+            is_risky
+        });
+        (columns.map(|(_, name)| *name).collect(), kinds)
     }
 
     /// Le fichier. Sa marque dit au tableur que les accents sont en UTF-8.
@@ -156,13 +178,22 @@ fn cell(text: &str) -> String {
     }
 }
 
+/// Ce qu'un tableur perd de ce nombre : ses zéros du début, puis ses chiffres au-delà de [`PRECISE`].
+fn loss(text: &str) -> [bool; 2] {
+    if text.is_empty() || !text.bytes().all(|sign| sign.is_ascii_digit()) {
+        return [false; 2];
+    }
+    let rest = text.trim_start_matches('0');
+    [text.len() > 1 && rest.len() < text.len(), rest.len() > PRECISE]
+}
+
 /// Vrai si un tableur calculerait cette cellule. « -40 », « +33 1 23 45 67 89 » et « - » n'ont rien à calculer.
 fn is_formula(text: &str) -> bool {
     if text.starts_with(['\t', '\r', '\n']) {
         return true;
     }
-    let start =
-        text.trim_start_matches(|sign: char| sign.is_whitespace() || sign.is_control() || sign == '\u{feff}');
+    // Un signe qui ne se voit pas ne protège de rien : le tableur peut le retirer.
+    let start = one_line(text);
     let Some(first) = start.chars().next().filter(|first| FORMULA.contains(first)) else {
         return false;
     };
@@ -198,7 +229,7 @@ pub(super) fn count(
                 || NUMBERS.contains(&column) && hides_numbers;
             if !is_whole {
                 mask.reads(match column {
-                    WARRANTY => Reading::Ignored,
+                    WARRANTY => Reading::Dated,
                     DESCRIPTION => Reading::Replaced,
                     _ => Reading::Told,
                 });

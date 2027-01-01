@@ -1,7 +1,8 @@
 //! Masquer les numéros de série et d'inventaire.
 //!
 //! Un numéro ne se remplace que dans sa colonne et dans les descriptions, entier : ailleurs, le même texte est un nom, un lieu ou un
-//! modèle. Il s'y annonce, comme un numéro trop court, ou qui peut être une année.
+//! modèle. Il s'y annonce, comme un numéro trop court, ou qui peut être une année. À partir de quatre signes, il s'annonce aussi collé à
+//! un autre mot ou à un autre numéro. Un morceau de date, lui, ne dit rien de personne.
 
 use super::written::Plain;
 use super::{
@@ -19,8 +20,8 @@ pub enum Reading {
     /// Ils s'annoncent.
     #[default]
     Told,
-    /// Rien : c'est une date.
-    Ignored,
+    /// Pareil, sauf une date ou une année seule : c'est une fin de garantie.
+    Dated,
 }
 
 /// Les numéros du schéma.
@@ -30,8 +31,10 @@ pub(super) struct Serials {
     /// Ceux qui se remplacent, écrits ainsi, puis sans ce qui sépare leurs morceaux.
     exact: Words<Stand>,
     loose: Words<Stand>,
-    /// Ceux qui s'annoncent, sans séparateur, puis les plus longs : eux se reconnaissent au milieu d'un mot.
+    /// Ceux qui s'annoncent, sans séparateur, puis les plus longs : eux se reconnaissent au milieu d'un mot. Ceux de quatre signes aussi,
+    /// mais d'un seul tenant : « 10.20 » n'est pas « 1020 ».
     told: Words<()>,
+    tight: Words<()>,
     long: Words<()>,
     pub(super) reading: Reading,
 }
@@ -59,9 +62,14 @@ impl Serials {
     /// Ceux qui se lisent encore dans cette partie d'un texte.
     pub(super) fn rests(&self, text: &[char], range: &Range<usize>) -> Vec<(Sort, Range<usize>)> {
         let mut all = Vec::new();
-        if self.reading == Reading::Ignored {
-            return all;
-        }
+        let dates = dates(text);
+        let is_in_date = |own: &Range<usize>| {
+            let holds = |date: &Range<usize>| date.start <= own.start && own.end <= date.end;
+            // Un numéro qui s'écrit comme cette date, lui, s'annonce, sauf là où l'on attend une date.
+            dates
+                .iter()
+                .any(|date| holds(date) && (date != own || self.reading == Reading::Dated))
+        };
         let text = &text[..range.end];
         let mut at = range.start;
         while at < range.end {
@@ -76,12 +84,15 @@ impl Serials {
             let inside = (!is_cut(at))
                 .then(|| self.long.longest(joined_signs(text, at), |end| !is_cut(end)))
                 .flatten();
-            match whole.max(inside) {
-                Some(((), end)) => {
-                    all.push((Sort::Number, at..end));
-                    at = end;
+            let tight = (!is_cut(at))
+                .then(|| self.tight.longest(signs(text, at), |end| !is_cut(end)))
+                .flatten();
+            match whole.max(inside).max(tight).map(|((), end)| at..end) {
+                Some(own) if !is_in_date(&own) => {
+                    at = own.end;
+                    all.push((Sort::Number, own));
                 }
-                None => at += 1,
+                _ => at += 1,
             }
         }
         all
@@ -94,7 +105,8 @@ impl Mask {
     #[must_use]
     pub fn with_numbers(mut self, document: &Document) -> Self {
         let (mut stands, mut last) = (HashMap::new(), 0);
-        let (mut exact, mut loose, mut told, mut long) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut exact, mut loose, mut told) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut tight, mut long) = (Vec::new(), Vec::new());
         for text in numbers(document) {
             let own = plain(text);
             if own.is_empty() || stands.contains_key(&own) {
@@ -119,6 +131,8 @@ impl Mask {
             if size >= if is_number { CODE } else { SHORT } && !self.common.contains(&own) {
                 if has_digit && size >= LONG {
                     long.push((signs.clone(), ()));
+                } else if has_digit && size >= CODE {
+                    tight.push((signs.clone(), ()));
                 }
                 told.push((signs, ()));
             }
@@ -129,6 +143,7 @@ impl Mask {
             exact: Words::new(exact),
             loose: Words::new(loose),
             told: Words::new(told),
+            tight: Words::new(tight),
             long: Words::new(long),
             reading: Reading::default(),
         });
@@ -181,12 +196,35 @@ fn is_whole(text: &[char], at: usize, end: usize) -> bool {
     is_limit(text, end) && !(is_number && (before || after))
 }
 
+/// Les dates et les années de ce texte : « 31/12/2028 », « 2028 ».
+fn dates(text: &[char]) -> Vec<Range<usize>> {
+    let mut all = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        if !text[at].is_ascii_digit() {
+            at += 1;
+            continue;
+        }
+        let is_part = |sign: &&char| sign.is_ascii_digit() || matches!(sign, '/' | '-' | '.');
+        let end = at + text[at..].iter().take_while(is_part).count();
+        let own: String = text[at..end].iter().collect();
+        // La fin d'une phrase n'est pas de la date.
+        let own = own.trim_end_matches(['/', '-', '.']);
+        if is_date(own) && is_limit(text, at) && is_limit(text, at + own.len()) {
+            all.push(at..at + own.len());
+        }
+        at = end;
+    }
+    all
+}
+
 /// Vrai si ce numéro s'écrit comme une année ou comme une date : « 2028 », « 31/12/2028 », « 2028-12 ».
 fn is_date(own: &str) -> bool {
     let parts: Vec<&str> = own.split(['/', '-', '.']).collect();
-    let is_number =
-        |part: &&str| matches!(part.len(), 1 | 2 | 4) && part.bytes().all(|sign| sign.is_ascii_digit());
-    let is_year = |part: &&str| part.len() == 4 && (part.starts_with("19") || part.starts_with("20"));
+    let is_year = |part: &str| part.len() == 4 && (part.starts_with("19") || part.starts_with("20"));
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|sign| sign.is_ascii_digit());
     let years = parts.iter().filter(|part| is_year(part)).count();
-    parts.iter().all(is_number) && (years == 1 && parts.len() <= 3 || parts.len() == 3 && own.len() <= 8)
+    // Rien d'autre qu'une année n'a plus de deux chiffres : « 4521/2028 » n'est pas une date.
+    let is_part = |part: &&str| is_number(part) && (part.len() <= 2 || is_year(part));
+    parts.iter().all(is_part) && (years == 1 && parts.len() <= 3 || years == 0 && parts.len() == 3)
 }

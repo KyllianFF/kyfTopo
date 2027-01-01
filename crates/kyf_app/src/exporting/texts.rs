@@ -142,6 +142,24 @@ pub fn numbers(number: usize) -> String {
 /// Dans un tableau.
 pub(super) const LISTED: &str = "une ligne par équipement, toutes pages confondues";
 
+/// Ce qu'un tableur changerait dans ces colonnes, et comment l'éviter. `None` s'il n'y a rien à craindre.
+pub(super) fn risky((columns, [cuts, rounds]): (Vec<&'static str>, [bool; 2])) -> Option<String> {
+    let does = match (cuts, rounds) {
+        (true, false) => "enlève les zéros du début",
+        (false, true) => "arrondit les longs numéros",
+        (true, true) => "enlève les zéros du début et arrondit les longs numéros",
+        (false, false) => return None,
+    };
+    let names: Vec<String> = columns
+        .iter()
+        .map(|name| format!("«\u{a0}{name}\u{a0}»"))
+        .collect();
+    Some(format!(
+        "un tableur {does}\u{a0}: importez {} en texte",
+        listed(&names, true)
+    ))
+}
+
 /// Au-dessus d'un tableau : « 8 lignes, 18 colonnes, à faire glisser ».
 pub fn listed_size(rows: usize, columns: usize) -> String {
     format!(

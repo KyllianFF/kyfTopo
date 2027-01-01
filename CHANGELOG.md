@@ -105,6 +105,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - L'onglet « Ports » montre les agrégats : leur nom et leurs ports se changent, et ils se défont.
 - « VLAN du schéma… » : déclarer, nommer, colorer et retirer les VLAN, depuis un câble ou un port. Ceux qu'un câble porte sans être déclarés y sont listés, et se déclarent d'un geste.
 - « Voir où il passe », dans « VLAN du schéma… », montre un VLAN sur le plan ; le menu des vues ouvre cette liste. Le VLAN voix y compte.
+- Le tableau dit quelles colonnes importer en texte, pour garder les zéros du début.
 
 ### Corrigé
 

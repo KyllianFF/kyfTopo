@@ -151,7 +151,7 @@ impl Mask {
                 "warranty" | "description" => {
                     let is_date = key == "warranty";
                     self.reads(if is_date {
-                        Reading::Ignored
+                        Reading::Dated
                     } else {
                         Reading::Replaced
                     });

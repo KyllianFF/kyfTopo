@@ -410,3 +410,112 @@ fn beaucoup_de_numeros_se_masquent_vite() {
         assert!(matches!(made, Err(crate::exporting::Unmade::Stopped)), "{most}");
     }
 }
+
+/// Un tableur enlève les zéros du début et arrondit au-delà de quinze chiffres. Le fichier garde tout, et la fenêtre dit quoi faire.
+#[test]
+fn les_numeros_qu_un_tableur_abimerait_se_disent() {
+    let said = |serial: &str, asset: &str, hides| {
+        let made = listed(
+            vec![device(0, "SW-1", numbered(serial, asset, ""))],
+            NOTHING,
+            hides,
+        );
+        if !hides {
+            let row = &read(&made.bytes)[1];
+            assert_eq!([&*row[6], &*row[7]], [serial, asset], "le fichier ne change pas");
+        }
+        made.changes.into_iter().find(|line| line.contains("tableur"))
+    };
+    let zeros = "un tableur enlève les zéros du début\u{a0}: importez «\u{a0}Numéro de série\u{a0}» en texte";
+    assert_eq!(said("00123", "INV-1", false).as_deref(), Some(zeros));
+    let long =
+        "un tableur arrondit les longs numéros\u{a0}: importez «\u{a0}Numéro d'inventaire\u{a0}» en texte";
+    assert_eq!(said("FCW1", "1234567890123456", false).as_deref(), Some(long));
+    let both = "un tableur enlève les zéros du début et arrondit les longs numéros\u{a0}: importez «\u{a0}Numéro de \
+                série\u{a0}» et «\u{a0}Numéro d'inventaire\u{a0}» en texte";
+    assert_eq!(said("00123", "1234567890123456", false).as_deref(), Some(both));
+    // Masqués, ils n'y sont plus. Quinze chiffres, un zéro seul ou des lettres ne craignent rien.
+    assert_eq!(said("00123", "1234567890123456", true), None);
+    for safe in ["123456789012345", "0", "", "00123A", "FCW-00123", "123"] {
+        assert_eq!(said(safe, safe, false), None, "{safe}");
+    }
+}
+
+/// Ce que « À vérifier » dit d'un texte, ce numéro masqué. `in_date` : le texte est la fin de garantie, sinon la description.
+fn told(number: &str, text: &str, in_date: bool) -> (String, Vec<String>) {
+    let mut own = numbered("", number, if in_date { "" } else { text });
+    if in_date {
+        own.warranty = text.to_owned();
+    }
+    let made = listed(vec![device(0, "SW-Lyrane", own)], NOTHING, true);
+    let row = read(&made.bytes).remove(1);
+    let left = made.left.iter().map(|one| one.text.to_uppercase()).collect();
+    (row[if in_date { WARRANTY } else { DESCRIPTION }].clone(), left)
+}
+
+/// Quatre signes suffisent : collé à un autre numéro ou à un mot, il reste, et l'avis le dit. Jamais en silence.
+#[test]
+fn un_numero_de_quatre_signes_ne_reste_pas_en_silence() {
+    for text in [
+        "INV 4521/4522",
+        "4521,4522",
+        "4522-4521",
+        "SN4521",
+        "lot 4521.",
+        "4521/12/2028",
+        "n°4521:3",
+    ] {
+        let (written, left) = told("4521", text, false);
+        assert!(
+            !written.contains("4521") || left == ["4521"],
+            "{text} : {written} {left:?}"
+        );
+    }
+    let (written, left) = told("A7X1", "lot SNA7X1-B", false);
+    assert!(written.contains("A7X1") && left == ["A7X1"], "{left:?}");
+    // Un nombre plus long, un bout d'adresse ou un morceau de date n'est pas ce numéro.
+    for (number, text) in [
+        ("4521", "145210, 45 21"),
+        ("1020", "10.0.10.20/24"),
+        ("2028", "fin le 31/12/2028, puis 2028-01"),
+    ] {
+        let (written, left) = told(number, text, false);
+        assert!(written == text && left.is_empty(), "{number} : {left:?}");
+    }
+}
+
+/// La fin de garantie est un texte libre : un numéro s'y annonce, une date ou une année n'y dit rien.
+#[test]
+fn un_numero_dans_la_garantie_s_annonce() {
+    for (number, text) in [
+        ("FCW2140L0AB", "contrat FCW2140L0AB jusqu'au 31/12/2028"),
+        ("FCW-2140-L0AB", "contrat FCW2140L0AB"),
+        ("4521", "contrat 4521, 2028"),
+    ] {
+        let (written, left) = told(number, text, true);
+        assert_eq!((&*written, left.len()), (text, 1), "{left:?}");
+    }
+    for text in ["31/12/2028", "2028", "2028-12-31", "décembre 2028"] {
+        for number in ["2028", "31/12/2028"] {
+            assert_eq!(
+                told(number, text, true),
+                (text.to_owned(), Vec::new()),
+                "{number}"
+            );
+        }
+    }
+}
+
+/// Un signe qui ne se voit pas, devant une formule, ne la cache pas.
+#[test]
+fn un_signe_cache_ne_cache_pas_une_formule() {
+    for hidden in ["\u{200b}", "\u{202e}", "\u{2066}", "\u{ad}", "\u{feff} \u{200f}"] {
+        for formula in ["=1+1", "@SOMME(A1)", "+cmd"] {
+            assert!(
+                cell(&format!("{hidden}{formula}")).starts_with('\''),
+                "{hidden:?} {formula}"
+            );
+        }
+        assert!(!cell(&format!("{hidden}-40")).starts_with('\''), "{hidden:?}");
+    }
+}

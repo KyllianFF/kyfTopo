@@ -12,12 +12,14 @@
 
 **L'auteur ne se devine pas.** Windows connaît le nom du compte ; kyfTopo ne le lit pas pour cela. Le dernier auteur écrit se garde dans les réglages du poste, avec le papier, le cartouche et la légende.
 
-**La légende** dit ce que sa feuille montre. Trop longue pour la bande, elle va sur une feuille à elle, à la fin.
+**La légende** dit ce que sa feuille montre. Trop longue pour la bande, elle va sur une feuille à elle, à la fin. Quand le plan suit un VLAN, chaque feuille le suit aussi, et sa légende ne garde que ce VLAN et le câble pâli : les autres étiquettes n'y sont plus.
 
 **Le tableau.** Une ligne par équipement, toutes pages confondues. UTF-8 avec sa marque, points-virgules et fins de ligne de Windows : ce qu'attend un tableur en français. Une valeur qu'il prendrait pour une formule reçoit une apostrophe devant elle ; un nombre négatif, un numéro de téléphone ou un tiret seul, non. Les numéros de série et d'inventaire ont leur propre masque.
 
-**Le masque des numéros** est celui des noms et des adresses, avec une sorte de plus : des mots entiers, et un seul remplaçant par texte. Un numéro ne se remplace que dans sa colonne et dans les descriptions. Ailleurs, le même texte est un nom, un modèle ou un lieu : il reste, et « À vérifier » le dit. Une date ne change jamais.
+**Le masque des numéros** est celui des noms et des adresses, avec une sorte de plus : des mots entiers, et un seul remplaçant par texte. Un numéro ne se remplace que dans sa colonne et dans les descriptions. Ailleurs, le même texte est un nom, un modèle ou un lieu : il reste, et « À vérifier » le dit. Une date ne change jamais. Les réglages n'ont pas de case pour eux : ils se masquent d'office dès que les noms ou les adresses le sont.
+
+**Les zéros du début.** Un tableur lit « 00123 » comme 123, et arrondit au-delà de quinze chiffres. Le fichier garde la valeur entière ; la fenêtre nomme les colonnes à importer en texte, seulement s'il y en a. Écrire `="00123"` l'aurait changée pour tous les autres programmes.
 
 **Ce qui manque se dit.** Une phrase nomme au plus quatre informations que ce schéma a et que le fichier n'a pas ; la liste entière est au survol, et le lecteur d'écran la lit.
 
-**À revoir** quand le plan dessinera les statuts, les zones, les notes et les renvois, et pour la vue d'un VLAN.
+**À revoir** quand le plan dessinera les statuts, les zones, les notes et les renvois.

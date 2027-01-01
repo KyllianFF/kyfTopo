@@ -406,6 +406,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             numbers = table::numbers(whole);
             let own = Table::of(all);
             let bytes = own.bytes();
+            let risky = texts::risky(own.risky());
             (table, has_numbers, warns) = (Some(Arc::new(own)), false, false);
             said = Some(texts::STAYS_LISTED.to_owned());
             let hides = !original.labels().addresses && addresses > 0 && !wish.hidden.addresses;
@@ -413,6 +414,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let hides = hides && whole.devices().iter().any(|own| own.shown_address().is_some());
             let mut all: Vec<String> = hides.then(|| texts::HIDDEN.to_owned()).into_iter().collect();
             all.push(texts::LISTED.to_owned());
+            all.extend(risky);
             (bytes, all)
         }
     };

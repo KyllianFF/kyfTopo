@@ -271,6 +271,30 @@ pub(in crate::files) fn inventory() -> Document {
     own.with_vlans(siege.vlans().to_vec()).unwrap()
 }
 
+/// Le même, avec un numéro qui commence par des zéros.
+fn zeros() -> Document {
+    let own = inventory();
+    let mut devices = own.devices().to_vec();
+    devices[0].details = Some(Arc::new(DeviceDetails {
+        serial: "00123".to_owned(),
+        ..DeviceDetails::default()
+    }));
+    Document::new("Siège", devices, own.links().to_vec()).unwrap()
+}
+
+/// Ce qu'un tableur changerait se dit avec son remède, et s'en va dès que les numéros se masquent.
+#[test]
+fn les_zeros_du_debut_se_disent() {
+    const SAYS: &str = "un tableur enlève les zéros du début";
+    let mut bench = bench();
+    bench.start_from(zeros());
+    begin(&mut bench);
+    choose(&mut bench, CSV, "Tableau (.csv)");
+    assert!(shows(&bench.window, SAYS));
+    hide(&mut bench, "3 numéros de série et d'inventaire");
+    assert!(!shows(&bench.window, SAYS));
+}
+
 #[test]
 fn le_tableau_glisse_et_masque_ses_numeros() {
     let mut bench = bench();
@@ -311,7 +335,7 @@ fn les_images_s_ecrivent_si_on_les_demande() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     type Act = fn(HarnessBuilder<App>) -> Bench;
-    let scenes: [(&str, Act); 8] = [
+    let scenes: [(&str, Act); 9] = [
         ("f1-pdf", |builder| {
             let mut bench = open(builder, &FOUR, PDF);
             sees(&mut bench, "1 sur 4");
@@ -350,6 +374,13 @@ fn les_images_s_ecrivent_si_on_les_demande() {
             begin(&mut bench);
             choose(&mut bench, CSV, "Tableau (.csv)");
             hide(&mut bench, "3 numéros de série et d'inventaire");
+            bench
+        }),
+        ("f8-zeros", |builder| {
+            let mut bench = siege(builder);
+            bench.start_from(zeros());
+            begin(&mut bench);
+            choose(&mut bench, CSV, "Tableau (.csv)");
             bench
         }),
         ("f9-vlan", |builder| {
