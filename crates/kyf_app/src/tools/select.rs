@@ -79,6 +79,7 @@ pub fn press(at: Point, mods: Mods, session: &mut Session) -> Option<Hold> {
         }));
     };
     session.move_keyboard(&first);
+    session.forget_start();
     if mods.adds() {
         session.toggle(&objects);
         return None;
@@ -102,6 +103,7 @@ pub fn pick(at: Point, session: &mut Session) -> bool {
     let Some(objects) = objects.filter(|objects| !objects.is_empty()) else {
         return false;
     };
+    session.forget_start();
     if !objects.iter().all(|id| session.is_selected(id)) {
         session.select_only(objects);
     }

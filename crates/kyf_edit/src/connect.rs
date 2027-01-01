@@ -209,13 +209,25 @@ pub fn plan(
         let is_same_port = a.port == b.port && matches!(a.port, PlugPort::Existing(_));
         return Err(on_itself(is_same_port));
     }
+    between(document, devices, [&a.port, &b.port], medium, ids)
+}
+
+/// Relie deux équipements différents, chacun avec son rang. Le second peut n'être pas encore dans le document.
+pub fn between(
+    document: &Document,
+    devices: [(usize, &Device); 2],
+    ports: [&PlugPort; 2],
+    medium: Option<Medium>,
+    ids: &mut Ids,
+) -> Result<Transaction, Refusal> {
     let mut taken = Ids::taken(document);
     for (_, device) in devices {
+        taken.insert(device.id.clone());
         taken.extend(device.interfaces.iter().map(|port| port.id.clone()));
     }
     let [from, to] = devices;
-    let a = ready(document, from, &a.port, Side::Source, None, ids, &mut taken)?;
-    let b = ready(document, to, &b.port, Side::Destination, None, ids, &mut taken)?;
+    let a = ready(document, from, ports[0], Side::Source, None, ids, &mut taken)?;
+    let b = ready(document, to, ports[1], Side::Destination, None, ids, &mut taken)?;
     let added = [&a, &b].iter().filter(|end| end.change.is_some()).count();
     room(document, &[(Counted::Links, 1), (Counted::Interfaces, added)])?;
 

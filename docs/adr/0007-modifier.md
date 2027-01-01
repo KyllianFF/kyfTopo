@@ -45,6 +45,7 @@ La mémoire d'un état dit aussi où étaient les équipements quand ses routes 
 - **Régler des câbles** se fait d'un pas pour toute une sélection : un agrégat de quatre câbles se choisit d'un clic. Un câble qui a déjà la forme voulue par le schéma continue de le suivre.
 - **Un support qui ne va pas au port** est accepté, comme dans kyfRev : la revue le dira. Le refuser empêcherait de dessiner un réseau tel qu'il est.
 - **Un équipement relié à lui-même** est refusé : la lecture écarte déjà ces câbles.
+- **Poser et relier** est une seule commande : l'équipement, son câble et le port ajouté arrivent en un pas, ou rien n'arrive. Les ports sont ceux que « Connecter » proposerait, et la ligne « / » les demande à la même fonction que la commande : elle n'annonce rien d'autre que ce qui se fera. Seule différence avec « Connecter », qui montre tous les ports : un port d'agrégat n'est jamais pris, même sans câble. S'il ne reste que ceux-là, un port s'ajoute.
 - **L'ordre du menu** : les séries de ports gardent l'ordre de l'équipement ; dans chacune, 1/2 vient avant 1/10.
 - **Un mot inconnu** dans le genre, la nature ou le rôle d'une interface vaut un mot absent, comme dans kyfRev : le fichier s'ouvre.
 

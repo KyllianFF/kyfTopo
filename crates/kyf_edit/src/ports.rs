@@ -139,6 +139,19 @@ fn menu(
     stays: Option<&End>,
 ) -> Result<PortMenu, Refusal> {
     let (_, device) = device(document, id)?;
+    Ok(menu_of(document, device, medium, other, held, stays))
+}
+
+/// Le même menu, pour un équipement que le document n'a pas encore : aucun de ses ports n'est pris.
+pub fn menu_of(
+    document: &Document,
+    device: &Device,
+    medium: Option<Medium>,
+    other: Option<PortKind>,
+    held: Option<(&ObjectId, &End)>,
+    stays: Option<&End>,
+) -> PortMenu {
+    let id = &device.id;
     let state = Usage::new(document, device, held.map(|(link, _)| link));
     let own = held.map(|(_, end)| end).filter(|end| end.device == *id);
     let own = own.and_then(|end| end.interface.as_ref());
@@ -197,12 +210,12 @@ fn menu(
             is_own: own == Some(&port.id),
         }
     };
-    Ok(PortMenu {
+    PortMenu {
         ports: natural(&device.interfaces).into_iter().map(choice).collect(),
         free: blocks.iter().filter(|block| block.is_none()).count(),
         proposed: proposed.map(|port| port.id.clone()),
         new_kind: new_kind.unwrap_or_default(),
-    })
+    }
 }
 
 /// Un port où un câble se branche sans rien demander.
@@ -253,7 +266,7 @@ fn suits(medium: Medium, kind: PortKind) -> bool {
 }
 
 /// Vrai si le câble « Automatique » entre ces deux ports va sur l'un comme sur l'autre.
-fn go_together(a: PortKind, b: PortKind) -> bool {
+pub fn go_together(a: PortKind, b: PortKind) -> bool {
     let medium = medium_between(Some(a), Some(b));
     suits(medium, a) && suits(medium, b)
 }
