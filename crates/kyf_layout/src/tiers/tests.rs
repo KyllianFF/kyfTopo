@@ -3,7 +3,7 @@
 use super::place::{Boxes, area, point};
 use super::*;
 use crate::tests::Dice;
-use kyf_model::{CableShape, Cabling, DeviceSize, Link, Medium};
+use kyf_model::{CableShape, Cabling, DeviceDetails, DeviceSize, Link, Medium, Status};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 

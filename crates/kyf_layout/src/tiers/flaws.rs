@@ -2,11 +2,12 @@
 
 use super::astray::astray;
 use crate::Layout;
-use crate::body::Body;
+use crate::body::{Body, signed};
 use crate::grid::Grid;
 use crate::placement::{Labels, Speaker, crosses};
 use kyf_model::Document;
-use kyf_scene::{Point, Rect};
+use kyf_scene::exit::{Exit, Form};
+use kyf_scene::{Point, Rect, Scene, Shape};
 
 /// Un câble touche un équipement à partir de là : il en longe le bord sans gêner.
 const INSIDE: f64 = 1.0;
@@ -28,7 +29,7 @@ pub struct Flaws {
     pub covered: usize,
     /// Câbles qui font au moins un de ces passages.
     pub covering: usize,
-    /// Noms qui ne s'écrivent pas à ce zoom.
+    /// Noms qui ne s'écrivent pas à ce zoom, et renvois qui n'y ont pas la place de dire où ils mènent.
     pub hidden: usize,
     /// Noms écrits, mais coupés.
     pub shortened: usize,
@@ -71,18 +72,47 @@ impl Flaws {
     }
 }
 
-/// Compte ce qui gêne la lecture de ce document à ce zoom. `labels` sont les étiquettes de ce tracé.
-pub fn flaws(document: &Document, layout: &Layout, labels: &Labels, zoom: f64) -> Flaws {
-    examine(document, layout, labels, zoom).0
+/// Ce qui s'écrit sur un plan tracé : ses étiquettes, et ses renvois vers les autres pages.
+pub struct Written<'a> {
+    labels: &'a Labels,
+    exits: Vec<&'a Exit>,
+}
+
+impl<'a> Written<'a> {
+    /// Ces étiquettes, et les renvois de cette scène.
+    pub fn new(labels: &'a Labels, scene: &'a Scene) -> Self {
+        let exits = scene.items.iter().filter_map(|item| match &item.shape {
+            Shape::Exit(exit) => Some(&**exit),
+            _ => None,
+        });
+        Self {
+            labels,
+            exits: exits.collect(),
+        }
+    }
+}
+
+/// Compte ce qui gêne la lecture de ce document à ce zoom. `written` est ce qui s'écrit sur ce tracé.
+pub fn flaws(document: &Document, layout: &Layout, written: Written, zoom: f64) -> Flaws {
+    examine(document, layout, written, zoom).0
 }
 
 /// Un équipement dont l'icône ou le nom est sous un câble, et ce câble : leurs rangs dans le document.
 pub type Fault = (usize, usize);
 
 /// Le même compte, et chaque équipement gêné par un câble.
-pub fn examine(document: &Document, layout: &Layout, labels: &Labels, zoom: f64) -> (Flaws, Vec<Fault>) {
+pub fn examine(document: &Document, layout: &Layout, written: Written, zoom: f64) -> (Flaws, Vec<Fault>) {
     let devices = document.devices();
     let bodies: Vec<Rect> = devices.iter().map(|device| Body::new(device).extent).collect();
+    // Un signe sous une autre icône, ou sur elle, ne se lit plus. Un câble, lui, peut passer derrière.
+    let signed = devices.iter().map(|device| {
+        let (place, above) = signed(device);
+        Rect {
+            min: Point::new(place.min.x, place.min.y - above),
+            ..place
+        }
+    });
+    let signed: Vec<Rect> = signed.collect();
     let Some(area) = bodies.iter().copied().reduce(|all, one| all.union(&one)) else {
         return <(Flaws, Vec<Fault>)>::default();
     };
@@ -96,7 +126,7 @@ pub fn examine(document: &Document, layout: &Layout, labels: &Labels, zoom: f64)
         let inner = body.expand(-INSIDE);
         let mut is_alone = true;
         icons.visit(&inner, |other| {
-            is_alone = other == rank || !inner.intersects(&bodies[other]);
+            is_alone = other == rank || !inner.intersects(&signed[other]);
             is_alone
         });
         flaws.stacked += usize::from(!is_alone);
@@ -131,7 +161,7 @@ pub fn examine(document: &Document, layout: &Layout, labels: &Labels, zoom: f64)
     }
 
     let mut named = vec![false; devices.len()];
-    for (speaker, label) in labels.placed().filter(|(_, label)| label.shows(zoom)) {
+    for (speaker, label) in written.labels.placed().filter(|(_, label)| label.shows(zoom)) {
         let Speaker::Device(device) = speaker else {
             continue;
         };
@@ -151,6 +181,8 @@ pub fn examine(document: &Document, layout: &Layout, labels: &Labels, zoom: f64)
     flaws.hidden = names
         .filter(|(device, is_named)| !is_named && !device.name.trim().is_empty())
         .count();
+    let is_cramped = |exit: &&&Exit| exit.form(zoom) != Some(Form::Full);
+    flaws.hidden += written.exits.iter().filter(is_cramped).count();
 
     let mut merged: Vec<(usize, usize)> = Vec::new();
     for (rank, (a, b, ends, cable)) in lines.iter().enumerate() {

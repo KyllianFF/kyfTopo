@@ -1,6 +1,6 @@
 //! Le calcul d'un rangement : chercher des places, les dessiner, et ne rien proposer de pire que ce que l'on a.
 
-use super::{Move, Preview, Still, Tidy};
+use super::{Fixed, Move, Preview, Still, Tidy};
 use crate::arrange;
 use crate::following::Passing;
 use crate::plan::{Draft, Plan, Version};
@@ -425,12 +425,17 @@ impl<'a> Sheet<'a> {
         }
     }
 
-    /// Où sont les verrouillés que l'on demandait de ranger.
-    fn locked(&self) -> Vec<Position> {
+    /// Les verrouillés que l'on demandait de ranger.
+    fn locked(&self) -> Vec<Fixed> {
         let chosen: HashSet<&ObjectId> = self.order.wish.chosen.iter().collect();
         let locked = self.page.devices().iter().filter(|device| device.locked);
         let locked = locked.filter(|device| chosen.is_empty() || chosen.contains(&device.id));
-        locked.map(|device| device.position).collect()
+        let locked = locked.map(|device| Fixed {
+            at: device.position,
+            side: kyf_layout::side(device.size),
+            mark: kyf_layout::mark(device),
+        });
+        locked.collect()
     }
 
     /// Vrai si « Ranger par rôle » laisserait tout le schéma comme il est. `None` : `stop` est passé à vrai.

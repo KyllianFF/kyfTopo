@@ -32,6 +32,10 @@
 
 **Une zone n'englobe jamais quelqu'un de plus.** Elle suit ses équipements avec les mêmes marges. Si elle en couvrait un autre, elle reste en place avec les siens, le reste se range à côté, et le bandeau le dit.
 
+**Une page à la fois.** Seule la page affichée se range : le même équipement garde sa place sur les autres, et le menu dit « Toute cette page ». L'aperçu se ferme si l'on change de page, et un calcul en route s'arrête. La forme des câbles est celle du schéma entier : avec plusieurs pages, l'aperçu ne propose donc pas de passer à angle, ce qui redessinerait les autres.
+
+**Un renvoi n'est pas un équipement.** Il ne se compte pas et ne se range pas, mais son cadre prend de la place comme un nom. Un renvoi qui n'a plus la place de dire où il mène à 100 % compte comme un nom caché : rien ne le rachète.
+
 **Ce qui suit.** Un câble plié à la main suit si ses deux bouts bougent d'autant ; sinon il se retrace, et le bandeau le dit avant. Un texte libre ne bouge pas.
 
 **Le calcul est sur un autre fil**, dans `kyf_layout::tiers`, sans bibliothèque de plus. Il s'arrête sur demande. Si le schéma change pendant ce temps, il repart de ce qu'il est devenu, avec les mêmes équipements choisis.

@@ -9,6 +9,7 @@ use crate::session::{Refused, Session};
 use crate::texts::{self, Notice, count};
 use kyf_edit::Command;
 use kyf_model::{CableShape, Document, ObjectId, Position};
+use kyf_scene::sign::Mark;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -97,6 +98,17 @@ pub struct Move {
     pub to: Position,
 }
 
+/// Un verrouillé que l'aperçu laisse en place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fixed {
+    /// Où il est.
+    pub at: Position,
+    /// Le côté de son dessin, dans l'unité du plan.
+    pub side: f64,
+    /// Le signe de son statut : rien ne se pose dessus.
+    pub mark: Option<Mark>,
+}
+
 /// Pourquoi rien ne bougerait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Still {
@@ -116,7 +128,7 @@ pub struct Preview {
     moves: Vec<Move>,
     /// Le rang de chacun dans `moves`.
     sides: HashMap<ObjectId, usize>,
-    locked: Vec<Position>,
+    locked: Vec<Fixed>,
     /// Combien de zones il a laissées en place, avec ce qu'elles contiennent.
     areas: usize,
     retraced: usize,
@@ -156,8 +168,8 @@ impl Preview {
         self.moves.get(*self.sides.get(id)?)
     }
 
-    /// Où sont les verrouillés qu'il a laissés en place.
-    pub fn locked(&self) -> &[Position] {
+    /// Les verrouillés qu'il a laissés en place.
+    pub fn locked(&self) -> &[Fixed] {
         &self.locked
     }
 

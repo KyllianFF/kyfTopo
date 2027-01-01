@@ -2,12 +2,33 @@
 
 use super::*;
 use crate::{Hints, Route, RouteShape, layout, layout_after, placement};
+use kyf_scene::Scene;
+
+/// Une icône sur la pastille de sa voisine compte comme une icône sur une autre.
+#[test]
+fn une_icone_ne_couvre_pas_le_signe_d_une_autre() {
+    let pair = |status| {
+        let device =
+            |name: &str, x: f64, y: f64| Device::new(ObjectId::new(name), "serveur", name, Position { x, y });
+        let mut first = device("A", 0.0, 0.0);
+        first.details = (status != Status::Active).then(|| {
+            std::sync::Arc::new(DeviceDetails {
+                status,
+                ..DeviceDetails::default()
+            })
+        });
+        let second = device("B", 4.0, -56.0);
+        Document::new("Essai", vec![first, second], Vec::new()).unwrap()
+    };
+    assert_eq!(before(&pair(Status::Active)).stacked, 0);
+    assert_eq!(before(&pair(Status::Maintenance)).stacked, 1);
+}
 
 /// Comment un schéma se lit à 100 %, tel qu'il s'ouvre.
 fn before(document: &Document) -> Flaws {
     let layout = layout(document);
     let labels = placement::place(document, &layout, &[], &Texts::of(document));
-    flaws(document, &layout, &labels, 1.0)
+    flaws(document, &layout, Written::new(&labels, &Scene::default()), 1.0)
 }
 
 /// Le même rangé, avec ses câbles dans leurs couloirs.
@@ -25,7 +46,7 @@ fn laned(after: &Document) -> Flaws {
     let hints = Hints::from_routes(after, |id| lanes.get(id).copied());
     let layout = layout_after(after, &hints);
     let labels = placement::place(after, &layout, &[], &texts);
-    flaws(after, &layout, &labels, 1.0)
+    flaws(after, &layout, Written::new(&labels, &Scene::default()), 1.0)
 }
 
 /// Le même sans les câbles à l'horizontale. Un câble entre deux équipements d'une même rangée va tout droit, quoi qu'il y ait entre eux.

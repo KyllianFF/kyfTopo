@@ -6,9 +6,13 @@ use super::modify::focused;
 use super::ports::{id, key};
 use super::*;
 use kyf_app::Command;
-use kyf_app::model::{CableShape, Cabling, Device, Document, Link, Medium, ObjectId, Position};
+use kyf_app::model::{
+    CableShape, Cabling, Device, Document, Link, Medium, ObjectId, Page, Position, Presence,
+};
 use kyf_app::plan::Version;
-use kyf_app::tidy::Order;
+use kyf_app::session::Refused;
+use kyf_app::tidy::{Order, Preview};
+use std::sync::Arc;
 
 const BAND: &str = "Aperçu du rangement";
 const STRAIGHTEN: &str = "Redresser…";
@@ -586,6 +590,138 @@ fn un_calcul_qui_plante_ne_change_rien() {
     press(&mut window, BY_ROLE);
     assert!(message(&window).contains("Le rangement n'a pas abouti. Rien n'a changé."));
     assert_eq!(kept(&window), before);
+}
+
+/// Le réseau de la planche, de travers sur la seconde de deux pages, que l'on regarde. La première en montre quatre, à leur place à elle.
+fn paged() -> Window {
+    let (first, second) = (ObjectId::new("p1"), ObjectId::new("p2"));
+    let mut devices = askew().devices().to_vec();
+    for (rank, device) in devices.iter_mut().enumerate() {
+        device.page = Some(second.clone());
+        if rank < 4 {
+            device.elsewhere = vec![Presence {
+                page: first.clone(),
+                position: Position {
+                    x: rank as f64 * 170.0,
+                    y: (rank * 130 % 400) as f64,
+                },
+            }];
+        }
+    }
+    devices.push(Device {
+        page: Some(first.clone()),
+        ..Device::new(ObjectId::new("NAS"), "nas", "NAS", Position { x: 900.0, y: 60.0 })
+    });
+    let link = |link: &Link| Link {
+        page: Some(second.clone()),
+        ..link.clone()
+    };
+    let mut links: Vec<Link> = askew().links().iter().map(link).collect();
+    let [a, b] = ["NAS", "SW-Serveurs"].map(ObjectId::new);
+    links.push(link(&Link::new(ObjectId::new("nas"), a, b, Medium::Copper)));
+    let pages = [(first, "Ensemble"), (second, "Étage")].map(|(id, name)| Page {
+        id,
+        name: name.to_owned(),
+    });
+    let document = Document::paged("Atelier", pages.to_vec(), devices, links).unwrap();
+    let mut window = open_askew(builder(Theme::Light, [1280.0, 800.0], 1.0), document, &[]);
+    assert!(window.state_mut().session_mut().go_to_page(1));
+    settle(&mut window);
+    window
+}
+
+/// Le même équipement reste où il est sur l'autre page, et le titre le dit. Annuler de là-bas ramène à celle que l'on avait rangée.
+#[test]
+fn ranger_ne_touche_que_la_page_montree() {
+    for name in [BY_ROLE, STRAIGHTEN] {
+        let mut window = paged();
+        let before = Arc::clone(window.state().session().shared());
+        show_menu(&mut window);
+        window.get_by_label("Toute cette page");
+        key(&mut window, Key::Escape);
+        preview(&mut window, name);
+        press(&mut window, "Garder");
+        assert!(
+            message(&window).contains("Page réorganisée."),
+            "{}",
+            message(&window)
+        );
+        let after = Arc::clone(window.state().session().shared());
+        assert_ne!(after.on_page(1), before.on_page(1));
+        assert_eq!(after.on_page(0), before.on_page(0));
+        window.state_mut().session_mut().go_to_page(0);
+        settle(&mut window);
+        undo(&mut window);
+        let session = window.state().session();
+        assert_eq!((session.page(), session.shared()), (1, &before));
+    }
+}
+
+/// L'aperçu d'une page ne se pose pas sur une autre, ni le calcul en route : rien n'y est écrit.
+#[test]
+fn changer_de_page_ferme_l_apercu_et_arrete_le_calcul() {
+    let mut window = paged();
+    preview(&mut window, BY_ROLE);
+    let before = window.state().session().document().clone();
+    window.state_mut().session_mut().go_to_page(0);
+    settle(&mut window);
+    assert!(!is_shown(&window, BAND));
+    assert!(bar_button(&window, "Ajouter").is_some());
+
+    window.state_mut().session_mut().go_to_page(1);
+    settle(&mut window);
+    assert!(!is_shown(&window, BAND), "il ne revient pas");
+    window.state_mut().tidy_with(slow);
+    show_menu(&mut window);
+    let place = window.get_by_label(BY_ROLE).rect().center();
+    super::modify::click(&mut window, place, Modifiers::NONE);
+    window.step();
+    window.state_mut().session_mut().go_to_page(0);
+    settle(&mut window);
+    std::thread::sleep(Duration::from_millis(400));
+    window.run_steps(20);
+    assert!(!is_shown(&window, BAND) && !message(&window).contains("Rangement"));
+    assert_eq!(*window.state().session().document(), before);
+}
+
+fn slow(order: Order, stop: &std::sync::atomic::AtomicBool) -> Result<Option<Preview>, Refused> {
+    std::thread::sleep(Duration::from_millis(200));
+    order.compute(stop)
+}
+
+/// Présenter arrête un calcul en route, comme tout ce qui fait quitter le plan : ni aperçu ni attente pendant, ni après.
+#[test]
+fn rien_du_rangement_ne_se_voit_en_presentation() {
+    let mut window = paged();
+    window.state_mut().tidy_with(slow);
+    show_menu(&mut window);
+    let place = window.get_by_label(BY_ROLE).rect().center();
+    super::modify::click(&mut window, place, Modifiers::NONE);
+    window.step();
+    let before = kept(&window);
+    let present = |window: &mut Window| {
+        window.key_press(Key::P);
+        window.event(Event::Text("p".to_owned()));
+        window.step();
+        window.step();
+    };
+    present(&mut window);
+    assert!(window.state().presenting().is_some());
+    std::thread::sleep(Duration::from_millis(400));
+    // Assez pour que le message d'attente ait eu le temps de venir.
+    window.run_steps(120);
+    assert!(window.state().presenting().is_some());
+    assert!(!is_shown(&window, BAND) && !is_shown(&window, "Rangement en cours"));
+    assert_eq!(kept(&window), before);
+    window.key_press(Key::Escape);
+    settle(&mut window);
+    window.run_steps(20);
+    assert!(window.state().presenting().is_none() && !is_shown(&window, BAND));
+    assert_eq!(kept(&window), before);
+    // Et l'aperçu ouvert, on ne présente pas : la touche ne fait rien.
+    preview(&mut window, BY_ROLE);
+    present(&mut window);
+    assert!(window.state().presenting().is_none() && is_shown(&window, BAND));
 }
 
 /// Choisit « Ranger par rôle… » dans le menu ouvert, et s'arrête au milieu du glissement.

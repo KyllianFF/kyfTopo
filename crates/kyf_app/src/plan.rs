@@ -6,7 +6,7 @@
 use crate::focus::{Target, Ties};
 use crate::following::{Passing, Shown};
 use crate::index::SpatialIndex;
-use kyf_layout::tiers::{self, Fault, Flaws};
+use kyf_layout::tiers::{self, Fault, Flaws, Written};
 use kyf_layout::{Hints, Labels, Layout, Shortcuts, Texts};
 use kyf_model::{DeviceSize, Document, ObjectId, fold};
 use kyf_scene::{Item, Scene, Shape};
@@ -278,7 +278,10 @@ impl Draft {
         let layout = kyf_layout::layout_after(&self.document, &self.memory);
         let document = Arc::clone(&self.document);
         let plan = self.drawn(layout.clone());
-        let (flaws, faults) = tiers::examine(&document, &layout, &plan.labels(), 1.0);
+        let labels = plan.labels();
+        let written = Written::new(&labels, &plan.scene);
+        let (flaws, faults) = tiers::examine(&document, &layout, written, 1.0);
+        drop(labels);
         (plan, flaws, faults)
     }
 

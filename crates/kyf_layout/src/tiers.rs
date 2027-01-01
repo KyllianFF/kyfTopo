@@ -19,8 +19,8 @@ mod straight;
 #[cfg(test)]
 mod tests;
 
-use crate::Texts;
 use crate::body::side;
+use crate::{Texts, exits};
 use kyf_model::{Area, Device, Document, MAX_COORDINATE, ObjectId, Position};
 use kyf_scene::font::Face;
 use kyf_scene::label::{GAP, Line, NAME_SIZE, TEXT_SIZE, text_size};
@@ -28,7 +28,7 @@ use kyf_scene::{Point, Rect, Token};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub use flaws::{Fault, Flaws, examine, flaws};
+pub use flaws::{Fault, Flaws, Written, examine, flaws};
 pub use lanes::routes;
 pub use straight::{Along, straighten};
 
@@ -139,6 +139,18 @@ impl Foot {
         }
     }
 
+    /// Le même, avec cette zone du plan.
+    fn around(self, device: &Device, zone: &Rect) -> Self {
+        let at = device.position;
+        let own = Self {
+            left: at.x - zone.min.x,
+            right: zone.max.x - at.x,
+            top: at.y - zone.min.y,
+            bottom: zone.max.y - at.y,
+        };
+        self.with(own, 0.0, 0.0)
+    }
+
     /// De quoi contenir les deux, autour du même centre.
     fn with(self, other: Self, x: f64, y: f64) -> Self {
         Self {
@@ -240,6 +252,21 @@ pub struct Held<'a> {
     pub devices: HashSet<&'a ObjectId>,
 }
 
+/// Ce qu'occupe chaque équipement avec son nom et son adresse, sans signe ni renvoi. `aside` : tous les noms sont à droite. Un renvoi qui
+/// part vers le bas prend la place du nom : celui-ci va alors à droite aussi.
+fn named(document: &Document, texts: &Texts, rooms: &[exits::Room], aside: bool) -> Vec<Foot> {
+    let falls: HashSet<usize> = rooms
+        .iter()
+        .filter(|room| room.down.is_some())
+        .map(|room| room.device)
+        .collect();
+    let address = |rank: usize| texts.addresses.get(rank).and_then(Option::as_deref);
+    let devices = document.devices().iter().enumerate();
+    devices
+        .map(|(rank, device)| Foot::of(device, address(rank), aside || falls.contains(&rank)))
+        .collect()
+}
+
 /// Ce qui est demandé : un document d'une seule page, et ceux qui bougent.
 struct Scope<'a> {
     document: &'a Document,
@@ -273,12 +300,15 @@ impl<'a> Scope<'a> {
                 max: Point::new(at.x + x, at.y + y),
             }
         });
+        let rooms = exits::rooms(document, texts);
         let feet = |aside: bool| {
-            let address = |rank: usize| texts.addresses.get(rank).and_then(Option::as_deref);
-            let devices = devices.clone().enumerate();
-            devices
-                .map(|(rank, device)| Foot::of(device, address(rank), aside))
-                .collect()
+            let mut feet = named(document, texts, &rooms, aside);
+            for room in &rooms {
+                for zone in [&room.up, &room.down].into_iter().flatten() {
+                    feet[room.device] = feet[room.device].around(&document.devices()[room.device], zone);
+                }
+            }
+            feet
         };
         Self {
             document,

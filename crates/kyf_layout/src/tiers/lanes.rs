@@ -5,13 +5,13 @@
 //!
 //! Le routeur de l'ouverture n'en sait rien et n'en dépend pas : ces routes se retiennent avec le schéma, comme celles qu'il choisit.
 
-use super::{Foot, Held, Role, Scope, is_stopped, role};
+use super::{Foot, Role, is_stopped, named, role};
 use crate::body::Body;
 use crate::cables::Wiring;
 use crate::grid::Grid;
 use crate::routes::{Ends, free_groups};
 use crate::trace::{Course, Route, RouteShape};
-use crate::{Texts, placement::crosses};
+use crate::{Texts, exits, placement::crosses};
 use kyf_model::{Document, Link, ObjectId};
 use kyf_scene::{Point, Rect};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -351,7 +351,8 @@ struct Field<'a> {
 
 impl<'a> Field<'a> {
     fn new(document: &Document, texts: &Texts, bodies: &'a [Body]) -> Self {
-        let scope = Scope::new(document, texts, &[], &Held::default());
+        let rooms = exits::rooms(document, texts);
+        let feet = named(document, texts, &rooms, false);
         let all = bodies
             .iter()
             .map(|body| body.extent)
@@ -365,12 +366,17 @@ impl<'a> Field<'a> {
             lines: Vec::new(),
             line_grid: Grid::new(&all, CELLS),
         };
-        for (rank, (body, foot)) in bodies.iter().zip(&scope.feet).enumerate() {
+        for (rank, (body, foot)) in bodies.iter().zip(&feet).enumerate() {
             field.icons.add(&body.extent.expand(ICON_AIR));
             if let Some(name) = name_of(body, *foot) {
                 field.name_grid.add(&name);
                 field.names.push((rank, name));
             }
+        }
+        // Le cadre d'un renvoi se lit comme un nom. Il n'est à personne : les câbles de son équipement l'évitent aussi.
+        for room in rooms.iter().flat_map(|room| [&room.up, &room.down]).flatten() {
+            field.name_grid.add(room);
+            field.names.push((usize::MAX, *room));
         }
         field
     }

@@ -312,7 +312,12 @@ fn said(document: &Document, memory: Option<&Hints>) -> String {
         None => kyf_layout::layout(document),
     };
     let drawing = layout.clone().write(document, &Texts::of(document));
-    let flaws = tiers::flaws(document, &layout, &drawing.labels, 1.0);
+    let flaws = tiers::flaws(
+        document,
+        &layout,
+        tiers::Written::new(&drawing.labels, &drawing.scene),
+        1.0,
+    );
     let extent = |own: fn(&Device) -> f64| {
         let places = || document.devices().iter().map(own);
         places().fold(f64::MIN, f64::max) - places().fold(f64::MAX, f64::min)
@@ -322,7 +327,12 @@ fn said(document: &Document, memory: Option<&Hints>) -> String {
         let (width, height) = (f64::from(SIZE.0) - 48.0, f64::from(SIZE.1) - 48.0);
         (width / all.width()).min(height / all.height()).min(1.0)
     });
-    let far = tiers::flaws(document, &layout, &drawing.labels, whole);
+    let far = tiers::flaws(
+        document,
+        &layout,
+        tiers::Written::new(&drawing.labels, &drawing.scene),
+        whole,
+    );
     format!(
         "    câbles sur icônes {}, noms cachés {}, coupés {}, traversés {}, câbles confondus {} ; vu en entier à {:.0} % : \
          {} cachés, {} coupés ; {:.0} × {:.0}",

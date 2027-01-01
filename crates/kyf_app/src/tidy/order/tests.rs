@@ -1,7 +1,11 @@
 //! Des réseaux inventés, tirés au hasard : jamais pire qu'avant, et aucune zone n'englobe quelqu'un de plus.
 
 use super::*;
-use kyf_model::{Area, Device, DeviceSize, Extent, Landing, Link, Medium};
+use kyf_model::{
+    Area, Device, DeviceDetails, DeviceSize, Extent, Landing, Link, Medium, Page, Presence, Status,
+};
+use kyf_scene::exit::{Exit, Form};
+use kyf_scene::{Rect, Shape, View};
 
 /// Un hasard qui se refait.
 struct Dice(u64);
@@ -481,4 +485,217 @@ fn une_demande_se_refait_sur_le_schema_change() {
         )
         .is_err()
     );
+}
+
+/// Le même réseau sur deux pages : les étages impairs sur la seconde, avec les cœurs, qui sont sur les deux. Les câbles des autres mènent
+/// d'une page à l'autre. Un équipement sur cinq a un statut qui se voit, et un sur neuf est verrouillé.
+fn paged(seed: u64, shape: CableShape) -> Document {
+    let whole = site(seed, shape, false);
+    let mut dice = Dice::new(seed + 29);
+    let (first, second) = (id("p1"), id("p2"));
+    let mut devices = whole.devices().to_vec();
+    for device in &mut devices {
+        let floor = device.name.rsplit('-').next_back().and_then(|_| {
+            let mut parts = device.name.split('-').skip(2);
+            parts.next().and_then(|floor| floor.parse::<usize>().ok())
+        });
+        let is_floor = device.name.starts_with("SW-") || device.name.starts_with("PC-");
+        let is_second = is_floor && floor.is_some_and(|floor| floor % 2 == 1);
+        device.page = Some(if is_second { &second } else { &first }.clone());
+        if device.name.starts_with("COEUR-") {
+            device.elsewhere = vec![Presence {
+                page: second.clone(),
+                position: dice.place(1_600, 900),
+            }];
+        }
+        device.locked = dice.next(9) == 0;
+        let status = [Status::Planned, Status::Maintenance, Status::Down].get(dice.next(6));
+        device.details = status.map(|status| {
+            Arc::new(DeviceDetails {
+                status: *status,
+                ..DeviceDetails::default()
+            })
+        });
+    }
+    let mut links = whole.links().to_vec();
+    // Des postes branchés aussi sur un équipement de l'autre page : leurs renvois partent d'une rangée serrée.
+    for (rank, host) in devices
+        .iter()
+        .enumerate()
+        .filter(|(_, own)| own.kind.as_ref() == "pc")
+    {
+        let others = devices
+            .iter()
+            .filter(|other| other.page != host.page && other.elsewhere.is_empty());
+        let others: Vec<&Device> = others.collect();
+        if dice.next(3) == 0 && !others.is_empty() {
+            let other = others[dice.next(others.len())].id.clone();
+            links.push(Link::new(
+                id(format!("x{rank}")),
+                host.id.clone(),
+                other,
+                Medium::Copper,
+            ));
+        }
+    }
+    for link in &mut links {
+        link.page = Some(first.clone());
+    }
+    let pages = [(first, "Sièges"), (second, "Étages")].map(|(id, name)| Page {
+        id,
+        name: name.to_owned(),
+    });
+    let document = Document::paged("Deux pages", pages.to_vec(), devices, links).unwrap();
+    document.with_cabling(whole.cabling())
+}
+
+/// Ce document, à cette page, son plan calculé.
+fn looking(document: Document, page: usize) -> Session {
+    let mut session = Session::new(document);
+    session.go_to_page(page);
+    if let Some(draft) = session.draft() {
+        assert!(session.receive(draft.compute()));
+    }
+    session
+}
+
+/// Les renvois de ce plan.
+fn exits(plan: &Plan) -> Vec<&Exit> {
+    let items = plan.scene().items.iter();
+    items
+        .filter_map(|item| match &item.shape {
+            Shape::Exit(exit) => Some(&**exit),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Ranger ou redresser une page ne touche qu'elle, et le même équipement reste où il était sur l'autre. Annuler depuis l'autre ramène à
+/// celle-ci.
+#[test]
+fn seule_la_page_montree_bouge_et_annuler_y_ramene() {
+    let (mut shown, mut shared) = (0, 0);
+    for seed in 0..12 {
+        for shape in SHAPES {
+            for (page, other) in [(0, 1), (1, 0)] {
+                for how in [Tidy::ByRole, Tidy::Straighten] {
+                    let mut session = looking(paged(seed, shape), page);
+                    let before = Arc::clone(session.shared());
+                    let made = go(&session, how);
+                    assert!(
+                        made.angled().is_none() && made.shape.is_none(),
+                        "l'autre page changerait"
+                    );
+                    if made.still.is_some() {
+                        continue;
+                    }
+                    let name = format!("tirage {seed}, {shape:?}, page {page}, {how:?}");
+                    for own in made.moves() {
+                        let device = session.sheet().device(&own.id).unwrap();
+                        assert!(!device.locked && device.position == own.from, "{name}");
+                        shared += usize::from(!before.device(&own.id).unwrap().elsewhere.is_empty());
+                    }
+                    made.keep(&mut session).unwrap().unwrap();
+                    shown += 1;
+                    assert_eq!(session.page(), page, "{name}");
+                    // Le plan de l'aperçu est déjà là.
+                    assert!(session.draft().is_none(), "{name}");
+                    assert!(Arc::ptr_eq(session.plan(), &made.after), "{name}");
+                    assert_ne!(session.shared().on_page(page), before.on_page(page), "{name}");
+                    assert_eq!(session.shared().on_page(other), before.on_page(other), "{name}");
+                    assert!(session.go_to_page(other));
+                    assert!(session.undo().unwrap());
+                    assert_eq!(session.page(), page, "{name}");
+                    assert_eq!(*session.shared(), before, "{name}");
+                    assert!(!session.can_undo());
+                }
+            }
+        }
+    }
+    assert!(shown > 30 && shared > 10, "{shown} {shared}");
+}
+
+/// Un renvoi n'est pas un équipement : il ne se compte pas, et ne se range pas. Une fois la page rangée, il a la place de dire où il mène.
+#[test]
+fn les_renvois_se_lisent_et_ne_comptent_pas() {
+    let (mut shown, mut all) = (0, 0);
+    for seed in 0..25 {
+        for shape in SHAPES {
+            for page in [0, 1] {
+                let session = looking(paged(seed, shape), page);
+                let before = flaws(session.plan());
+                let made = go(&session, Tidy::ByRole);
+                let devices = session.sheet().devices().len();
+                assert!(made.moves().len() + made.locked().len() <= devices);
+                if made.still.is_some() {
+                    continue;
+                }
+                shown += 1;
+                let exits = exits(&made.after);
+                let leads = made
+                    .after
+                    .document()
+                    .beyond()
+                    .map_or(0, |beyond| beyond.leads.len());
+                assert_eq!(exits.len(), leads);
+                all += leads;
+                for exit in &exits {
+                    assert_eq!(
+                        exit.form(1.0),
+                        Some(Form::Full),
+                        "tirage {seed}, {shape:?}, page {page}"
+                    );
+                }
+                assert!(
+                    !is_forbidden(&before, &flaws(&made.after)),
+                    "tirage {seed}, {shape:?}"
+                );
+            }
+        }
+    }
+    assert!(shown > 60 && all > 100, "{shown} {all}");
+}
+
+/// Le signe d'un statut se lit : ni une autre icône, ni son signe, ni un nom ne le couvrent une fois la page rangée.
+#[test]
+fn les_signes_des_statuts_ne_se_couvrent_pas() {
+    let view = View::default();
+    let mut seen = 0;
+    for seed in 0..25 {
+        for page in [0, 1] {
+            let session = looking(paged(seed, CableShape::Angled), page);
+            let made = go(&session, Tidy::ByRole);
+            if made.still.is_some() {
+                continue;
+            }
+            let items = &made.after.scene().items;
+            let mut signs: Vec<(usize, Rect)> = Vec::new();
+            let mut others: Vec<(usize, Rect)> = Vec::new();
+            for (rank, item) in items.iter().enumerate() {
+                match &item.shape {
+                    Shape::Icon { rect, mark, .. } => {
+                        others.push((rank, *rect));
+                        let drawn = mark.and_then(|mark| view.mark(&mark, rect)?.bounds());
+                        signs.extend(drawn.map(|place| (rank, place)));
+                    }
+                    Shape::Label(label) if label.shows(1.0) => others.push((rank, label.area(1.0))),
+                    Shape::Exit(exit) => others.push((rank, exit.area(Form::Full, 1.0))),
+                    _ => {}
+                }
+            }
+            for (rank, sign) in &signs {
+                let sign = sign.expand(-1.0);
+                let mut all = others.iter().chain(&signs);
+                // Deux verrouillés posés l'un sur l'autre à la main y restent.
+                let stays = |rank: &usize| made.of_device(&id(&*items[*rank].object)).is_none();
+                let over = all.find(|(other, place)| {
+                    other != rank && place.intersects(&sign) && !(stays(rank) && stays(other))
+                });
+                let over = over.map(|(other, _)| &items[*other].object);
+                assert_eq!(over, None, "tirage {seed}, page {page} : {}", items[*rank].object);
+            }
+            seen += signs.len();
+        }
+    }
+    assert!(seen > 50, "{seen}");
 }

@@ -17,7 +17,7 @@ use kyf_app::model::Position;
 use kyf_app::plan::Version;
 use kyf_app::session::{Insets, Refused, Session};
 use kyf_app::shortcuts::{self, Action, Chord};
-use kyf_app::tidy::{self, Move, Order as Job, Preview, Wish};
+use kyf_app::tidy::{self, Fixed, Move, Order as Job, Preview, Wish};
 use kyf_app::{device_side, model::DeviceSize};
 use kyf_scene::{Point, Token};
 use std::collections::HashMap;
@@ -513,8 +513,8 @@ impl Shown {
         if let Some(own) = looked {
             painter.extend(marks.journey(own));
         }
-        for at in self.preview.locked() {
-            marks.lock(&painter, *at, palette);
+        for own in self.preview.locked() {
+            marks.lock(&painter, own, palette);
         }
     }
 
@@ -862,15 +862,40 @@ impl Marks {
         shapes
     }
 
-    /// Le cadenas d'un équipement qui reste en place, à son coin.
-    fn lock(&self, painter: &egui::Painter, at: Position, palette: &Palette) {
-        let half = device_side(DeviceSize::Normal) as f32 * self.zoom / 2.0;
-        let side = if half < LOCK.1 { LOCK.1 } else { LOCK.0 };
-        let center = self.at(at) + vec2(half + 2.0, -half + 2.0);
-        if 2.0 * half < FROM || !self.rect.contains(center) {
-            return;
+    /// La place du cadenas d'un équipement qui reste là : à son coin, à droite. Le signe d'un statut y est déjà : il passe alors à gauche,
+    /// et hors du cadre en tirets, qui fait tout le tour. `None` de trop loin.
+    fn lock_place(&self, own: &Fixed) -> Option<Rect> {
+        let half = own.side as f32 * self.zoom / 2.0;
+        if 2.0 * half < FROM {
+            return None;
         }
-        let place = Rect::from_center_size(center, Vec2::splat(side));
+        let side = Vec2::splat(if half < LOCK.1 { LOCK.1 } else { LOCK.0 });
+        let corner = |x: f32| Rect::from_center_size(self.at(own.at) + vec2(x, -half + 2.0), side);
+        let icon = kyf_scene::Rect::square(Point::new(own.at.x, own.at.y), own.side);
+        let sign = own.mark.and_then(|mark| self.view.mark(&mark, &icon)?.bounds());
+        let Some(sign) = sign else {
+            return Some(corner(half + 2.0));
+        };
+        let left = corner(-half - 2.0);
+        let sign = Rect::from_min_max(
+            self.corner + vec2(sign.min.x as f32, sign.min.y as f32),
+            self.corner + vec2(sign.max.x as f32, sign.max.y as f32),
+        );
+        let out = (left.right() - sign.left()).max(0.0);
+        Some(if left.intersects(sign) {
+            left.translate(vec2(-out - 1.0, 0.0))
+        } else {
+            left
+        })
+    }
+
+    /// Le cadenas d'un équipement qui reste en place.
+    fn lock(&self, painter: &egui::Painter, own: &Fixed, palette: &Palette) {
+        let place = self.lock_place(own);
+        let Some(place) = place.filter(|place| self.rect.contains(place.center())) else {
+            return;
+        };
+        let (center, side) = (place.center(), place.width());
         let line = Stroke::new(1.0, palette.border);
         painter.rect(place, 2, palette.field, line, StrokeKind::Inside);
         Glyph::Lock.paint_in(painter, center, side * 0.65, palette.ink);
@@ -895,4 +920,57 @@ fn leaves(frame: Rect, way: Vec2) -> Pos2 {
     let half = frame.size() / 2.0 + Vec2::splat(4.0);
     let share = (half.x / way.x.abs()).min(half.y / way.y.abs()).min(1.0);
     frame.center() + way * if share.is_finite() { share } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kyf_app::model::{Device, DeviceDetails, ObjectId, Status};
+
+    /// Le cadenas et le signe d'un statut vont tous deux au coin d'un équipement : ils ne se couvrent pas.
+    #[test]
+    fn le_cadenas_laisse_lire_le_statut() {
+        let palette = Palette::of(egui::Theme::Light);
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(900.0, 700.0));
+        for status in [Status::Active, Status::Planned, Status::Maintenance, Status::Down] {
+            for size in [DeviceSize::Small, DeviceSize::Normal, DeviceSize::Large] {
+                let at = Position { x: 0.0, y: 0.0 };
+                let mut device = Device::new(ObjectId::new("a"), "switch", "SW", at);
+                device.size = size;
+                device.details = Some(Arc::new(DeviceDetails {
+                    status,
+                    ..DeviceDetails::default()
+                }));
+                let own = Fixed {
+                    at,
+                    side: device_side(size),
+                    mark: kyf_app::device_mark(&device),
+                };
+                for zoom in [0.5, 1.0, 2.0, 4.0] {
+                    let mut session = Session::new(kyf_app::model::Document::default());
+                    session.set_view(kyf_scene::View {
+                        origin: Point::new(-100.0, -100.0),
+                        zoom,
+                    });
+                    let marks = Marks::new(rect, &session, &palette);
+                    let lock = marks.lock_place(&own).unwrap();
+                    let icon = kyf_scene::Rect::square(Point::default(), own.side);
+                    let Some(mark) = own.mark else {
+                        assert_eq!(status, Status::Active);
+                        assert!(lock.center().x > marks.at(at).x);
+                        continue;
+                    };
+                    let sign = marks.view.mark(&mark, &icon).unwrap().bounds().unwrap();
+                    let sign = Rect::from_min_max(
+                        marks.corner + vec2(sign.min.x as f32, sign.min.y as f32),
+                        marks.corner + vec2(sign.max.x as f32, sign.max.y as f32),
+                    );
+                    assert!(
+                        !lock.intersects(sign),
+                        "{status:?}, {size:?}, {zoom} : {lock:?} {sign:?}"
+                    );
+                }
+            }
+        }
+    }
 }
