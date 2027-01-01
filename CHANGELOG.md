@@ -109,3 +109,4 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - À l'accueil, le cadre du clavier s'en va au premier clic. Une touche le ramène, au même endroit.
 - En contraste élevé, le cadre de plusieurs équipements choisis ne passe plus sur leur nom.
 - Un équipement posé, relié, collé ou dupliqué ne recouvre plus un autre équipement ni son nom : il va à la place libre la plus proche, et la vue le suit si l'écran est plein.
+- Revue : un double clic sur un numéro du plan n'ouvre plus le nom d'un équipement voisin, et le plan se déplace aussi en partant d'un numéro.

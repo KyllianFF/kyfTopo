@@ -272,6 +272,16 @@ impl Tools {
         self.hand.is_some()
     }
 
+    /// Vrai pendant que l'on fait glisser le plan.
+    pub fn is_panning(&self) -> bool {
+        matches!(self.hand, Some((_, Hand::Pan(_))))
+    }
+
+    /// Vrai si ce bouton fait glisser le plan, d'où qu'il parte : celui du milieu, ou le premier avec l'outil main ou Espace.
+    pub fn pans(&self, button: Button) -> bool {
+        button == Button::Middle || button == Button::Primary && self.is_hand()
+    }
+
     /// Vrai si le plan défile tout seul, près du bord : il faut une autre image.
     pub fn scrolls(&self) -> bool {
         self.scrolls
