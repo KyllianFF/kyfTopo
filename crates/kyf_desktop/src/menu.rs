@@ -86,7 +86,7 @@ impl Menu {
                 let key = crate::bar::key(Action::Properties);
                 let line = Line::new(Role::MenuItem, name, WIDTH).key(&key);
                 if line.show(ui, palette).clicked() {
-                    asked = Some(Action::Properties);
+                    asked = Some(Choice::Do(Action::Properties));
                 }
                 menu_rule(ui, palette, WIDTH);
             }
