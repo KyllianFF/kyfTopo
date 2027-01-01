@@ -82,6 +82,13 @@ pub fn reading(path: &Path) -> String {
     format!("Lecture de «\u{a0}{}\u{a0}»", file_name(path))
 }
 
+/// Le titre de l'attente, quand le schéma des pages cochées se refait.
+pub fn making(path: &Path) -> String {
+    format!("Préparation de «\u{a0}{}\u{a0}»", file_name(path))
+}
+/// Sous ce titre.
+pub const MAKING: &str = "Les pages cochées se réunissent. «\u{a0}Arrêter\u{a0}» revient au compte rendu.";
+
 /// « Page 2 sur 3 : Étage 1 ». Rien tant que le disque n'a pas répondu.
 pub fn page(progress: Option<&Progress>) -> String {
     progress.map_or_else(String::new, |now| {
@@ -286,11 +293,12 @@ pub(super) const APPROXIMATED: [Reason; 22] = [
     Reason::HalfReadVlan,
     Reason::OtherVlanName,
 ];
-pub(super) const LEFT_OUT: [Reason; 40] = [
+pub(super) const LEFT_OUT: [Reason; 41] = [
     Reason::UnreadPage,
     Reason::LooseCable,
     Reason::CableToDrawing,
     Reason::CableToOtherPage,
+    Reason::VlanOfOtherPage,
     Reason::LoopCable,
     Reason::Relation,
     Reason::CableText,
@@ -453,8 +461,12 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
             "places ou tracés sans page connue, ou en double",
         ),
         Reason::CableToOtherPage => (
-            "câble vers une page non cochée",
-            "câbles vers une page non cochée",
+            "câble d'un équipement gardé, sur une page non cochée",
+            "câbles d'équipements gardés, sur une page non cochée",
+        ),
+        Reason::VlanOfOtherPage => (
+            "VLAN qui ne sert qu'à une page non cochée",
+            "VLAN qui ne servent qu'à des pages non cochées",
         ),
         Reason::UnreadPage => ("page illisible", "pages illisibles"),
         Reason::OtherVlanName => (

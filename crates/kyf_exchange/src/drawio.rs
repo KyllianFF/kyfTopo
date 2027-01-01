@@ -16,11 +16,13 @@ pub(crate) mod text;
 mod whole;
 pub(crate) mod xml;
 
+pub use crate::vlans::Numbers;
 pub use cells::Area;
 pub use report::{Detailed, Item, Level, MAX_ITEMS, Note, Reason, Report, Taken, UnsureShape};
+pub use whole::{Joined, main_shape};
 
 use cells::Cells;
-use kyf_model::{Counted, Document, ModelError, ObjectId, shorten};
+use kyf_model::{Counted, Document, ModelError, Vlan, shorten};
 use std::fmt;
 use std::sync::Arc;
 pub(crate) use whole::Gathered;
@@ -90,8 +92,11 @@ pub struct Page {
     pub name: String,
     /// Ce qui en est repris, et ce qui ne l'est pas.
     pub report: Report,
-    /// Les VLAN que cette page nomme. Vide si le fichier les donne pour toutes.
-    pub vlans: Vec<ObjectId>,
+    /// Les VLAN que cette page nomme, comme elle les nomme : voir [`Joined`]. Vide si le fichier les donne pour toutes.
+    pub vlans: Vec<Vlan>,
+    /// Les numéros dont elle se sert, si le fichier donne les VLAN pour toutes : ceux que dit un de ses équipements, même là où le schéma
+    /// ne les porte pas. Sinon, aucun.
+    pub uses: Numbers,
 }
 
 /// Le compte rendu d'objets qui sont tous sur les mêmes pages, plus d'une.

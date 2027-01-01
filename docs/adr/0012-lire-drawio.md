@@ -4,7 +4,7 @@
 
 **Décision.** `kyf_exchange::drawio` lit un fichier `.drawio` ou `.xml` en mémoire et en fait un schéma. Un dessin ne dit pas ce qu'est un réseau ; il le montre. Le lecteur ne reprend donc que ce qui ne laisse pas de doute, et range tout le reste dans un compte rendu : **repris, approché, laissé**, avec la raison et les objets concernés. Un câble n'est jamais complété.
 
-**Un dessin, un schéma.** Chaque page du dessin est une page du schéma. Un équipement de draw.io n'est que sur une page : deux formes du même nom sur deux pages restent deux équipements, et rien ne les réunit. Un même numéro de VLAN ne fait qu'un VLAN : un autre nom sur une autre page est compté, et le premier sert. Dans le compte rendu, chaque page se coche ; voir la décision 18.
+**Un dessin, un schéma.** Chaque page du dessin est une page du schéma. Un équipement de draw.io n'est que sur une page : deux formes du même nom sur deux pages restent deux équipements, et rien ne les réunit. Un même numéro de VLAN ne fait qu'un VLAN : parmi les pages gardées, le premier nom sert et les autres sont comptés. Rien de ce que seule une page décochée dit n'entre dans le schéma ni dans le compte rendu : ni un nom ou une couleur de VLAN, ni la forme habituelle des câbles, qui se décide d'après les câbles gardés. Dans le compte rendu, chaque page se coche ; voir la décision 18.
 
 **Ce qui devient une zone ou un texte.** Un cadre, et un rectangle droit, sans câble, qui entoure au moins un équipement, sont des zones. Un texte posé à part est une note, avec ses lignes. Une forme tournée, une ellipse, une image, un dessin qui n'entoure rien : laissés et comptés.
 

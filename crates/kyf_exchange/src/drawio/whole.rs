@@ -1,9 +1,9 @@
 //! Les pages lues, réunies en un seul schéma.
 
 use super::page::Read;
-use super::{Import, ImportError, Page, Reason, Report};
+use super::{Import, ImportError, Numbers, Page, Reason, Report};
 use kyf_model::{
-    Area, CableShape, Cabling, Device, Document, Link, MAX_VLANS, Note, ObjectId, Page as Sheet, Vlan, VlanId,
+    Area, CableShape, Cabling, Device, Document, Link, Note, ObjectId, Page as Sheet, Vlan, VlanId,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,9 +17,6 @@ pub struct Gathered {
     links: Vec<Link>,
     areas: Vec<Area>,
     notes: Vec<Note>,
-    vlans: Vec<Vlan>,
-    /// Où est chaque VLAN dans cette liste.
-    numbers: HashMap<VlanId, usize>,
     /// Les pages qui ne se lisent pas, et pourquoi la première ne se lit pas.
     skipped: Vec<String>,
     refused: Option<ImportError>,
@@ -27,7 +24,7 @@ pub struct Gathered {
 
 impl Gathered {
     /// Ajoute une page. `number` : son rang dans le fichier, à partir de 1.
-    pub fn add(&mut self, number: usize, mut read: Read) {
+    pub fn add(&mut self, number: usize, read: Read) {
         let id = ObjectId::new(format!("p{number}"));
         let page = Some(&id);
         self.devices.extend(read.devices.into_iter().map(|device| Device {
@@ -46,40 +43,13 @@ impl Gathered {
             page: page.cloned(),
             ..note
         }));
-        let mut vlans = Vec::with_capacity(read.vlans.len());
-        for vlan in read.vlans {
-            vlans.extend(self.vlan(vlan, &mut read.report));
-        }
         self.pages.push(Page {
             name: read.name.clone(),
             report: read.report,
-            vlans,
+            vlans: read.vlans,
+            uses: Numbers::default(),
         });
         self.sheets.push(Sheet { id, name: read.name });
-    }
-
-    /// Un VLAN nommé par une page. Le même numéro n'en fait qu'un pour tout le schéma, sous le premier nom lu.
-    fn vlan(&mut self, vlan: Vlan, report: &mut Report) -> Option<ObjectId> {
-        if let Some(own) = self
-            .numbers
-            .get(&vlan.number)
-            .and_then(|rank| self.vlans.get_mut(*rank))
-        {
-            own.color = own.color.or(vlan.color);
-            if own.name != vlan.name {
-                let said = || format!("{} {}", vlan.number, vlan.name);
-                report.add(Reason::OtherVlanName, said, None, None);
-            }
-            return Some(own.id.clone());
-        }
-        if self.vlans.len() >= MAX_VLANS {
-            report.add(Reason::UnreadVlan, || vlan.name.clone(), None, None);
-            return None;
-        }
-        let id = vlan.id.clone();
-        self.numbers.insert(vlan.number, self.vlans.len());
-        self.vlans.push(vlan);
-        Some(id)
     }
 
     /// Passe une page qui ne se lit pas, et retient son nom.
@@ -127,8 +97,9 @@ impl Gathered {
                 *page = None;
             }
         }
+        let vlans = Joined::of(self.pages.iter().map(|page| &*page.vlans)).vlans;
         let document = Document::paged(title, self.sheets, self.devices, self.links)
-            .and_then(|document| document.with_vlans(self.vlans))
+            .and_then(|document| document.with_vlans(vlans))
             .and_then(|document| document.with_areas(self.areas))
             .and_then(|document| document.with_notes(self.notes))
             .map_err(ImportError::Model)?;
@@ -141,8 +112,37 @@ impl Gathered {
     }
 }
 
+/// Les VLAN que nomment des pages, réunis.
+#[derive(Debug, Default)]
+pub struct Joined {
+    /// Un par numéro, sous le nom de la première page qui le nomme, avec la première couleur donnée.
+    pub vlans: Vec<Vlan>,
+    /// Les noms que d'autres pages leur donnent, avec leur numéro.
+    pub renamed: Vec<String>,
+}
+
+impl Joined {
+    /// Réunit ceux de ces pages, et rien d'une autre.
+    pub fn of<'a>(pages: impl IntoIterator<Item = &'a [Vlan]>) -> Self {
+        let mut all = Self::default();
+        let mut ranks: HashMap<VlanId, usize> = HashMap::new();
+        for vlan in pages.into_iter().flatten() {
+            let rank = *ranks.entry(vlan.number).or_insert(all.vlans.len());
+            let Some(own) = all.vlans.get_mut(rank) else {
+                all.vlans.push(vlan.clone());
+                continue;
+            };
+            own.color = own.color.or(vlan.color);
+            if own.name != vlan.name {
+                all.renamed.push(format!("{} {}", vlan.number, vlan.name));
+            }
+        }
+        all
+    }
+}
+
 /// La forme de câble la plus fréquente : elle devient celle du schéma.
-fn main_shape(links: &[Link]) -> CableShape {
+pub fn main_shape(links: &[Link]) -> CableShape {
     let count = |shape| links.iter().filter(|link| link.shape == Some(shape)).count();
     let shapes = [CableShape::Curved, CableShape::Angled, CableShape::Straight];
     shapes

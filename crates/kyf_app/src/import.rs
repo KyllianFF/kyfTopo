@@ -10,12 +10,12 @@ use crate::files::Foreign;
 use crate::session::Session;
 use crate::texts::named;
 use keep::Keep;
-use kyf_exchange::drawio::{self, ImportError, Progress, Reason, Report, Taken};
+use kyf_exchange::drawio::{self, ImportError, Numbers, Progress, Reason, Report, Taken};
 use kyf_exchange::{kyfrev, visio};
-use kyf_model::{Document, MAX_ALL_INTERFACES, MAX_OBJECTS, MAX_SIZE, MAX_TITLE, ObjectId, shorten};
+use kyf_model::{Document, MAX_ALL_INTERFACES, MAX_OBJECTS, MAX_SIZE, MAX_TITLE, ObjectId, Vlan, shorten};
 use kyf_storage::{OpenFile, SystemDisk, Work};
 pub use kyf_storage::{Secrecy, StorageError};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -162,6 +162,49 @@ impl Reading {
     }
 }
 
+/// Le schéma des pages cochées se refait, sur son fil : voir [`Draft::order`]. L'abandonner l'arrête.
+pub struct Making {
+    stopped: Arc<AtomicBool>,
+    answer: Receiver<Result<Kept, Refused>>,
+}
+
+impl Making {
+    /// Commence. `wake` est appelé à la fin.
+    pub fn start(order: Order, wake: impl Fn() + Send + 'static) -> Self {
+        let (sender, answer) = channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let this = Self {
+            stopped: Arc::clone(&stopped),
+            answer,
+        };
+        // Sans fil, la réponse est abandonnée avec lui : voir [`Self::answer`].
+        let _ = std::thread::Builder::new()
+            .name("garder".to_owned())
+            .spawn(move || {
+                let goes_on = || !stopped.load(Ordering::Relaxed);
+                let answer = catch_unwind(AssertUnwindSafe(|| order.make(goes_on)));
+                let _ = sender.send(answer.unwrap_or(Err(Refused::Crash)));
+                wake();
+            });
+        this
+    }
+
+    /// Ce qu'il a donné, une fois fini.
+    pub fn answer(&self) -> Option<Result<Kept, Refused>> {
+        match self.answer.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(Refused::Crash)),
+        }
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Drop for Reading {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
@@ -204,7 +247,14 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
     let own = own.filter(|title| program == Program::KyfRev && *title != kyfrev::DEFAULT_TITLE);
     let title = own.map_or_else(|| shorten(&stem(path), MAX_TITLE).0, str::to_owned);
     let all = vec![true; import.pages.len()];
-    let document = Keep::new(&import.document, &all, &[]).build(title.clone(), &HashMap::new());
+    let is_by_page = program != Program::KyfRev;
+    let whole = Keep {
+        document: &import.document,
+        pages: &all,
+        vlans: import.document.vlans(),
+        is_by_page,
+    };
+    let document = whole.build(title.clone(), &HashMap::new());
     let document = document.map_err(|error| Refused::Content(program, ImportError::Model(error)))?;
     let document = Arc::new(document);
     // Le tracé des câbles prend du temps, lui aussi.
@@ -223,6 +273,7 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
         session,
         report: page.report,
         vlans: page.vlans,
+        uses: page.uses,
         is_kept: true,
     });
     let mut draft = Draft {
@@ -231,12 +282,16 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
         secrecy,
         title,
         is_empty: whole.document().devices().is_empty(),
+        is_by_page,
         whole,
         pages: pages.collect(),
         shared: import.shared,
         apart: import.apart,
         chosen: HashMap::new(),
         shapes: Vec::new(),
+        vlans: Vec::new(),
+        renamed: Vec::new(),
+        unkept: 0,
         taken: Taken::default(),
         cut: 0,
         told: Told::default(),
@@ -317,8 +372,10 @@ pub struct Page {
     /// Elle seule, pour la regarder. Voir [`Draft::session`].
     session: Option<Session>,
     report: Report,
-    /// Les VLAN qu'elle nomme.
-    vlans: Vec<ObjectId>,
+    /// Les VLAN qu'elle nomme, comme elle les nomme.
+    vlans: Vec<Vlan>,
+    /// Ceux du fichier dont elle se sert, s'il les donne pour toutes.
+    uses: Numbers,
     is_kept: bool,
 }
 
@@ -361,6 +418,12 @@ pub struct Draft {
     apart: Report,
     chosen: HashMap<(String, &'static str), &'static str>,
     shapes: Vec<Shape>,
+    /// Vrai si chaque page nomme ses VLAN et dessine ses câbles à sa façon. Faux si c'est le fichier qui le dit, pour toutes.
+    is_by_page: bool,
+    /// Ceux des pages cochées, les autres noms qu'elles leur donnent, et combien de VLAN ne servent qu'à des pages laissées.
+    vlans: Vec<Vlan>,
+    renamed: Vec<String>,
+    unkept: usize,
     /// Ce que gardent les pages cochées, et combien de câbles y perdent un bout.
     taken: Taken,
     cut: usize,
@@ -472,16 +535,39 @@ impl Draft {
         self.pages.iter().any(|page| !page.is_kept)
     }
 
-    /// Donne à `ask` le schéma vu par les pages cochées.
-    fn keeping<T>(&self, ask: impl FnOnce(&Keep<'_>) -> T) -> T {
-        let kept: Vec<bool> = self.pages.iter().map(Page::is_kept).collect();
-        let vlans: Vec<&[ObjectId]> = self.pages.iter().map(|page| &*page.vlans).collect();
-        ask(&Keep::new(self.whole.document(), &kept, &vlans))
+    /// Les VLAN des pages cochées. Ceux du fichier restent s'ils leur servent, ou s'ils ne servent à personne.
+    fn join(&mut self) {
+        if self.is_by_page {
+            let kept = self.pages.iter().filter(|page| page.is_kept);
+            let joined = drawio::Joined::of(kept.map(|page| &*page.vlans));
+            (self.vlans, self.renamed) = (joined.vlans, joined.renamed);
+            return;
+        }
+        let all = self.whole.document().vlans();
+        let (mut kept, mut left) = (Numbers::default(), Numbers::default());
+        for page in &self.pages {
+            let own = if page.is_kept { &mut kept } else { &mut left };
+            own.join(&page.uses);
+        }
+        let stays = |vlan: &&Vlan| kept.has(vlan.number) || !left.has(vlan.number);
+        self.vlans = all.iter().filter(stays).cloned().collect();
+        self.unkept = all.len() - self.vlans.len();
+        if self.count() == 0 {
+            (self.vlans, self.unkept) = (Vec::new(), 0);
+        }
     }
 
     /// Réunit ce que donnent les pages cochées, et ce qui s'en dit.
     fn gather(&mut self) {
-        (self.taken, self.cut) = self.keeping(|keep| keep.count());
+        self.join();
+        let pages: Vec<bool> = self.pages.iter().map(Page::is_kept).collect();
+        let keep = Keep {
+            document: self.whole.document(),
+            pages: &pages,
+            vlans: &self.vlans,
+            is_by_page: self.is_by_page,
+        };
+        (self.taken, self.cut) = keep.count();
         let mut shapes: Vec<Shape> = Vec::new();
         let mut ranks = HashMap::new();
         for (_, report) in self.reports() {
@@ -605,8 +691,16 @@ impl Draft {
         let pages = self.reports().map(|(_, report)| report);
         let reports = pages.chain([&self.apart]);
         let (mut count, mut texts) = (0, Vec::new());
-        if reason == Reason::CableToOtherPage {
-            count += self.cut;
+        match reason {
+            Reason::CableToOtherPage => count += self.cut,
+            Reason::VlanOfOtherPage => count += self.unkept,
+            Reason::OtherVlanName => {
+                count += self.renamed.len();
+                let mut seen = HashSet::new();
+                let names = self.renamed.iter().map(String::as_str);
+                texts.extend(names.filter(|name| seen.insert(*name)).take(TOLD));
+            }
+            _ => {}
         }
         // Un dessin sans équipement ne s'importe pas : ce qui en aurait été repris reste au fichier, et se dit aussi.
         if self.is_empty {
@@ -637,19 +731,24 @@ impl Draft {
         (count, texts)
     }
 
-    /// Le schéma des pages cochées, avec les types choisis.
-    pub fn finish(self) -> Kept {
+    /// Ce qu'il faut pour refaire le schéma des pages cochées, avec les types choisis : c'est long, et se fait hors du fil de la
+    /// fenêtre. `None` s'il est gardé tel quel : [`Self::finish`] le donne alors tout de suite.
+    pub fn order(&self) -> Option<Order> {
         let is_other = |kind: &&'static str, first: &'static str| **kind != *first;
         let chosen: HashMap<_, _> = self
             .chosen
             .iter()
             .filter(|((_, first), kind)| is_other(kind, first))
             .collect();
-        let mut kinds: HashMap<&ObjectId, &'static str> = HashMap::new();
+        let mut kinds: HashMap<ObjectId, &'static str> = HashMap::new();
         for unsure in self.reports().flat_map(|(_, report)| report.unsure()) {
             if let Some(kind) = chosen.get(&(unsure.name.clone(), unsure.kind)) {
-                kinds.extend(unsure.devices.iter().map(|id| (id, **kind)));
+                kinds.extend(unsure.devices.iter().map(|id| (id.clone(), **kind)));
             }
+        }
+        let pages: Vec<bool> = self.pages.iter().map(Page::is_kept).collect();
+        if kinds.is_empty() && !pages.contains(&false) {
+            return None;
         }
         let mut kept = self.pages.iter().filter(|page| page.is_kept);
         let title = match (kept.next(), kept.next()) {
@@ -659,16 +758,70 @@ impl Draft {
             }
             _ => self.title.clone(),
         };
-        let is_whole = self.pages.iter().all(Page::is_kept) && kinds.is_empty();
-        // Une partie d'un schéma qui existe déjà, et une clé du catalogue : rien n'y peut être refusé.
-        let made = (!is_whole).then(|| self.keeping(|keep| keep.build(title.clone(), &kinds)).ok());
-        drop(kinds);
-        Kept {
-            path: self.path,
-            session: Box::new(made.flatten().map_or(self.whole, Session::new)),
+        Some(Order {
+            document: self.whole.saving().document,
+            pages,
+            vlans: self.vlans.clone(),
+            is_by_page: self.is_by_page,
+            kinds,
+            program: self.program,
+            path: self.path.clone(),
             title,
             secrecy: self.secrecy,
+        })
+    }
+
+    /// Le schéma des pages cochées, avec les types choisis. Long si [`Self::order`] rend quelque chose.
+    ///
+    /// # Errors
+    /// Le schéma ne tient pas dans les bornes d'un document.
+    pub fn finish(self) -> Result<Kept, Refused> {
+        if let Some(order) = self.order() {
+            return order.make(|| true);
         }
+        Ok(Kept {
+            path: self.path,
+            session: Box::new(self.whole),
+            title: self.title,
+            secrecy: self.secrecy,
+        })
+    }
+}
+
+/// Un schéma à refaire : ses pages gardées, ses VLAN et ses types. Ne tient plus au compte rendu, qui reste à l'écran.
+pub struct Order {
+    document: Arc<Document>,
+    pages: Vec<bool>,
+    vlans: Vec<Vlan>,
+    is_by_page: bool,
+    kinds: HashMap<ObjectId, &'static str>,
+    program: Program,
+    path: PathBuf,
+    title: String,
+    secrecy: Secrecy,
+}
+
+impl Order {
+    /// Refait le schéma. S'il est refusé, rien n'est gardé : le schéma entier, lui, a ce que l'on a décoché.
+    fn make(self, goes_on: impl Fn() -> bool) -> Result<Kept, Refused> {
+        let keep = Keep {
+            document: &self.document,
+            pages: &self.pages,
+            vlans: &self.vlans,
+            is_by_page: self.is_by_page,
+        };
+        let refused = |error| Refused::Content(self.program, error);
+        let made = keep.build(self.title.clone(), &self.kinds);
+        let made = made.map_err(|error| refused(ImportError::Model(error)))?;
+        if !goes_on() {
+            return Err(refused(ImportError::Stopped));
+        }
+        Ok(Kept {
+            path: self.path,
+            session: Box::new(Session::new(made)),
+            title: self.title,
+            secrecy: self.secrecy,
+        })
     }
 }
 

@@ -211,10 +211,13 @@ pub struct RawPoint {
     pub y: Option<f64>,
 }
 
-#[derive(Clone, serde::Deserialize)]
+#[derive(serde::Deserialize)]
 pub struct RawManagement {
     #[serde(default)]
     pub adresse: Loose<Box<str>>,
+    /// Le schéma ne le porte pas, mais l'équipement s'en sert.
+    #[serde(default)]
+    pub vlan: Said,
 }
 
 /// Une étiquette placée ou tournée à la main.

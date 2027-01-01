@@ -780,12 +780,20 @@ fn les_vlan_des_pages_se_rejoignent() {
         panic!("{:?}", import.document.vlans());
     };
     assert_eq!(&*vlan.name, "Voix");
-    assert!(import.pages.iter().all(|page| page.vlans == [vlan.id.clone()]));
-    let counts = import
-        .pages
-        .iter()
-        .map(|page| page.report.count(Reason::OtherVlanName));
-    assert_eq!(counts.collect::<Vec<_>>(), [0, 0, 1]);
+    // Chaque page garde le sien : réunies autrement, elles en décident autrement.
+    let joined = |pages: &[usize]| {
+        let pages = pages.iter().map(|rank| &*import.pages[*rank].vlans);
+        let Joined { vlans, renamed } = Joined::of(pages);
+        (
+            vlans.into_iter().map(|vlan| vlan.name).collect::<Vec<_>>(),
+            renamed,
+        )
+    };
+    let said = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    assert_eq!(joined(&[0, 1, 2]), (said(&["Voix"]), said(&["10 Téléphones"])));
+    assert_eq!(joined(&[2, 1]), (said(&["Téléphones"]), said(&["10 Voix"])));
+    assert_eq!(joined(&[2]), (said(&["Téléphones"]), Vec::new()));
+    assert_eq!(joined(&[]), (Vec::new(), Vec::new()));
 }
 
 /// Un rectangle n'est une zone que s'il entoure un équipement ; une autre forme reste un dessin.

@@ -109,8 +109,10 @@ pub enum Reason {
     MergedPage,
     /// VLAN de kyfRev repris, dont le nom ou la couleur ne se lit pas.
     HalfReadVlan,
-    /// Câble dont un seul bout est sur les pages gardées.
+    /// Câble d'un équipement gardé, qui mène à une page laissée ou n'est dessiné que sur elle.
     CableToOtherPage,
+    /// VLAN du fichier qui ne sert qu'à des pages laissées.
+    VlanOfOtherPage,
     /// Page qui ne se lit pas. Les autres sont reprises.
     UnreadPage,
     /// Agrégat sans équipement, ou dont aucun port n'existe.
@@ -204,6 +206,7 @@ impl Reason {
             | Self::EmbeddedObject
             | Self::DataConnection
             | Self::CableToOtherPage
+            | Self::VlanOfOtherPage
             | Self::UnreadPage
             | Self::EmptyAggregate
             | Self::LostMember

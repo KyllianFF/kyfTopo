@@ -78,6 +78,8 @@ pub(super) fn drawing(pages: &[(&str, usize, usize)]) -> String {
 }
 
 const THREE: [(&str, usize, usize); 3] = [("Rez", 2, 3), ("Étage 1", 1, 2), ("Légende", 0, 0)];
+/// La seconde page des essais d'un grand dessin.
+const EACH_LAST: &str = "Étage 1, 4 équipements, 3 câbles, 1 zone, 1 texte";
 /// Ce que le compte rendu dit de chacune.
 const EACH: [&str; 3] = [
     "Rez, 6 équipements, 5 câbles, 1 zone, 1 texte",
@@ -106,6 +108,20 @@ fn has(window: &Window, label: &str) -> bool {
 fn comes(bench: &mut Bench, label: &str) {
     bench.until(label, |window| has(window, label));
     bench.window.run();
+}
+
+/// Attend que ce libellé s'en aille : un schéma refait vient d'un autre fil.
+fn goes(bench: &mut Bench, label: &str) {
+    bench.until(label, |window| !has(window, label));
+    bench.window.run();
+}
+
+/// Passe ce temps en une seule image : l'autre fil n'a presque pas avancé.
+fn jump(window: &mut Window, seconds: f64) {
+    let now = window.ctx.input(|input| input.time);
+    window.input_mut().time = Some(now + seconds);
+    window.step();
+    window.input_mut().time = None;
 }
 
 fn enter(bench: &mut Bench) {
@@ -402,6 +418,7 @@ fn choisir_le_type_d_une_forme() {
     assert_eq!(focused(&bench.window), Some(now));
     bench.window.get_by_label(KEEP).click_accesskit();
     bench.window.run();
+    goes(&mut bench, KEEP);
     let devices = bench.window.state().session().document().devices().to_vec();
     let of = |name: &str| devices.iter().find(|device| device.name == name).unwrap();
     assert!(
@@ -713,8 +730,112 @@ fn cocher_les_pages() {
     bench.window.get_by_label(KEEP).focus();
     bench.window.step();
     enter(&mut bench);
-    bench.window.run();
+    goes(&mut bench, KEEP);
     assert_eq!(bench.names(), ["Agence, Étage 1"]);
+}
+
+/// Un dessin dont on laisse une page : son schéma se refait sans figer la fenêtre. Appuyer deux fois sur « Garder » n'en donne qu'un.
+#[test]
+fn garder_des_pages_ne_fige_pas_la_fenetre() {
+    let mut bench = Bench::new();
+    let path = put(&bench, "Agence.drawio", &[("Rez", 300, 2400), ("Étage 1", 1, 2)]);
+    bench.plan(&[&path]);
+    bench.key(CONTROL, Key::O);
+    comes(&mut bench, KEEP);
+    let leave = |bench: &mut Bench| {
+        bench.window.get_by_label(EACH_LAST).click_accesskit();
+        bench.window.run();
+        bench.window.get_by_label(KEEP).focus();
+        bench.window.step();
+    };
+    leave(&mut bench);
+    enter(&mut bench);
+    // Rien n'est encore posé : la fenêtre a repris la main avant que le schéma soit prêt.
+    assert_eq!(bench.names(), ["Nouveau schéma"]);
+    assert!(has(&bench.window, KEEP));
+    enter(&mut bench);
+    bench.window.get_by_label("Tout cocher").click_accesskit();
+    bench.until("le schéma", |window| {
+        window.state().tabs().all()[0].name() != "Nouveau schéma"
+    });
+    wait(&mut bench.window, 0.3);
+    assert_eq!(bench.names(), ["Agence, Rez"]);
+    assert!(!has(&bench.window, KEEP));
+}
+
+/// Si cela dure, l'attente se montre. Arrêter revient au compte rendu, tel qu'on l'a laissé.
+#[test]
+fn arreter_la_preparation_revient_au_compte_rendu() {
+    let mut bench = Bench::new();
+    let path = put(&bench, "Agence.drawio", &[("Rez", 300, 2400), ("Étage 1", 1, 2)]);
+    bench.plan(&[&path]);
+    bench.key(CONTROL, Key::O);
+    comes(&mut bench, KEEP);
+    bench.window.get_by_label(EACH_LAST).click_accesskit();
+    bench.window.run();
+    bench.window.get_by_label(KEEP).focus();
+    bench.window.step();
+    bench.window.key_press_modifiers(Modifiers::NONE, Key::Enter);
+    bench.window.step();
+    jump(&mut bench.window, 0.6);
+    let title = "Préparation de «\u{a0}Agence.drawio\u{a0}»";
+    assert!(has(&bench.window, title) && !has(&bench.window, KEEP));
+    // Entrée, pressée une fois de trop, n'arrête rien.
+    enter(&mut bench);
+    assert!(!has(&bench.window, KEEP));
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.run();
+    assert!(has(&bench.window, KEEP) && has(&bench.window, "Tout cocher"));
+    wait(&mut bench.window, 2.0);
+    assert_eq!(bench.names(), ["Nouveau schéma"]);
+    // Et l'on peut garder ensuite.
+    bench.window.get_by_label(KEEP).focus();
+    bench.window.step();
+    enter(&mut bench);
+    bench.until("le schéma", |window| {
+        window.state().tabs().all()[0].name() == "Agence, Rez"
+    });
+}
+
+/// Des milliers de types inconnus : seuls ceux que l'on voit se posent, et le clavier va plus loin qu'eux.
+#[test]
+fn une_longue_liste_de_formes_ne_pose_que_ce_qui_se_voit() {
+    let devices: Vec<_> = (0..20_000)
+        .map(|rank| {
+            let (x, y) = (rank % 140 * 120, rank / 140 * 120);
+            format!(r#"{{ "id": "e{rank}", "type": "truc-{rank}", "position": {{ "x": {x}, "y": {y} }} }}"#)
+        })
+        .collect();
+    let mut bench = Bench::new();
+    let path = bench.folder.at("Agence.json");
+    std::fs::write(
+        &path,
+        format!(r#"{{ "format": 4, "equipements": [{}] }}"#, devices.join(",")),
+    )
+    .unwrap();
+    bench.plan(&[&path]);
+    bench.key(CONTROL, Key::O);
+    comes(&mut bench, KEEP);
+    let posed = |bench: &Bench| {
+        let nodes = bench.window.root().children_recursive();
+        let is_kind = |label: String| label.contains(" devient\u{a0}: ");
+        nodes
+            .filter(|node| is_kind(node.accesskit_node().label().unwrap_or_default()))
+            .count()
+    };
+    assert!((1..40).contains(&posed(&bench)), "{}", posed(&bench));
+    bench
+        .window
+        .get_by_label("truc-0 devient\u{a0}: Équipement générique")
+        .focus();
+    bench.window.step();
+    for rank in 1..30 {
+        bench.key(Modifiers::NONE, Key::Tab);
+        bench.window.run();
+        let wanted = format!("truc-{rank} devient\u{a0}: Équipement générique");
+        assert_eq!(focused(&bench.window), Some(wanted));
+    }
+    assert!(posed(&bench) < 40);
 }
 
 /// Espace décoche une page, Espace la recoche : le clavier reste sur sa ligne quand « Tout cocher » apparaît.
@@ -1130,7 +1251,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 18] = [
+        let scenes: [(&str, Act); 19] = [
             ("i1-choisir", begin),
             ("i2-lire", |bench| {
                 // La première page est longue à lire : elle se voit pendant ce temps.
@@ -1141,6 +1262,15 @@ mod images {
                 enter(bench);
                 wait(&mut bench.window, 0.8);
                 comes(bench, "Page 1 sur 3\u{a0}: Rez");
+            }),
+            ("i13-preparer", |bench| {
+                report(bench, &[("Rez", 300, 2400), ("Étage 1", 1, 2)]);
+                bench.window.get_by_label(EACH_LAST).click_accesskit();
+                bench.window.run();
+                bench.window.get_by_label(KEEP).focus();
+                bench.window.step();
+                enter(bench);
+                jump(&mut bench.window, 0.6);
             }),
             ("i3-compte-rendu", |bench| report(bench, &THREE)),
             ("i4-compte-rendu-bas", |bench| {

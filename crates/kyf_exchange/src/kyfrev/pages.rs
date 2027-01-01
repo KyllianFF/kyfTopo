@@ -4,13 +4,14 @@
 //! en commun est repris aussi, sans tracé.
 
 use super::drawn::{self, Drawn};
-use super::raw::{Raw, RawLink, RawPoint};
+use super::labels::Ports;
+use super::raw::{Loose, Raw, RawDevice, RawLink, RawManagement, RawPoint};
 use super::unread::{self, Tables};
 use super::{
     ImportError, Left, Losses, MAX_PAGES, Omission, RawRoute, Report, Route, Shared, details, interface_id,
     known_ports, object_id, parse, position_of, read_aggregate, read_device, read_format_1, read_link, title,
 };
-use crate::drawio::{self, MAX_PAGE_NAME, Progress, Reason, Taken};
+use crate::drawio::{self, MAX_PAGE_NAME, Numbers, Progress, Reason, Taken};
 use kyf_catalog::GENERIC;
 use kyf_model::{
     Counted, Device, Document, MAX_LONG_DETAIL, MAX_PRESENCES, MAX_TRACES, ModelError, ObjectId, Page,
@@ -286,6 +287,7 @@ pub fn read_with(
     // Les VLAN sont les mêmes partout : ils se comptent une fois.
     told_apart.taken.vlans = document.vlans().len();
     let Reading {
+        uses,
         reports,
         taken,
         places,
@@ -320,11 +322,12 @@ pub fn read_with(
     let pages = plan
         .sheets
         .into_iter()
-        .zip(told)
-        .map(|(sheet, report)| drawio::Page {
+        .zip(told.into_iter().zip(uses))
+        .map(|(sheet, (report, uses))| drawio::Page {
             name: sheet.name,
             report,
             vlans: Vec::new(),
+            uses,
         });
     Ok(drawio::Import {
         document: Arc::new(document),
@@ -344,6 +347,8 @@ struct Reading<'p> {
     reports: Vec<Report>,
     /// Ce qui est dessiné sur chaque page.
     taken: Vec<Taken>,
+    /// Les VLAN dont se sert chaque page.
+    uses: Vec<Numbers>,
     /// Le compte rendu de chaque équipement, par son rang dans `reports`.
     device_ranks: Vec<usize>,
     left: Left,
@@ -362,6 +367,7 @@ impl<'p> Reading<'p> {
             },
             reports: vec![Report::default(); pages],
             taken: vec![Taken::default(); pages],
+            uses: vec![Numbers::default(); pages],
             device_ranks: Vec::new(),
             left: Left {
                 with_details: true,
@@ -469,6 +475,13 @@ impl<'p> Reading<'p> {
         for aggregate in std::mem::take(&mut raw.agregats.items) {
             let device = aggregate.equipement.as_deref().and_then(interface_id);
             let rank = device.as_ref().and_then(|device| plan.ranks.get(device));
+            if let (Loose::Read(vlans), Some(rank)) = (&aggregate.vlan, rank) {
+                let mut own = Numbers::default();
+                vlans.tell(&mut own);
+                for page in &plan.spots[*rank] {
+                    self.uses[*page].join(&own);
+                }
+            }
             let read = device.as_ref().zip(rank).and_then(|(device, rank)| {
                 let (read, lost) = read_aggregate(aggregate, device, &known, &self.left)?;
                 Some((read, lost, self.device_ranks[*rank]))
@@ -559,6 +572,10 @@ impl<'p> Reading<'p> {
             for rank in ranks {
                 let report = &mut self.reports[self.device_ranks[rank]];
                 let (places, raw) = (&plan.places[rank], &mut raw.equipements.items[rank]);
+                let own = uses_of(raw);
+                for (page, _) in places.iter().filter(|_| own != Numbers::default()) {
+                    self.uses[*page].join(&own);
+                }
                 let mut device = read_device(raw, places[0].1, &mut self.left, report)?;
                 let position = |place: &RawPoint, report: &mut Report| position_of(place, 1e6, report);
                 for (page, place) in &places[1..] {
@@ -577,6 +594,22 @@ impl<'p> Reading<'p> {
         }
         Ok(devices.into_iter().flatten().collect())
     }
+}
+
+/// Les VLAN que dit un équipement : ceux de ses ports, et celui de sa gestion.
+fn uses_of(device: &RawDevice) -> Numbers {
+    let mut own = Numbers::default();
+    if let Loose::Read(Ports { uses: Some(uses), .. }) = &device.interfaces {
+        own.join(uses);
+    }
+    if let Loose::Read(RawManagement {
+        vlan: Loose::Read(words),
+        ..
+    }) = &device.gestion
+    {
+        own.read(&words.0);
+    }
+    own
 }
 
 fn taken_by(devices: &[Device], links: usize) -> Taken {

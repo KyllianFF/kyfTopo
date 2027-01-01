@@ -6,6 +6,7 @@
 use super::details::{self, Said, SaidList};
 use super::raw::{List, Loose, RawPose};
 use super::{Omission, Report, interface_id, round};
+use crate::vlans::Numbers;
 use kyf_model::{
     Color, Interface, LabelSettings, Lacp, MAX_ALL_INTERFACES, MAX_INTERFACES, MAX_PORT_ADDRESSES,
     MAX_SHORT_TEXT, MAX_SUBNETS, MAX_VLANS, ObjectId, PortKind, PortMode, PortNature, PortRole, PortVlans,
@@ -164,6 +165,23 @@ pub struct RawVlans {
     tagues: Loose<Box<str>>,
     #[serde(default)]
     voix: Loose<f64>,
+    /// Le schéma ne le porte pas.
+    #[serde(default)]
+    pvid: Loose<f64>,
+}
+
+impl RawVlans {
+    /// Tous les numéros qu'il dit, même ceux que son mode ne regarde pas.
+    pub fn tell(&self, numbers: &mut Numbers) {
+        for value in [self.acces, self.natif, self.voix, self.pvid] {
+            if let Loose::Read(value) = value {
+                numbers.number(value);
+            }
+        }
+        if let Loose::Read(text) = &self.tagues {
+            numbers.read(text);
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -284,6 +302,8 @@ pub struct Ports {
     pub cut: usize,
     /// Listes coupées.
     pub short_lists: usize,
+    /// Les VLAN qu'elles disent.
+    pub uses: Option<Box<Numbers>>,
 }
 
 thread_local! {
@@ -315,6 +335,13 @@ impl<'de> Deserialize<'de> for Ports {
                         break;
                     };
                     ports.total += 1;
+                    if let Loose::Read(RawInterface {
+                        vlan: Loose::Read(vlans),
+                        ..
+                    }) = &item
+                    {
+                        vlans.tell(ports.uses.get_or_insert_default());
+                    }
                     let read = item.take(&mut false).and_then(RawInterface::read);
                     if let Some((interface, losses)) = read
                         && seen.insert(interface.id.clone())

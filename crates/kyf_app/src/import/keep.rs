@@ -1,83 +1,111 @@
-//! Ne garder d'un schéma que certaines de ses pages.
+//! Ne garder d'un schéma que certaines de ses pages. Rien de ce qui ne vient que d'une page laissée n'y reste.
 
-use kyf_exchange::drawio::Taken;
-use kyf_model::{Device, Document, Link, ModelError, ObjectId, Presence, Trace};
+use kyf_exchange::drawio::{Taken, main_shape};
+use kyf_model::{Cabling, Device, Document, Link, MAX_PAGES, ModelError, ObjectId, Presence, Trace, Vlan};
 use std::collections::{HashMap, HashSet};
+
+/// Des pages, par leurs rangs : un bit pour chacune.
+type Pages = [u64; MAX_PAGES.div_ceil(64)];
+
+fn mark(bits: &mut [u64], at: usize) {
+    if let Some(word) = bits.get_mut(at / 64) {
+        *word |= 1 << (at % 64);
+    }
+}
+
+fn both(a: Pages, b: Pages) -> Pages {
+    std::array::from_fn(|at| a[at] & b[at])
+}
+
+fn is_empty(pages: Pages) -> bool {
+    pages == Pages::default()
+}
 
 /// Un schéma, vu par les pages que l'on en garde.
 pub(super) struct Keep<'a> {
-    document: &'a Document,
+    pub document: &'a Document,
     /// Chaque page, dans l'ordre : vrai si elle est gardée.
-    pages: &'a [bool],
-    /// Les VLAN que les pages laissées sont seules à nommer.
-    unnamed: HashSet<&'a ObjectId>,
+    pub pages: &'a [bool],
+    /// Les VLAN que l'on garde.
+    pub vlans: &'a [Vlan],
+    /// Vrai si la forme des câbles se décide d'après les pages, et non d'après le fichier.
+    pub is_by_page: bool,
 }
 
 /// Ce que devient un câble.
 #[derive(Clone, Copy, PartialEq)]
 enum Fate {
     Kept,
-    /// Un seul de ses équipements est gardé.
+    /// Il mène à un équipement laissé, ou n'est dessiné que sur des pages laissées.
     Cut,
-    /// Aucun.
+    /// Aucun de ses équipements n'est gardé.
     Gone,
 }
 
-impl<'a> Keep<'a> {
-    /// `vlans` : ceux que nomme chaque page. Un VLAN que personne ne nomme vaut pour toutes.
-    pub fn new(document: &'a Document, pages: &'a [bool], vlans: &[&'a [ObjectId]]) -> Self {
-        let named = |wanted: bool| {
-            let pages = pages
-                .iter()
-                .zip(vlans)
-                .filter(move |(is_kept, _)| **is_kept == wanted);
-            pages.flat_map(|(_, vlans)| *vlans)
-        };
-        let kept: HashSet<&ObjectId> = named(true).collect();
-        Self {
-            document,
-            pages,
-            unnamed: named(false).filter(|vlan| !kept.contains(vlan)).collect(),
-        }
-    }
-
+impl Keep<'_> {
     fn holds(&self, page: Option<&ObjectId>) -> bool {
         let rank = self.document.page_rank(page);
         rank.and_then(|rank| self.pages.get(rank)) == Some(&true)
     }
 
-    /// Chaque équipement, dans l'ordre : vrai s'il est sur une page gardée.
-    fn devices(&self) -> Vec<bool> {
-        let is_kept = |page: usize| self.pages.get(page) == Some(&true);
-        let devices = self.document.devices().iter();
-        devices
-            .map(|device| self.document.pages_of(device).any(is_kept))
-            .collect()
+    fn kept(&self) -> Pages {
+        let mut kept = Pages::default();
+        for (rank, _) in self.pages.iter().enumerate().filter(|(_, is_kept)| **is_kept) {
+            mark(&mut kept, rank);
+        }
+        kept
     }
 
-    fn fate(&self, link: &Link, devices: &[bool]) -> Fate {
-        let is_kept = |id: &ObjectId| {
+    /// Les pages de chaque équipement, dans l'ordre.
+    fn places(&self) -> Vec<Pages> {
+        let devices = self.document.devices().iter();
+        let places = devices.map(|device| {
+            let mut pages = Pages::default();
+            for page in self.document.pages_of(device) {
+                mark(&mut pages, page);
+            }
+            pages
+        });
+        places.collect()
+    }
+
+    fn fate(&self, link: &Link, places: &[Pages], kept: Pages) -> Fate {
+        let pages = |id: &ObjectId| {
             let rank = self.document.rank(id);
-            rank.and_then(|rank| devices.get(rank)) == Some(&true)
+            rank.and_then(|rank| places.get(rank))
+                .copied()
+                .unwrap_or_default()
         };
-        match (is_kept(&link.a.device), is_kept(&link.b.device)) {
-            (true, true) => Fate::Kept,
-            (false, false) => Fate::Gone,
+        let (a, b) = (pages(&link.a.device), pages(&link.b.device));
+        match (is_empty(both(a, kept)), is_empty(both(b, kept))) {
+            (true, true) => Fate::Gone,
+            (false, false) => {
+                let shown = both(a, b);
+                // Un câble sans page en commun n'est dessiné nulle part : il reste, entre deux équipements gardés.
+                if is_empty(shown) || !is_empty(both(shown, kept)) {
+                    Fate::Kept
+                } else {
+                    Fate::Cut
+                }
+            }
             _ => Fate::Cut,
         }
     }
 
-    /// Ce qui est gardé, et combien de câbles perdent un seul de leurs bouts.
+    /// Ce qui est gardé, et combien de câbles d'un équipement gardé ne le sont pas.
     pub fn count(&self) -> (Taken, usize) {
-        let devices = self.devices();
+        let (places, kept) = (self.places(), self.kept());
         let mut taken = Taken::default();
-        let kept = self.document.devices().iter().zip(&devices);
-        let kept = kept.filter(|(_, is_kept)| **is_kept);
-        taken.add_ports(kept.map(|(device, _)| device));
-        taken.devices = devices.iter().filter(|is_kept| **is_kept).count();
+        let devices = self.document.devices().iter().zip(&places);
+        let devices: Vec<&Device> = devices
+            .filter(|(_, pages)| !is_empty(both(**pages, kept)))
+            .map(|(device, _)| device)
+            .collect();
+        taken.devices = devices.len();
+        taken.add_ports(devices);
         let mut cut = 0;
         for link in self.document.links() {
-            let fate = self.fate(link, &devices);
+            let fate = self.fate(link, &places, kept);
             taken.links += usize::from(fate == Fate::Kept);
             cut += usize::from(fate == Fate::Cut);
         }
@@ -85,9 +113,7 @@ impl<'a> Keep<'a> {
         taken.areas = areas.filter(|page| self.holds(*page)).count();
         let notes = self.document.notes().iter().map(|note| note.page.as_ref());
         taken.notes = notes.filter(|page| self.holds(*page)).count();
-        if self.pages.contains(&true) {
-            taken.vlans = self.document.vlans().len() - self.unnamed.len();
-        }
+        taken.vlans = self.vlans.len();
         (taken, cut)
     }
 
@@ -98,19 +124,17 @@ impl<'a> Keep<'a> {
     pub fn build(
         &self,
         title: String,
-        kinds: &HashMap<&ObjectId, &'static str>,
+        kinds: &HashMap<ObjectId, &'static str>,
     ) -> Result<Document, ModelError> {
         let document = self.document;
-        let are_kept = self.devices();
+        let (places, kept) = (self.places(), self.kept());
         let is_single = self.pages.iter().filter(|is_kept| **is_kept).count() < 2;
         let said = |page: Option<&ObjectId>| page.cloned().filter(|_| !is_single);
         let mut devices = Vec::new();
-        for (device, _) in document
-            .devices()
-            .iter()
-            .zip(&are_kept)
-            .filter(|(_, kept)| **kept)
-        {
+        for (device, pages) in document.devices().iter().zip(&places) {
+            if is_empty(both(*pages, kept)) {
+                continue;
+            }
             let mut device = self.device(device, is_single);
             if let Some(kind) = kinds.get(&device.id) {
                 device.kind = (*kind).into();
@@ -129,7 +153,7 @@ impl<'a> Keep<'a> {
         // Les ports des câbles laissés restent pris : ils le sont dans le vrai réseau.
         let mut wired: HashSet<(&ObjectId, &ObjectId)> = HashSet::new();
         for link in document.links() {
-            match self.fate(link, &are_kept) {
+            match self.fate(link, &places, kept) {
                 Fate::Kept => {
                     let home = homes.get(&link.a.device).cloned().flatten();
                     links.push(self.link(link, is_single, home));
@@ -146,28 +170,21 @@ impl<'a> Keep<'a> {
                 port.wired_elsewhere |= wired.contains(&(&device.id, &port.id));
             }
         }
+        let cabling = self.cabling(&mut links);
         let aggregates = document.aggregates().iter();
         let aggregates = aggregates.filter(|one| {
-            let rank = document.rank(&one.device);
-            rank.and_then(|rank| are_kept.get(rank)) == Some(&true)
+            let pages = document.rank(&one.device).and_then(|rank| places.get(rank));
+            pages.is_some_and(|pages| !is_empty(both(*pages, kept)))
         });
         let aggregates = aggregates.cloned().collect();
-        let vlans = document
-            .vlans()
-            .iter()
-            .filter(|vlan| !self.unnamed.contains(&vlan.id));
-        let areas = document
-            .areas()
-            .iter()
-            .filter(|area| self.holds(area.page.as_ref()));
+        let areas = document.areas().iter();
+        let areas = areas.filter(|area| self.holds(area.page.as_ref()));
         let areas = areas.map(|area| kyf_model::Area {
             page: said(area.page.as_ref()),
             ..area.clone()
         });
-        let notes = document
-            .notes()
-            .iter()
-            .filter(|note| self.holds(note.page.as_ref()));
+        let notes = document.notes().iter();
+        let notes = notes.filter(|note| self.holds(note.page.as_ref()));
         let notes = notes.map(|note| kyf_model::Note {
             page: said(note.page.as_ref()),
             ..note.clone()
@@ -176,13 +193,29 @@ impl<'a> Keep<'a> {
         let pages = pages.filter(|(_, is_kept)| **is_kept && !is_single);
         let pages = pages.map(|(page, _)| page.clone()).collect();
         let made = Document::paged(title, pages, devices, links)?;
-        let made = made.with_aggregates(aggregates)?.with_cabling(document.cabling());
+        let made = made.with_aggregates(aggregates)?.with_cabling(cabling);
         let made = made
-            .with_vlans(vlans.cloned().collect())?
+            .with_vlans(self.vlans.to_vec())?
             .with_labels(document.labels());
         let made = made.with_description(document.description())?;
         let made = made.with_areas(areas.collect())?.with_notes(notes.collect())?;
         Ok(made.with_view(document.view()))
+    }
+
+    /// Les choix de câblage. La forme la plus fréquente ne se compte que sur les câbles gardés.
+    fn cabling(&self, links: &mut [Link]) -> Cabling {
+        let whole = self.document.cabling();
+        if !self.is_by_page {
+            return whole;
+        }
+        for link in &mut *links {
+            link.shape = link.shape.or(Some(whole.shape));
+        }
+        let shape = main_shape(links);
+        for link in links {
+            link.shape = link.shape.filter(|own| *own != shape);
+        }
+        Cabling { shape, ..whole }
     }
 
     /// L'équipement sur ces pages. Si la sienne est laissée, la première des autres devient la sienne.
