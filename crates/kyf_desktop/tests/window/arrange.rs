@@ -86,6 +86,13 @@ fn show_context(window: &mut Window, name: &str) {
     assert!(is_shown(window, CONTEXT));
 }
 
+/// Arrête la souris sur cette ligne, le temps qu'une bulle vienne.
+fn hover(window: &mut Window, name: &str) {
+    let place = window.get_by_role_and_label(Role::MenuItem, name).rect().center();
+    window.event(Event::PointerMoved(place));
+    window.run_steps(90);
+}
+
 fn document(window: &Window) -> Document {
     window.state().session().document().clone()
 }
@@ -132,7 +139,7 @@ fn chaque_ligne_range_en_un_pas_et_le_menu_se_ferme() {
         ),
         (
             LINES[2],
-            "Équipements espacés également.",
+            "Équipements espacés à égale distance.",
             [(0.0, 0.0), (240.0, 60.0), (480.0, -40.0)],
         ),
     ] {
@@ -245,13 +252,17 @@ fn le_clic_droit_a_les_memes_lignes_pour_plusieurs_equipements() {
         LINES.map(|name| why(&window, name)),
         [None, None, Some(PAIR.to_owned())]
     );
+    // La souris s'y arrête : la raison vient en bulle.
+    assert!(window.query_by_label(PAIR).is_none());
+    hover(&mut window, LINES[2]);
+    window.get_by_label(PAIR);
     let mut window = plain(&THREE);
     let before = document(&window);
     show_context(&mut window, "SW-Etage");
     press(&mut window, LINES[2]);
     assert!(!is_shown(&window, CONTEXT));
     assert_eq!(places(&window)[1], (240.0, 60.0));
-    assert!(message(&window).contains("Équipements espacés également."));
+    assert!(message(&window).contains("Équipements espacés à égale distance."));
     window.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     settle(&mut window);
     assert_eq!(document(&window), before);
@@ -262,6 +273,8 @@ fn le_clic_droit_a_les_memes_lignes_pour_plusieurs_equipements() {
     for name in LINES {
         assert_eq!(why(&window, name).as_deref(), Some(LOCKED));
     }
+    hover(&mut window, LINES[0]);
+    window.get_by_label(LOCKED);
 }
 
 #[test]
@@ -303,6 +316,9 @@ fn dans_une_petite_fenetre_il_se_pose_en_bas() {
         (place.left(), place.right(), place.bottom()),
         (12.0, 458.0, 528.0)
     );
+    // La première flèche va à la première ligne : la croix vient en dernier.
+    key(&mut window, Key::ArrowDown);
+    assert_eq!(focused(&window).as_deref(), Some(LINES[0]));
     press(&mut window, "Fermer");
     assert!(!is_shown(&window, MENU));
     show(&mut window);
@@ -385,7 +401,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, &[&str], Act); 7] = [
+        let scenes: [(&str, &[&str], Act); 11] = [
             ("r1-trois", &THREE, |window| {
                 show(window);
                 window.event(Event::PointerGone);
@@ -400,6 +416,25 @@ mod images {
                 show(window);
                 press(window, LINES[0]);
                 window.event(Event::PointerGone);
+            }),
+            ("r8-colonne", &["SW-Coeur", "SW-Etage", "SRV-Web"], |window| {
+                show(window);
+                press(window, LINES[1]);
+                window.event(Event::PointerGone);
+            }),
+            ("r9-espacer", &THREE, |window| {
+                show(window);
+                press(window, LINES[2]);
+                window.event(Event::PointerGone);
+            }),
+            ("r10-refus", &["SW-Atelier", "SRV-Web"], |window| {
+                show(window);
+                press(window, LINES[0]);
+                window.event(Event::PointerGone);
+            }),
+            ("r11-bulle", &THREE[..2], |window| {
+                show_context(window, "SW-Coeur");
+                hover(window, LINES[2]);
             }),
             ("r6-clavier", &THREE, |window| {
                 show(window);

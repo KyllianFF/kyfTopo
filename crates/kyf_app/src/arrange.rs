@@ -55,7 +55,7 @@ pub fn play(session: &mut Session, objects: Vec<ObjectId>, how: Arrange) -> Resu
         (Arrange::Spread, true) => "Déjà espacé.",
         (Arrange::Row, false) => "Équipements alignés en ligne.",
         (Arrange::Column, false) => "Équipements alignés en colonne.",
-        (Arrange::Spread, false) => "Équipements espacés également.",
+        (Arrange::Spread, false) => "Équipements espacés à égale distance.",
     };
     Ok(texts::plain(said.to_owned()))
 }
@@ -130,7 +130,11 @@ mod tests {
         let before = session.document().clone();
         for (how, done, already) in [
             (Arrange::Row, "Équipements alignés en ligne.", "Déjà aligné."),
-            (Arrange::Spread, "Équipements espacés également.", "Déjà espacé."),
+            (
+                Arrange::Spread,
+                "Équipements espacés à égale distance.",
+                "Déjà espacé.",
+            ),
         ] {
             assert_eq!(play(&mut session, all.clone(), how).unwrap().to_string(), done);
             let kept = session.document().clone();

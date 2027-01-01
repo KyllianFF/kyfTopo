@@ -82,8 +82,11 @@ impl Sheet {
             .align(align)
             .align_alternatives(&[]);
         self.show(popup, button, palette, |ui| {
-            self.header(ui, palette, width);
-            content(ui, width)
+            let cross = self.header(ui, palette, width);
+            let inner = content(ui, width);
+            // En dernier : la première flèche va à la première ligne.
+            close_at(ui, palette, cross);
+            inner
         })
     }
 
@@ -130,8 +133,8 @@ impl Sheet {
         Some(shown.inner)
     }
 
-    /// Le nom du menu et sa croix, quand aucun bouton ne dit d'où il sort.
-    fn header(&self, ui: &mut Ui, palette: &Palette, width: f32) {
+    /// Le nom du menu, quand aucun bouton ne dit d'où il sort. Rend la place de sa croix.
+    fn header(&self, ui: &mut Ui, palette: &Palette, width: f32) -> Rect {
         let (rect, title) = ui.allocate_exact_size(vec2(width, HEADER), Sense::hover());
         title.widget_info(|| WidgetInfo::labeled(Role::Heading, true, self.name));
         let galley = ui
@@ -139,17 +142,21 @@ impl Sheet {
             .layout_no_wrap(self.name.to_owned(), strong(15.0), palette.ink);
         let at = pos2(rect.left() + BEFORE, rect.center().y - galley.size().y / 2.0);
         ui.painter().galley(at, galley, palette.ink);
-        let cross = Rect::from_center_size(
+        Rect::from_center_size(
             pos2(rect.right() - HEIGHT / 2.0, rect.center().y),
             vec2(HEIGHT, HEIGHT),
-        );
-        let mut own = ui.new_child(egui::UiBuilder::new().max_rect(cross));
-        if Button::glyph("Fermer", Glyph::Close)
-            .show(&mut own, palette)
-            .clicked()
-        {
-            ui.close();
-        }
+        )
+    }
+}
+
+/// La croix qui ferme le menu, à cette place.
+fn close_at(ui: &mut Ui, palette: &Palette, place: Rect) {
+    let mut own = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    if Button::glyph("Fermer", Glyph::Close)
+        .show(&mut own, palette)
+        .clicked()
+    {
+        ui.close();
     }
 }
 

@@ -247,11 +247,11 @@ impl Glyph {
                 line(&[(12.0, 19.0), (12.0, 22.0)]);
                 boxes(&[(4.0, 5.0, 16.0, 5.0), (8.0, 14.0, 8.0, 5.0)]);
             }
-            Self::Spread => boxes(&[
-                (2.0, 7.0, 4.0, 10.0),
-                (10.0, 7.0, 4.0, 10.0),
-                (18.0, 7.0, 4.0, 10.0),
-            ]),
+            Self::Spread => {
+                for x in [3.0, 12.0, 21.0] {
+                    line(&[(x, 5.0), (x, 19.0)]);
+                }
+            }
             Self::Eye => {
                 let lids = arc(12.0, 15.5, 10.5, 199.5, 340.5).chain(arc(12.0, 8.5, 10.5, 19.5, 160.5));
                 painter.add(Shape::closed_line(lids.map(at).collect(), stroke));
