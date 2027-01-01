@@ -2,7 +2,7 @@
 
 use crate::{device, document, id, port};
 use kyf_app::details::{Front, front, port_list};
-use kyf_model::Interface;
+use kyf_model::{Interface, PortKind, PortNature};
 use std::ops::RangeInclusive;
 
 /// La façade d'un équipement qui a ces ports, dans cet ordre.
@@ -22,6 +22,126 @@ fn of(names: &[String]) -> Front {
     ranks.sort_unstable();
     assert_eq!(ranks, (0..names.len()).collect::<Vec<_>>(), "{names:?}");
     front
+}
+
+/// Ceux de ces noms que la façade ne montre pas. Ils sont tous dans la liste.
+fn hidden(names: &[&str]) -> Vec<String> {
+    let ports = names.iter().enumerate();
+    let ports = ports.map(|(rank, name)| Interface {
+        id: id(&format!("p{rank}")),
+        ..port(name, 0, None)
+    });
+    unseen(ports.collect())
+}
+
+fn unseen(ports: Vec<Interface>) -> Vec<String> {
+    let count = ports.len();
+    let document = document(vec![device("core", ports)], vec![], vec![]);
+    let list = port_list(&document, &id("core"));
+    assert_eq!(list.lines.len(), count);
+    let front = front(&list.lines);
+    let sockets = front.series.iter().flat_map(|series| &series.columns);
+    let sockets = sockets.flat_map(|column| column.ports.iter().flatten());
+    let seen: Vec<usize> = sockets.chain(&front.names).map(|socket| socket.line).collect();
+    let lines = list.lines.iter().enumerate();
+    let lines = lines.filter(|(rank, _)| !seen.contains(rank));
+    lines.map(|(_, line)| line.name.clone()).collect()
+}
+
+/// Ce qui n'est qu'un réglage n'est pas sur l'appareil.
+#[test]
+fn une_interface_sans_prise_n_est_pas_sur_la_facade() {
+    #[rustfmt::skip]
+    let all = [
+        // Cisco, et ses noms courts.
+        "Vlan10", "vlan 20", "Vl30", "Loopback0", "Lo1", "Tunnel1", "Tu2", "Null0", "Port-channel1", "port-channel 2", "Po3", "Po3.10",
+        "BVI1", "BDI10", "nve1", "Dialer1", "Virtual-Template1", "Bundle-Ether1", "tunnel-te1", "Multilink1", "GigabitEthernet0/1.10",
+        "Gi0/2.20", "Te1/0/1.100",
+        // Juniper.
+        "irb", "irb.10", "vlan.10", "lo0", "lo0.0", "ae0", "ae0.100", "st0", "st0.1", "reth0", "gr-0/0/0", "lt-0/0/0", "ip-0/0/0", "vtep",
+        "pp0", "ge-0/0/1.100",
+        // HPE et Aruba.
+        "Vlan-interface10", "Bridge-Aggregation1", "BAGG2", "Route-Aggregation1", "InLoopBack0", "Trk1", "lag1", "lag 256", "vxlan1",
+        "GigabitEthernet1/0/1.5",
+        // MikroTik.
+        "bridge", "bridge1", "bridge-local", "bonding1", "vlan100", "pppoe-out1", "l2tp-out1", "wireguard1", "eoip-tunnel1", "gre-tunnel1",
+        "vrrp1", "lo",
+        // Fortinet.
+        "ssl.root", "naf.root", "l2t.root", "npu0_vlink0", "npu0_vlink1",
+    ];
+    let mut found = hidden(&all);
+    let mut all = all.map(ToOwned::to_owned);
+    found.sort_unstable();
+    all.sort_unstable();
+    assert_eq!(found, all);
+    // Une sous-interface se reconnaît aussi à son port, déclaré à côté.
+    assert_eq!(
+        hidden(&["eth0", "eth0.10", "ge-0/0/1", "ge-0/0/1.0"]),
+        ["eth0.10", "ge-0/0/1.0"]
+    );
+}
+
+/// Dans le doute, c'est une prise : un vrai port ne se cache jamais.
+#[test]
+fn un_vrai_port_est_toujours_sur_la_facade() {
+    #[rustfmt::skip]
+    let all = [
+        "GigabitEthernet1/0/1", "Gi1/0/2", "Te1/1/1", "Twe1/0/1", "Hu1/0/49", "Fa0/1", "Ethernet1/1", "Eth1/2", "mgmt0", "Serial0/0/0:0",
+        "POS1/0", "PO1/1", "BR0/0", "Cellular0", "console", "AUX",
+        "ge-0/0/0", "xe-0/1/0", "et-0/0/48", "et-0/0/49:0", "ge-0/0/9.0", "fxp0", "em0", "me0", "vme", "fab0",
+        "1/1/1", "A1", "B24", "Ten-GigabitEthernet1/0/49", "M-GigabitEthernet0/0/0", "OOBM", "Uplink 1",
+        "ether1", "sfp-sfpplus1", "sfp28-1", "qsfpplus1-1", "combo1", "lte1", "wlan1",
+        "port1", "port1.0.24", "wan1", "internal1", "lan", "dmz", "ha1", "fortilink", "x1", "modem",
+        "1", "1.24", "SW1.24", "eth0.10", "", "Vlan10 vers le bureau", "Bridge bâtiment B", "Tunnel de lavage", "Ligne loopback",
+        "AE", "Po", "Lot 1", "Polo1", "Boucle 1", "Trunk 1", "Team 1", "Agrégat", "Vlan", "vlan1-10", "GR1", "LT2", "IP1", "ST1", "TAP1",
+    ];
+    assert_eq!(hidden(&all), [""; 0]);
+}
+
+/// Le genre et la nature le disent aussi, quel que soit le nom.
+#[test]
+fn le_genre_dit_s_il_y_a_une_prise() {
+    let with = |rank: usize, kind, nature| Interface {
+        id: id(&format!("p{rank}")),
+        kind,
+        nature,
+        ..port(&format!("eth{rank}"), 0, None)
+    };
+    let real = PortNature::Physical;
+    let ports = vec![
+        with(0, PortKind::Copper, real),
+        with(1, PortKind::Virtual, real),
+        with(2, PortKind::Copper, PortNature::Vlan),
+        with(3, PortKind::Copper, PortNature::SubInterface),
+        with(4, PortKind::Fiber, PortNature::Loopback),
+        with(5, PortKind::Radio, real),
+        with(6, PortKind::Console, real),
+        with(7, PortKind::Usb, real),
+        with(8, PortKind::Other, real),
+        with(9, PortKind::Storage, real),
+    ];
+    assert_eq!(unseen(ports), ["eth1", "eth2", "eth3", "eth4", "eth5"]);
+}
+
+/// Les réglages ne comptent pas : huit prises et des VLAN font un petit appareil, et sans aucune prise il n'y a pas de façade.
+#[test]
+fn les_reglages_ne_changent_pas_la_facade() {
+    let list = |names: &[String]| {
+        let ports = names.iter().enumerate();
+        let ports = ports.map(|(rank, name)| Interface {
+            id: id(&format!("p{rank}")),
+            ..port(name, 0, None)
+        });
+        let document = document(vec![device("core", ports.collect())], vec![], vec![]);
+        front(&port_list(&document, &id("core")).lines)
+    };
+    let vlans = [series("Vlan", 1..=30), names(&["Loopback0"])].concat();
+    assert_eq!(list(&vlans), Front::default());
+    let wall = names(&["wan", "lan1", "lan2", "x1"]);
+    assert_eq!(
+        alone(&list(&[wall, vlans].concat())),
+        ["wan", "lan1", "lan2", "x1"]
+    );
 }
 
 fn series(start: &str, numbers: RangeInclusive<u32>) -> Vec<String> {

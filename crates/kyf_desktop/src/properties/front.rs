@@ -133,7 +133,14 @@ fn places<'a>(front: &'a Front, width: f32, texts: &dyn Fn(&str) -> f32) -> Plac
     for series in &front.series {
         let label = if has_labels { LABEL } else { 0.0 };
         for (rank, columns) in grid.cut(series).enumerate() {
-            let tall = series.rows as f32 * (HEIGHT + GAP) - GAP;
+            // Que des impairs, ou que des pairs : l'autre rangée ne se dessine pas.
+            let has = |row: usize| {
+                columns
+                    .iter()
+                    .any(|one| one.ports.get(row).is_some_and(Option::is_some))
+            };
+            let rows = (0..series.rows).filter(|row| has(*row));
+            let tall = rows.clone().count() as f32 * (HEIGHT + GAP) - GAP;
             let named = if has_labels && rank == 0 {
                 texts(&series.name).ceil() + 2.0
             } else {
@@ -152,10 +159,11 @@ fn places<'a>(front: &'a Front, width: f32, texts: &dyn Fn(&str) -> f32) -> Plac
                 top += label;
             }
             for (left, column) in grid.lay(columns) {
-                for (row, socket) in column.ports.iter().enumerate() {
-                    let corner = pos2(at.x + left, top + row as f32 * (HEIGHT + GAP));
+                for (down, row) in rows.clone().enumerate() {
+                    let socket = column.ports.get(row).and_then(Option::as_ref);
+                    let corner = pos2(at.x + left, top + down as f32 * (HEIGHT + GAP));
                     let cell = Rect::from_min_size(corner, vec2(grid.side, HEIGHT));
-                    all.cells.extend(socket.iter().map(|socket| (socket, cell)));
+                    all.cells.extend(socket.map(|socket| (socket, cell)));
                 }
             }
             bottom = bottom.max(top + tall);
@@ -302,7 +310,11 @@ impl Properties {
             let (socket, place) = cells.get(rank)?;
             Some((lines.get(socket.line)?, *place))
         };
-        let stop = self.ports.cell.clone();
+        // Une prise devenue un VLAN n'y est plus : l'entrée au clavier revient à la première.
+        let is_here = |id: &ObjectId| {
+            (0..cells.len()).any(|rank| line_of(rank).is_some_and(|(line, _)| line.id == *id))
+        };
+        let stop = self.ports.cell.clone().filter(is_here);
         let stop = stop.or_else(|| line_of(0).map(|(line, _)| line.id.clone()));
         let mut hit = None;
         for (rank, (socket, place)) in cells.iter().enumerate() {
@@ -413,7 +425,7 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             (dice >> 33) % most
         };
-        let starts = ["Vlan", "1/", "Gi1/0/"];
+        let starts = ["P", "1/", "Gi1/0/"];
         for _ in 0..400 {
             let mut names = Vec::new();
             for start in &starts[..=roll(3) as usize] {

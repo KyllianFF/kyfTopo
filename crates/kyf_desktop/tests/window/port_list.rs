@@ -1413,10 +1413,10 @@ fn des_numeros_espaces_ne_debordent_pas() {
         all.collect()
     };
     let cases = [
-        by("Vlan", 10, 12, 10),
+        by("P", 10, 12, 10),
         by("1/", 13, 12, 1),
         by("1/", 13, 20, 1),
-        [by("Vlan", 100, 12, 100), series("Gi1/0/", 1..=24)].concat(),
+        [by("P", 100, 12, 100), series("Gi1/0/", 1..=24)].concat(),
         series("1/", 0..=24),
     ];
     for names in cases {
@@ -1428,6 +1428,71 @@ fn des_numeros_espaces_ne_debordent_pas() {
             for (name, place) in cells {
                 assert!(front.contains_rect(place), "{name} {size:?} {place:?} {front:?}");
             }
+        }
+    }
+}
+
+/// Les VLAN et les boucles sont dans la liste, pas sur la façade. Sans aucune prise, la liste vient seule.
+#[test]
+fn la_facade_ne_montre_que_les_prises() {
+    let vlans: Vec<String> = (1..=12).map(|rank| format!("Vlan{}", 10 * rank)).collect();
+    let vlans = [vlans, vec!["Loopback0".to_owned()]].concat();
+    let switch = [series("1/", 1..=24), vlans.clone()].concat();
+    for size in TALL {
+        let window = with_ports(size, &switch);
+        let own = cells(&window);
+        assert_eq!(own.len(), 24, "{size:?}");
+        assert!(own.iter().all(|(name, _)| name.starts_with("1/")));
+        assert!(shown(&window, "37 libres"), "le compte ne change pas");
+        let window = with_ports(size, &vlans);
+        assert!(window.query_by_role_and_label(Role::ListBox, "Façade").is_none());
+        let list = window.get_by_role_and_label(Role::ListBox, "Ports");
+        assert!(list.query_all_by_role(Role::ListBoxOption).count() > 0);
+    }
+    // Deux switchs de 48 et cent VLAN : seules les prises comptent.
+    let many = [
+        series("1/0/", 1..=48),
+        series("2/0/", 1..=48),
+        series("Vlan", 1..=100),
+    ]
+    .concat();
+    let window = with_ports(TALL[2], &many);
+    assert_eq!(cells(&window).len(), 96);
+    // Un port devenu un VLAN n'emporte pas l'entrée de la façade au clavier.
+    let mut window = with_ports(TALL[2], &series("1/", 1..=12));
+    let place = place_of(&cells(&window), "1/4");
+    press_at(&mut window, place.center());
+    let core = device(&window, "SW-Core");
+    let rename = kyf_app::Command::RenamePort {
+        device: core.id,
+        port: core.interfaces[3].id.clone(),
+        name: "Vlan4".to_owned(),
+    };
+    window.state_mut().session_mut().play(&rename).unwrap();
+    settle(&mut window);
+    assert_eq!(cells(&window).len(), 11);
+    window.get_by_role_and_label(Role::Button, ADD).focus();
+    window.run();
+    key(&mut window, Key::Tab);
+    let at = focused(&window).unwrap_or_default();
+    assert!(at.starts_with("Port 1/1,"), "{at}");
+}
+
+/// Que des pairs, ou que des impairs : l'autre rangée serait vide, elle n'est pas dessinée.
+#[test]
+fn une_rangee_vide_n_est_pas_dessinee() {
+    let even: Vec<String> = (1..=12).map(|rank| format!("P{}", 10 * rank)).collect();
+    let odd: Vec<String> = (0..12).map(|rank| format!("1/{}", 1 + 2 * rank)).collect();
+    for names in [even, odd] {
+        for size in TALL {
+            let window = with_ports(size, &names);
+            let front = window.get_by_role_and_label(Role::ListBox, "Façade").rect();
+            let mut tops: Vec<f32> = cells(&window).iter().map(|(_, place)| place.top()).collect();
+            tops.sort_by(f32::total_cmp);
+            tops.dedup();
+            // Une rangée par bloc, et les blocs se suivent.
+            let tall = tops.len() as f32 * (22.0 + 9.0) - 9.0;
+            assert_eq!((front.top(), front.height()), (tops[0], tall), "{size:?}");
         }
     }
 }
@@ -1733,8 +1798,10 @@ mod images {
                 press(window, "Accès VLAN…");
             }),
             ("19-facade-vlan", |window| {
-                let all = (1..=12).map(|rank| format!("Vlan{}", 10 * rank));
-                give_ports(window, &all.collect::<Vec<_>>());
+                let mut all = series("1/", 1..=24);
+                all.extend((1..=12).map(|rank| format!("Vlan{}", 10 * rank)));
+                all.push("Loopback0".to_owned());
+                give_ports(window, &all);
             }),
             ("18-facade-8", |window| give_ports(window, &series("1/", 1..=8))),
             ("13-facade-24", |window| give_ports(window, &series("1/", 1..=24))),

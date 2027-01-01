@@ -5,6 +5,8 @@
 //!
 //! Une série dont le plus grand numéro ne passe pas la huitième prise n'a qu'une rangée, comme un petit appareil ou les montants d'un switch.
 //! Le numéro compte, pas le nombre de ports : un switch de 24 dont il reste six ports garde ses deux rangées.
+//!
+//! Une interface sans prise n'y est pas : voir [`PortLine::is_socket`].
 
 use super::PortLine;
 use kyf_model::fold;
@@ -82,12 +84,13 @@ fn is_short(ports: &Numbered<'_>) -> bool {
     last.is_none_or(|last| last - base(ports) < SMALL)
 }
 
-/// Range ces ports, donnés dans l'ordre de la liste. Aucun ne manque.
+/// Range les prises de ces ports, donnés dans l'ordre de la liste. Aucune ne manque.
 pub fn front(lines: &[PortLine]) -> Front {
     let mut series: Vec<(&str, Numbered<'_>)> = Vec::new();
     let mut ranks: HashMap<String, usize> = HashMap::new();
     let mut alone = Vec::new();
-    for (rank, line) in lines.iter().enumerate() {
+    let sockets = || lines.iter().enumerate().filter(|(_, line)| line.is_socket);
+    for (rank, line) in sockets() {
         let Some((start, digits, number)) = split(&line.name) else {
             alone.push(rank);
             continue;
@@ -119,10 +122,11 @@ pub fn front(lines: &[PortLine]) -> Front {
     };
     let is_mixed = series.len() > 1 || !alone.is_empty();
     let is_one_row = series.iter().all(|(_, ports)| is_short(ports));
-    if is_mixed && is_one_row && lines.len() <= SMALL as usize && lines.iter().all(is_word) {
+    let is_small = sockets().count() <= SMALL as usize;
+    if is_mixed && is_one_row && is_small && sockets().all(|(_, line)| is_word(line)) {
         return Front {
             series: Vec::new(),
-            names: (0..lines.len()).map(whole).collect(),
+            names: sockets().map(|(rank, _)| whole(rank)).collect(),
         };
     }
     let (pairs, single): (Vec<_>, Vec<_>) = series.into_iter().partition(|(_, ports)| ports.len() > 1);

@@ -293,7 +293,10 @@ impl Ports {
                     widest(&|line| &line.speed),
                 ],
                 version,
-                front: (list.lines.len() <= MOST_CELLS).then(|| details::front(&list.lines)),
+                // Sans aucune prise, la liste vient seule.
+                front: (1..=MOST_CELLS)
+                    .contains(&list.lines.iter().filter(|line| line.is_socket).count())
+                    .then(|| details::front(&list.lines)),
                 text: String::new(),
                 open: None,
                 found: Vec::new(),
