@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod commands;
+mod exits;
 mod files;
 mod pages;
 mod session;

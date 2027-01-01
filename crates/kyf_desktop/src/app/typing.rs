@@ -211,8 +211,11 @@ impl App {
                 Ask::Write(typed) => _ = self.write(typed, false, ui.ctx()),
                 Ask::Clear(port) => self.clear_address(port, ui.ctx()),
                 Ask::Play(command) => self.play_ports(&command, ui.ctx()),
+                Ask::Also(on) => self.show_also(on, ui.ctx()),
+                Ask::Erase => self.erase(ui.ctx()),
                 Ask::Go(id) => {
                     self.keep_field(ui.ctx());
+                    self.page_of(&id, ui.ctx());
                     self.session_mut().reveal(&id);
                     self.give_keyboard(ui, &id, bars);
                 }
@@ -292,6 +295,7 @@ impl App {
         if let Some(Named { device, name, .. }) = self.rename.leave(ctx, usize::MAX) {
             let _ = self.session_mut().play(&Command::Rename { device, name });
         }
+        self.keep_page_name(ctx);
         self.keep_field(ctx);
     }
 

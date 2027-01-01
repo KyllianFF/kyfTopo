@@ -152,6 +152,10 @@ pub enum Ask {
     Clear(ObjectId),
     /// Jouer cette commande, qui règle, ajoute ou retire des ports.
     Play(Command),
+    /// Montrer aussi l'équipement sur cette page.
+    Also(crate::also::Page),
+    /// Le retirer de toutes les pages.
+    Erase,
 }
 
 /// Le champ où va le clavier.

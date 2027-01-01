@@ -6,12 +6,14 @@
 mod beside;
 mod change;
 mod clear;
+mod exits;
 mod keyboard;
 mod pages;
 mod selection;
 
 pub use beside::Beside;
 pub use change::{Live, Refused};
+pub use exits::Way;
 pub use keyboard::{Spot, Spots};
 pub(crate) use pages::Memory;
 
@@ -678,19 +680,21 @@ impl Session {
         owner.filter(|target| !self.aside.contains(target))
     }
 
-    /// Pendant un déplacement, et jusqu'au plan qui le montre : les noms des équipements déplacés, à écrire décalés de ce vecteur du
-    /// plan.
+    /// Pendant un déplacement, et jusqu'au plan qui le montre : les noms et les renvois des équipements déplacés, à dessiner décalés de
+    /// ce vecteur du plan.
     pub fn carried(&self) -> impl Iterator<Item = (&Item, Target, Point)> {
         let shown = self.plan.document();
         let by = self.dragged().unwrap_or_default();
         self.live().into_iter().flat_map(move |live| {
             let all = self.scene().items.iter().enumerate().rev();
-            let labels = all.take_while(|(_, item)| matches!(item.shape, Shape::Label(_)));
+            let labels = all.take_while(|(_, item)| matches!(item.shape, Shape::Label(_) | Shape::Exit(_)));
             let labels = labels.filter(|(rank, _)| !self.revealed.covered.contains(rank));
             labels.filter_map(move |(rank, item)| {
                 let target = self.plan.ties.owner(rank)?;
-                let Target::Device(device) = target else {
-                    return None;
+                let device = match target {
+                    Target::Device(device) => device,
+                    Target::Exit(exit) => self.plan.ties.exit(exit)?.1,
+                    Target::Cable(_) | Target::Cables(_) => return None,
                 };
                 let from = shown.devices().get(device)?;
                 let to = self.sheet.device(&from.id).filter(|to| live.touches(&to.id))?;
@@ -745,10 +749,12 @@ impl Session {
         self.sheet.device(&self.plan.document().devices().get(rank)?.id)
     }
 
-    /// L'équipement sous un point, ou l'étiquette d'un câble : ce qui passe avant un trait.
+    /// L'équipement sous un point, l'étiquette d'un câble ou le cadre d'un renvoi : ce qui passe avant un trait.
     fn target_of_device(&self, point: Point) -> Option<Target> {
-        let label = self.label_at(point);
-        label.or_else(|| self.device_rank_at(point).map(Target::Device))
+        let over = self
+            .label_at(point)
+            .or_else(|| self.exit_at(point).map(Target::Exit));
+        over.or_else(|| self.device_rank_at(point).map(Target::Device))
     }
 
     fn device_rank_at(&self, point: Point) -> Option<usize> {
@@ -770,7 +776,7 @@ impl Session {
             });
             match self.icon_at(point, near)? {
                 Target::Device(rank) => Some(rank),
-                Target::Cable(_) | Target::Cables(_) => None,
+                Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => None,
             }
         })
     }
@@ -784,7 +790,7 @@ impl Session {
                 continue;
             };
             match &item.shape {
-                Shape::Path { .. } | Shape::Ring { .. } => {}
+                Shape::Path { .. } | Shape::Ring { .. } | Shape::Exit(_) => {}
                 Shape::Icon { .. } if place.contains(point) => inside = Some(rank),
                 Shape::Icon { .. } if Rect::square(place.center(), MIN_TARGET).contains(point) => {
                     let center = place.center();
@@ -824,6 +830,10 @@ impl Session {
                 Shape::Path { path, stroke } => {
                     let pen = view.pen(stroke.width);
                     (path.distance(&pen, point), pen.width / 2.0)
+                }
+                Shape::Exit(exit) => {
+                    let pen = view.pen(exit.stroke.width);
+                    (view.exit(exit, true).path.distance(&pen, point), pen.width / 2.0)
                 }
                 Shape::Ring { ellipse, stroke } => {
                     let pen = view.pen(stroke.width);
@@ -1274,6 +1284,11 @@ impl Session {
             let sum = match &item.shape {
                 Shape::Icon { .. } => &mut devices,
                 Shape::Label(_) => &mut labels,
+                Shape::Exit(exit) => {
+                    let frame = self.view.exit(exit, true).frame;
+                    labels += frame.map_or(0.0, area);
+                    continue;
+                }
                 Shape::Path { .. } | Shape::Ring { .. } => continue,
             };
             *sum += item.on_screen(&self.view).map_or(0.0, area);

@@ -96,6 +96,10 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Le format `.kyftopo` garde les détails des équipements, des ports, des câbles et des VLAN, la description du schéma et les points de la Revue ignorés. Rien ne les montre encore.
 - Masquer les noms ou les adresses à l'export vaut aussi pour ces détails.
 - `kyftopo.exe` a son icône, sa version et son manifeste ; la fenêtre et la barre des tâches montrent la même icône.
+- Plusieurs pages par schéma : le bouton en haut à gauche les liste, les ajoute, les renomme, les range, les duplique et les retire. Ctrl+Page préc. et Ctrl+Page suiv. passent de l'une à l'autre.
+- Un câble qui continue sur une autre page finit par un renvoi : un clic y mène. Les images exportées le montrent.
+- « Montrer aussi sur… » pose un équipement sur une autre page sans le copier. « Retirer de cette page » le laisse ailleurs, « Retirer du schéma » l'enlève partout.
+- Dupliquer ou retirer une page emporte ses zones et ses notes. Supprimer un équipement supprime ses relations.
 
 ### Corrigé
 

@@ -2,15 +2,63 @@
 
 use crate::plan::Version;
 use crate::texts::{Notice, count, named, removed};
-use kyf_edit::{Paged, Refusal, Report};
-use kyf_model::MAX_PAGE_NAME;
+use kyf_edit::{Paged, Refusal, Report, page_name};
+use kyf_model::{Document, MAX_PAGE_NAME};
 
 /// Pourquoi la seule page d'un schéma ne se retire pas.
 pub const LAST: &str = "Un schéma garde au moins une page.";
+/// Le nom de la liste, et sa bulle.
+pub const NAME: &str = "Pages";
+/// Une page de plus, dans la liste.
+pub const NEW: &str = "Nouvelle page";
+/// La même, sous « Montrer aussi sur… ».
+pub const ONE_MORE: &str = "Une nouvelle page";
+/// Pourquoi il n'y en a pas de plus : voir [`kyf_model::MAX_PAGES`].
+pub const FULL: &str = "200 au plus";
+/// Ce que dit le champ de la liste, et ce qui se lit s'il ne trouve rien.
+pub const SEARCH: &str = "Chercher une page";
+/// Aucune page ne porte ce qui est cherché.
+pub const NOT_FOUND: &str = "Aucune page de ce nom.";
+/// Le champ du nom d'une page.
+pub const RENAMES: &str = "Nom de la page";
+/// Les actions d'une page.
+pub const ACTIONS: &str = "Actions de la page";
+/// Une page plus tôt.
+pub const EARLIER: &str = "Monter";
+/// Une page plus tard.
+pub const LATER: &str = "Descendre";
+/// La page, et ce qui n'est que là.
+pub const REMOVE: &str = "Retirer la page";
+/// Le même équipement, sur une autre page.
+pub const ALSO: &str = "Montrer aussi sur…";
+/// La page que l'on regarde.
+pub const HERE: &str = "cette page";
+/// Une page où tout ce qui est choisi se voit déjà.
+pub const THERE: &str = "déjà là";
+/// Retirer ce qui est choisi de la page que l'on regarde.
+pub const LEAVE: &str = "Retirer de cette page";
+/// Le retirer de toutes.
+pub const ERASE: &str = "Retirer du schéma";
+
+/// Ce que dit un lecteur d'écran du bouton des pages : « Page Étage 1, 3 sur 4, liste ».
+pub fn spoken_button(document: &Document, page: usize) -> String {
+    let name = page_name(document, page);
+    format!("Page {name}, {} sur {}, liste", page + 1, document.page_count())
+}
+
+/// Ce qu'il dit d'une ligne de la liste.
+pub fn spoken_line(name: &str, devices: usize) -> String {
+    match devices {
+        0 => format!("{name}, aucun équipement"),
+        1 => format!("{name}, 1 équipement"),
+        _ => format!("{name}, {} équipements", count(devices)),
+    }
+}
 
 /// Une phrase que « Annuler » défait.
 fn undone(name: Option<&str>, text: String, now: Version, removes: bool) -> Notice {
     Notice {
+        before: "",
         name: name.map(|name| named(name).to_owned()),
         text,
         undoes: Some(now),
@@ -26,16 +74,22 @@ fn cables(number: usize) -> String {
     }
 }
 
-/// « 4 équipements n'étaient que là : ils quittent le schéma, avec 4 câbles. »
-fn only_there(devices: usize, links: usize, what: &str) -> String {
+/// « 4 équipements n'étaient que là, dont 2 verrouillés : ils quittent le schéma, avec 4 câbles. »
+fn only_there(devices: usize, links: usize, locked: usize, what: &str) -> String {
     let with = match links {
         0 => String::new(),
         links => format!(", avec {}", cables(links)),
     };
+    let among = match (devices, locked) {
+        (_, 0) => String::new(),
+        (1, _) => ", même verrouillé".to_owned(),
+        (_, 1) => ", dont 1 verrouillé".to_owned(),
+        (_, locked) => format!(", dont {} verrouillés", count(locked)),
+    };
     match devices {
-        1 => format!("1 {what}n'était que là : il quitte le schéma{with}."),
+        1 => format!("1 {what}n'était que là : il quitte le schéma{among}{with}."),
         _ => format!(
-            "{} {what}n'étaient que là : ils quittent le schéma{with}.",
+            "{} {what}n'étaient que là{among} : ils quittent le schéma{with}.",
             count(devices)
         ),
     }
@@ -76,7 +130,7 @@ pub(crate) fn left(report: &Report, paged: &Paged, now: Version) -> Option<Notic
             let all = count(left.len() + gone.len());
             let rest = match gone.len() {
                 0 => "Ils restent sur d'autres pages.".to_owned(),
-                gone => only_there(gone, report.links.len(), ""),
+                gone => only_there(gone, report.links.len(), 0, ""),
             };
             undone(
                 None,
@@ -94,6 +148,12 @@ pub(crate) fn left(report: &Report, paged: &Paged, now: Version) -> Option<Notic
         };
         notice.text += &format!(" {} {leave} le schéma.", cables(report.links.len()));
     }
+    add_locked(&mut notice, report, now);
+    Some(notice)
+}
+
+/// Ceux qui restent parce qu'ils sont verrouillés.
+fn add_locked(notice: &mut Notice, report: &Report, now: Version) {
     let locked = Report {
         locked: report.locked.clone(),
         ..Report::default()
@@ -101,25 +161,44 @@ pub(crate) fn left(report: &Report, paged: &Paged, now: Version) -> Option<Notic
     if let Some(locked) = removed(&locked, now) {
         notice.text += &format!(" {locked}");
     }
-    Some(notice)
 }
 
 /// Une page retirée.
 pub fn page_removed(report: &Report, now: Version) -> Option<Notice> {
     let paged = report.paged.as_ref()?;
-    let mut text = format!("Page {} retirée.", paged.page);
+    let mut text = " retirée.".to_owned();
     if !report.devices.is_empty() {
         text.push(' ');
         text += &only_there(
             report.devices.len(),
             report.links.len(),
+            paged.locked,
             match report.devices.len() {
                 1 => "équipement ",
                 _ => "équipements ",
             },
         );
     }
-    Some(undone(None, text, now, true))
+    Some(Notice {
+        before: "Page ",
+        ..undone(Some(&paged.page), text, now, true)
+    })
+}
+
+/// Ce que « Retirer du schéma » a fait : de toutes les pages à la fois.
+pub fn erased(report: &Report, now: Version) -> Option<Notice> {
+    let (name, devices) = match &*report.devices {
+        [] => return removed(report, now),
+        [name] => (Some(&**name), " retiré".to_owned()),
+        all => (None, format!("{} équipements retirés", count(all.len()))),
+    };
+    let with = match report.links.len() {
+        0 => String::new(),
+        links => format!(", avec {}", cables(links)),
+    };
+    let mut notice = undone(name, format!("{devices} du schéma{with}."), now, true);
+    add_locked(&mut notice, report, now);
+    Some(notice)
 }
 
 /// Des équipements montrés sur une autre page.
@@ -133,6 +212,41 @@ pub fn also_shown(report: &Report, now: Version) -> Option<Notice> {
             undone(None, text, now, false)
         }
     })
+}
+
+/// Les noms dits dans la bulle d'un renvoi, au plus.
+const NAMES: usize = 13;
+
+/// « SW-Core », « 4 équipements ».
+fn ends(names: &[&str]) -> String {
+    match names {
+        [name] => named(name).to_owned(),
+        all => format!("{} équipements", count(all.len())),
+    }
+}
+
+/// « Renvoi vers SW-Core, page Vue d'ensemble ».
+pub(crate) fn spoken_exit(names: &[&str], page: &str, chosen: bool) -> String {
+    let chosen = if chosen { ", choisi" } else { "" };
+    format!("Renvoi vers {}, page {page}{chosen}", ends(names))
+}
+
+/// Ce que dit la bulle d'un renvoi : où il mène ; les noms sous cette ligne, s'il y en a plusieurs.
+pub(crate) fn exit_hint(names: &[&str], page: &str) -> String {
+    let mut hint = format!("Aller à {}, page {page}", ends(names));
+    if names.len() < 2 {
+        return hint;
+    }
+    // La dernière ligne dit combien manquent.
+    let shown = if names.len() > NAMES { NAMES - 1 } else { NAMES };
+    for name in names.iter().take(shown) {
+        hint.push('\n');
+        hint += named(name);
+    }
+    if names.len() > NAMES {
+        hint += &format!("\net {} autres", count(names.len() - shown));
+    }
+    hint
 }
 
 /// Un refus qui parle d'une page. `None` : il n'est pas d'ici.
@@ -159,6 +273,7 @@ mod tests {
                 new: None,
                 devices: all(left),
                 rest: all(rest),
+                locked: 0,
             }),
             ..Report::default()
         }
@@ -225,6 +340,31 @@ mod tests {
         assert_eq!(
             gone(4, 4),
             "Page Étage 1 retirée. 4 équipements n'étaient que là : ils quittent le schéma, avec 4 câbles."
+        );
+        let locked = |devices, locked| {
+            let mut report = report(devices, 1, 0, [&[], &[]]);
+            report.paged.as_mut().unwrap().locked = locked;
+            page_removed(&report, Version::next()).unwrap()
+        };
+        assert_eq!(
+            locked(4, 2).to_string(),
+            "Page Étage 1 retirée. 4 équipements n'étaient que là, dont 2 verrouillés : ils quittent le schéma, avec 1 \
+             câble."
+        );
+        assert_eq!(
+            locked(1, 1).to_string(),
+            "Page Étage 1 retirée. 1 équipement n'était que là : il quitte le schéma, même verrouillé, avec 1 câble."
+        );
+        assert_eq!(locked(4, 2).name.as_deref(), Some("Étage 1"));
+        let erased = |devices, links, locked| {
+            let mut report = report(devices, links, locked, [&[], &[]]);
+            report.paged = None;
+            erased(&report, Version::next()).unwrap().to_string()
+        };
+        assert_eq!(erased(1, 3, 0), "PC-101 retiré du schéma, avec 3 câbles.");
+        assert_eq!(
+            erased(2, 0, 1),
+            "2 équipements retirés du schéma. « SW-3 » est verrouillé : il ne s'efface pas."
         );
         let shown = |names: &[&str]| also_shown(&report(0, 0, 0, [names, &[]]), Version::next());
         assert_eq!(

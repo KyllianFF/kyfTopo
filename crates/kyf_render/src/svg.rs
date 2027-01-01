@@ -6,8 +6,9 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
+use kyf_scene::exit;
 use kyf_scene::font::Face;
-use kyf_scene::label::{Align, FRAME_CORNER, FRAME_LINE, Label, Placed};
+use kyf_scene::label::{Align, FRAME_CORNER, FRAME_LINE, Label, Line, Placed, Written};
 use kyf_scene::path::{Ellipse, Path, Step};
 use kyf_scene::theme::{Rgb, Theme};
 use kyf_scene::{Point, Rect, Scene, Shape, Stroke, Token, View};
@@ -66,6 +67,31 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look) -> String
                 };
                 faces.extend(label.lines.iter().map(|line| line.face()));
                 write_label(&mut body, &placed, label, look)
+            }
+            Shape::Exit(exit) => {
+                // Dans une image, rien ne se clique : pas de flèche.
+                let placed = view.exit(exit, false);
+                let lines = placed.lines(exit);
+                faces.extend(lines.iter().map(|(line, _)| line.face()));
+                let done = write_path(&mut body, view, &screen, &placed.path, &exit.stroke, theme);
+                let done = done.and_then(|()| match (&exit.tag, &placed.tag) {
+                    (Some(_), Some(tag)) => view.label(tag).map_or(Ok(()), |written| {
+                        faces.extend(tag.lines.iter().map(|line| line.face()));
+                        write_label(&mut body, &written, tag, look)
+                    }),
+                    _ => Ok(()),
+                });
+                done.and_then(|()| match &placed.frame {
+                    Some(frame) => write_frame(
+                        &mut body,
+                        frame,
+                        exit::CORNER,
+                        theme.color(Token::Plan),
+                        theme.color(Token::Second),
+                    ),
+                    None => Ok(()),
+                })
+                .and_then(|()| write_lines(&mut body, lines, look))
             }
         };
     }
@@ -221,25 +247,38 @@ fn write_label(out: &mut String, placed: &Placed, label: &Label, look: Look) -> 
             } else {
                 theme.color(Token::Plan)
             };
-            // Le bord est au-dedans : la moitié du trait de chaque côté.
-            let place = placed.place.expand(-FRAME_LINE / 2.0);
-            writeln!(
-                out,
-                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{}\" stroke=\"{}\" \
-                 stroke-width=\"{}\"/>",
-                Number(place.min.x),
-                Number(place.min.y),
-                Number(place.width()),
-                Number(place.height()),
-                Number(FRAME_CORNER - FRAME_LINE / 2.0),
-                Color(back),
-                Color(theme.color(frame.token)),
-                Number(FRAME_LINE)
-            )?;
+            write_frame(out, &placed.place, FRAME_CORNER, back, theme.color(frame.token))?;
         }
         None => write_square(out, &placed.place, theme.color(Token::Plan))?,
     }
-    for (line, written) in placed.lines(label) {
+    write_lines(out, placed.lines(label), look)
+}
+
+/// Un cadre. Son bord est au-dedans : la moitié du trait de chaque côté.
+fn write_frame(out: &mut String, place: &Rect, corner: f64, back: Rgb, line: Rgb) -> fmt::Result {
+    let place = place.expand(-FRAME_LINE / 2.0);
+    writeln!(
+        out,
+        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{}\" stroke=\"{}\" \
+         stroke-width=\"{}\"/>",
+        Number(place.min.x),
+        Number(place.min.y),
+        Number(place.width()),
+        Number(place.height()),
+        Number(corner - FRAME_LINE / 2.0),
+        Color(back),
+        Color(line),
+        Number(FRAME_LINE)
+    )
+}
+
+fn write_lines<'a>(
+    out: &mut String,
+    lines: impl IntoIterator<Item = (&'a Line, Written)>,
+    look: Look,
+) -> fmt::Result {
+    let theme = look.theme;
+    for (line, written) in lines {
         let anchor = match written.align {
             Align::Start => "start",
             Align::Middle => "middle",

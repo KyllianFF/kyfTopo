@@ -83,12 +83,15 @@ impl Session {
         self.select_only(devices.map(|device| device.id.clone()).collect::<Vec<_>>());
     }
 
-    /// Les objets que désigne une cible : un équipement, un câble, ceux d'un agrégat ou ceux dont parle une étiquette.
+    /// Les objets que désigne une cible : un équipement, un câble, ceux d'un agrégat, d'un renvoi ou ceux dont parle une étiquette.
     pub fn objects(&self, target: Target) -> Vec<ObjectId> {
         let shown = self.plan.document();
         if let Target::Device(rank) = target {
             let id = shown.devices().get(rank).map(|device| device.id.clone());
             return self.existing(id);
+        }
+        if let Target::Exit(rank) = target {
+            return self.existing(self.plan.leaving(rank).cloned());
         }
         let links = self.plan.ties.links_of(target).into_iter();
         self.existing(links.filter_map(|rank| Some(shown.links().get(rank)?.id.clone())))
@@ -117,6 +120,17 @@ impl Session {
             let links = links.filter(|(_, link)| others.contains(&link.id));
             chosen.cables = links
                 .filter_map(|(rank, _)| self.plan.ties.bundle(rank))
+                .collect();
+            let exits = others
+                .iter()
+                .filter_map(|id| match self.plan.target(id.as_str()) {
+                    Some(Target::Exit(rank)) => Some(rank),
+                    _ => None,
+                });
+            let exits: HashSet<usize> = exits.collect();
+            chosen.exits = exits
+                .into_iter()
+                .filter(|rank| self.plan.leaving(*rank).all(|id| others.contains(id)))
                 .collect();
         }
         chosen

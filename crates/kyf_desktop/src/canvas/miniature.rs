@@ -55,7 +55,7 @@ impl Miniatures {
         painter.rect_filled(rect, 0, crate::theme::color(colors, kyf_scene::Token::Plan));
         let items = || {
             let items = session.scene().items.iter();
-            items.filter(|item| !matches!(item.shape, Shape::Label(_)))
+            items.filter(|item| !matches!(item.shape, Shape::Label(_) | Shape::Exit(_)))
         };
         let whole = View::default();
         let places = items().filter_map(|item| item.on_screen(&whole));
@@ -114,6 +114,7 @@ impl Miniatures {
             focus: &self.focus,
             relief: &self.relief,
             drawings: &mut self.drawings,
+            exit: None,
             moving: false,
             still: true,
             shapes: Vec::new(),

@@ -9,8 +9,8 @@ use kyf_edit::{
     page_name, plan, plan_on,
 };
 use kyf_model::{
-    Aggregate, Device, Document, End, Interface, Landing, Link, MAX_PAGE_NAME, MAX_PAGES, Medium, ObjectId,
-    Page, Position, Presence, Trace,
+    Aggregate, Change, Device, DeviceDetails, Document, End, Interface, Landing, Link, MAX_PAGE_NAME,
+    MAX_PAGES, Medium, ObjectId, Page, Patch, Position, Presence, Trace,
 };
 use std::sync::Arc;
 
@@ -149,6 +149,12 @@ fn sheet(document: &Document, page: &str) -> Document {
     (*Arc::new(document.clone()).on_page(rank)).clone()
 }
 
+/// Ce qui est sur la page, sans ses renvois : ils nomment d'autres pages, et changent donc avec elles.
+fn bare(sheet: &Document) -> Document {
+    let next = Document::new(sheet.title(), sheet.devices().to_vec(), sheet.links().to_vec()).unwrap();
+    next.with_aggregates(sheet.aggregates().to_vec()).unwrap()
+}
+
 /// Chaque objet dit sa page.
 fn says_pages(document: &Document) -> bool {
     document.devices().iter().all(|device| device.page.is_some())
@@ -275,7 +281,8 @@ fn ranger_ne_change_le_contenu_d_aucune_page() {
             wanted.insert(to.min(2), moved);
             assert_eq!(order, wanted);
             for name in wanted {
-                assert_eq!(sheet(&next, name), sheet(&start, name), "{page} {to} {name}");
+                let [now, before] = [&next, &start].map(|document| bare(&sheet(document, name)));
+                assert_eq!(now, before, "{page} {to} {name}");
             }
         }
     }
@@ -339,14 +346,14 @@ fn retirer_une_page_garde_ce_qui_est_ailleurs() {
         assert_eq!(done.report.paged.unwrap().page, page_name(&start, page));
         assert!(says_pages(&next));
         for name in next.pages().iter().map(|page| page.id.as_str()) {
-            let wanted = sheet(&start, name);
+            let wanted = bare(&sheet(&start, name));
             // Le câble de ce qui part s'en va avec lui : son autre port est libre.
             let wanted = match (page, name) {
                 (1, "p1") => unwired(&wanted, "b", 1),
                 (2, _) => unwired(&wanted, "a", 1),
                 _ => wanted,
             };
-            assert_eq!(sheet(&next, name), wanted, "{page} {name}");
+            assert_eq!(bare(&sheet(&next, name)), wanted, "{page} {name}");
         }
     }
     // Il n'en reste qu'une : elle ne se retire pas.
@@ -484,7 +491,7 @@ fn une_place_change_sur_une_seule_page() {
             for (rank, name) in ["p1", "p2", "p3"].into_iter().enumerate() {
                 let before = sheet(&start, name);
                 let wanted = if rank == page { &wanted } else { &before };
-                assert_eq!(sheet(&next, name), *wanted, "{page} {name}");
+                assert_eq!(bare(&sheet(&next, name)), bare(wanted), "{page} {name}");
             }
         }
     }
@@ -538,4 +545,35 @@ fn ce_qui_arrive_est_sur_la_page_regardee() {
     let (next, _) = on(&start, 1, &Command::Duplicate { objects: ids("a") });
     let copy = next.devices().last().unwrap();
     assert!((copy.position.y - 200.0).abs() <= 120.0, "{:?}", copy.position);
+}
+
+/// Ce que l'on note d'un équipement et de ses câbles est le même sur toutes ses pages.
+#[test]
+fn les_details_suivent_sur_la_page_copiee() {
+    let start = three();
+    let details = DeviceDetails {
+        site: "Siège".to_owned(),
+        rack: "B2".to_owned(),
+        ..DeviceDetails::default()
+    };
+    let devices = start.devices().iter().enumerate().map(|(rank, device)| {
+        let mut noted = device.clone();
+        noted.details = kyf_model::noted(details.clone());
+        Change {
+            before: Some((rank, device.clone())),
+            after: Some((rank, noted)),
+        }
+    });
+    let patch = Patch {
+        devices: devices.collect(),
+        ..Patch::default()
+    };
+    let start = start.apply(&patch).unwrap();
+    let (next, told) = pages(&start, PageCommand::Duplicate { page: 1 });
+    let copy = sheet(&next, told.new.unwrap().as_str());
+    assert!(!copy.devices().is_empty());
+    for device in copy.devices() {
+        assert_eq!(device.details.as_deref(), Some(&details));
+    }
+    assert_eq!(copy, sheet(&start, "p2"));
 }

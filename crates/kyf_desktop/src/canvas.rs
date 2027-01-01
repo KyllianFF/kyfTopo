@@ -3,6 +3,7 @@
 //! La scène est peinte telle quelle à chaque image, à la taille finale en pixels physiques : le texte est mis en
 //! page à cette taille, jamais agrandi. Rien n'est repeint tant que rien ne bouge.
 
+mod exits;
 pub mod miniature;
 pub mod viewer;
 
@@ -29,7 +30,8 @@ use kyf_app::texts;
 use kyf_app::tools::{Cursor, Effect, Grip, Input, Tools};
 use kyf_scene::font::Face;
 use kyf_scene::label::{
-    Align, FRAME_CORNER, FRAME_LINE as LABEL_LINE, Label, NAME_SIZE, Side, TEXT_SIZE, text_size,
+    Align, FRAME_CORNER, FRAME_LINE as LABEL_LINE, Label, Line, NAME_SIZE, Side, TEXT_SIZE, Written,
+    text_size,
 };
 use kyf_scene::path::{Ellipse, Pen, Step};
 use kyf_scene::{Item, NAMES_FROM, Point, SIMPLE_BELOW, Token, View};
@@ -216,6 +218,7 @@ impl Canvas {
                     Cursor::Closed => CursorIcon::Grabbing,
                     Cursor::Move => CursorIcon::Move,
                     Cursor::Plug => CursorIcon::Crosshair,
+                    Cursor::Point => CursorIcon::PointingHand,
                 });
             }
             if tools.scrolls() {
@@ -243,7 +246,8 @@ impl Canvas {
         }
         tools.look(session);
         tools.mark(session);
-        self.paint(ui, rect, session, drawings, tools.preview(), moving);
+        let exit = tools.exit(session);
+        self.paint(ui, rect, session, drawings, tools.preview(), (exit, moving));
         marks(ui, rect, session, tools, (current, around.insets.top as f32));
         if !around.previews {
             grips(
@@ -713,7 +717,7 @@ impl Canvas {
         session: &Session,
         drawings: &mut Drawings,
         preview: Option<(&'static DeviceKind, Point)>,
-        moving: bool,
+        (exit, moving): (Option<usize>, bool),
     ) {
         let ctx = ui.ctx();
         let view = session.view();
@@ -726,7 +730,17 @@ impl Canvas {
             still,
         );
         self.relief.hide(session.aside(), still);
-        let entire = session.entire(self.pointer);
+        // Un renvoi dit où il mène, sous son cadre ; un texte coupé se donne en entier.
+        let hint = session.hovered().and_then(|hovered| match hovered {
+            Target::Exit(rank) => Some((session.place(session.objects(hovered).first()?)?, rank)),
+            _ => None,
+        });
+        let hint = hint.filter(|(_, rank)| exit == Some(*rank));
+        let hint = hint.and_then(|(place, rank)| Some((place, session.exit_hint(rank)?)));
+        let entire = match &hint {
+            Some((place, hint)) => Some((*place, hint.as_str())),
+            None => session.entire(self.pointer),
+        };
         let bubble = session.hovered().filter(|_| entire.is_some());
         self.relief
             .reveal(session.revealed().map(|(_, target)| target), bubble, still);
@@ -743,6 +757,7 @@ impl Canvas {
             focus: session.focus(),
             relief: &self.relief,
             drawings,
+            exit,
             moving,
             still,
             shapes: Vec::new(),
@@ -805,12 +820,16 @@ impl Canvas {
             }
             let items = live.moving().items.iter().filter(is_near);
             painted += brush.layer(items.map(|item| (item, of(item), 1.0)));
-            let labels = shown.filter(|(item, ..)| matches!(item.shape, kyf_scene::Shape::Label(_)));
+            let is_written =
+                |item: &Item| matches!(item.shape, kyf_scene::Shape::Label(_) | kyf_scene::Shape::Exit(_));
+            let labels = shown.filter(|(item, ..)| is_written(item));
             painted += brush.layer(labels);
             for (item, target, by) in session.carried() {
-                if let kyf_scene::Shape::Label(label) = &item.shape {
-                    painted += 1;
-                    brush.label(label, Some(target), 1.0, by);
+                painted += 1;
+                match &item.shape {
+                    kyf_scene::Shape::Label(label) => brush.label(label, Some(target), 1.0, by),
+                    kyf_scene::Shape::Exit(exit) => brush.carried_exit(exit, target, by),
+                    _ => {}
                 }
             }
         } else {
@@ -900,6 +919,8 @@ struct Brush<'a> {
     focus: &'a Focus,
     relief: &'a Relief,
     drawings: &'a mut Drawings,
+    /// Le renvoi qu'un clic suivrait.
+    exit: Option<usize>,
     /// Un zoom est en cours.
     moving: bool,
     /// Aucune animation : les icônes ne se soulèvent pas.
@@ -975,6 +996,7 @@ impl Brush<'_> {
                 let outline = self.screen.outline(ellipse, &pen);
                 self.shapes.push(Shape::closed_line(outline, line));
             }
+            kyf_scene::Shape::Exit(exit) => self.exit_outline(exit, target, more, color),
             kyf_scene::Shape::Icon { .. } | kyf_scene::Shape::Label { .. } => {}
         }
     }
@@ -1021,6 +1043,7 @@ impl Brush<'_> {
             }
             kyf_scene::Shape::Icon { kind, rect } => self.icon(kind, rect, target),
             kyf_scene::Shape::Label(label) => self.label(label, target, share, Point::default()),
+            kyf_scene::Shape::Exit(exit) => self.exit(exit, target),
         }
     }
 
@@ -1237,7 +1260,18 @@ impl Brush<'_> {
         } else {
             self.shapes.push(Shape::rect_filled(back, 0, plan));
         }
-        for (line, written) in placed.lines(label) {
+        self.lines(placed.lines(label), shift, target, share);
+    }
+
+    /// Des textes, décalés de `shift` depuis le coin de l'écran.
+    fn lines<'l>(
+        &mut self,
+        lines: impl IntoIterator<Item = (&'l Line, Written)>,
+        shift: Vec2,
+        target: Option<Target>,
+        share: f32,
+    ) {
+        for (line, written) in lines {
             // Pendant un zoom, la taille avance par pixels entiers : les lettres déjà rendues resservent. Elle est
             // arrondie en dessous : un texte ne sort jamais de sa place.
             let pixels = written.size * self.screen.density;

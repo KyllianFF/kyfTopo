@@ -223,6 +223,10 @@ pub enum Action {
     ZoomReset,
     /// Montrer tout le plan. À la fenêtre : elle connaît la place des barres.
     Fit,
+    /// Regarder la page d'avant. À la fenêtre : ce qui s'écrit ou glisse y est d'abord rendu.
+    PreviousPage,
+    /// Regarder la page d'après, de même.
+    NextPage,
     /// Montrer ou cacher les mesures. À la fenêtre.
     Measures,
     /// Chercher un équipement. À la fenêtre, et depuis un champ aussi.
@@ -545,6 +549,20 @@ pub const ALL: &[Shortcut] = &[
         name: "Tout voir",
         tip: "Tout voir (Ctrl+1)",
         repeats: false,
+    },
+    Shortcut {
+        action: Action::PreviousPage,
+        chords: &[Chord::new(Mods::CTRL, Key::PageUp)],
+        name: "Page précédente",
+        tip: "Page précédente (Ctrl+Page préc.)",
+        repeats: true,
+    },
+    Shortcut {
+        action: Action::NextPage,
+        chords: &[Chord::new(Mods::CTRL, Key::PageDown)],
+        name: "Page suivante",
+        tip: "Page suivante (Ctrl+Page suiv.)",
+        repeats: true,
     },
     Shortcut {
         action: Action::Measures,

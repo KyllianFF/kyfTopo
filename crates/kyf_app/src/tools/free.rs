@@ -4,6 +4,7 @@ use super::magnet::GRID;
 use crate::focus::Target;
 use crate::session::Session;
 use kyf_model::ObjectId;
+use kyf_scene::exit::Form;
 use kyf_scene::{NAMES_FROM, Point, Rect, Shape};
 use std::collections::HashMap;
 
@@ -91,6 +92,17 @@ impl Taken {
                     let area = label.area(zoom.max(label.from).max(NAMES_FROM));
                     taken.add(Rect::from_points(moved(area.min), moved(area.max)), EASE_TEXT);
                 }
+            }
+            // Un renvoi se lit comme un texte : rien ne se pose dessus.
+            for exit in plan
+                .ties
+                .exits_of(rank)
+                .iter()
+                .filter_map(|exit| plan.exit(*exit))
+            {
+                let near = zoom.max(NAMES_FROM);
+                let area = exit.area(exit.form(near).unwrap_or(Form::Arrow), near);
+                taken.add(Rect::from_points(moved(area.min), moved(area.max)), EASE_TEXT);
             }
         }
         taken.cross(session);

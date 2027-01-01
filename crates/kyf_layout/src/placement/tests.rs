@@ -37,7 +37,7 @@ fn document(devices: Vec<Device>, links: Vec<kyf_model::Link>) -> Document {
 }
 
 fn placed(document: &Document, texts: &Texts) -> Labels {
-    place(document, &crate::layout(document), texts)
+    place(document, &crate::layout(document), &[], texts)
 }
 
 /// Les textes d'une même chose, du plus lointain au plus proche : un nom, un cadre d'une pile, un bout de câble. Avec
@@ -569,7 +569,7 @@ fn un_nom_ne_se_coupe_pas_pour_une_adresse() {
             addresses: (0..document.devices().len()).map(address).collect(),
             cables: true,
         };
-        let labels = place(&document, &layout, &texts);
+        let labels = place(&document, &layout, &[], &texts);
         let bodies: Vec<Rect> = document
             .devices()
             .iter()
@@ -827,7 +827,7 @@ fn sans_assez_de_temps_des_textes_manquent_et_le_plan_le_dit() {
     let document = document(devices, Vec::new());
     let layout = crate::layout(&document);
     for work in [0, 1_000, 100_000] {
-        let labels = place_with(&document, &layout, &addresses(&document), work);
+        let labels = place_with(&document, &layout, &[], &addresses(&document), work);
         assert!(labels.is_partial(), "{work}");
         check(&document, &labels, &format!("{work} lectures"));
     }
@@ -1043,7 +1043,7 @@ fn un_port_est_nettement_plus_pres_de_son_cable_que_des_autres() {
             combed: false,
         });
         let layout = crate::layout(&document);
-        let labels = place(&document, &layout, &addresses(&document));
+        let labels = place(&document, &layout, &[], &addresses(&document));
         for (speaker, label) in labels.placed() {
             if label.owner != Owner::Cable || label.frame.is_some() {
                 continue;
@@ -1288,7 +1288,7 @@ fn les_etiquettes_suivent_la_vraie_courbe() {
             combed: false,
         });
         let layout = crate::layout(&document);
-        let labels = place(&document, &layout, &addresses(&document));
+        let labels = place(&document, &layout, &[], &addresses(&document));
         // La vraie courbe, en points serrés, dans l'unité du plan.
         let drawn: Vec<(usize, Vec<Point>)> = layout
             .cables
@@ -1360,7 +1360,7 @@ fn un_vlan_dit_une_fois_pour_tous_peut_couvrir_ses_voisins() {
         };
         let document = document.with_labels(hidden);
         let layout = crate::layout(&document);
-        let labels = super::place(&document, &layout, &addresses(&document));
+        let labels = super::place(&document, &layout, &[], &addresses(&document));
         check(&document, &labels, "chacun le sien");
         for (speaker, label) in labels.placed().filter(|(_, label)| label.frame.is_some()) {
             let inside = label.area(label.from);

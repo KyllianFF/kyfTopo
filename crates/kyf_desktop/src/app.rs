@@ -2,6 +2,7 @@
 
 mod files;
 mod home;
+mod pages;
 mod past;
 mod preferences;
 mod review;
@@ -26,6 +27,7 @@ use crate::menu::{Choice, Menu};
 use crate::meter::{Meter, Outcome, decimal};
 use crate::notice::{Notices, Pressed};
 use crate::open::Open;
+use crate::pages::Pages;
 use crate::plug;
 use crate::ports::{self, Ports};
 use crate::preferences::{self as page, Preferences};
@@ -48,7 +50,7 @@ use files::Files;
 use kyf_app::Command;
 use kyf_app::catalog::{self, DeviceKind};
 use kyf_app::clipboard::Clipboard;
-use kyf_app::files::{Disks, Folders};
+use kyf_app::files::{Disks, Folders, Work};
 use kyf_app::model::{Document, Medium, ObjectId};
 use kyf_app::plan::{Draft, Plan, Version};
 use kyf_app::samples::Template;
@@ -183,6 +185,12 @@ pub struct App {
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
+    /// La liste des pages.
+    pages: Pages,
+    /// La page de la dernière image, et le schéma dont elle est.
+    page: (Option<Work>, u32),
+    /// La page où l'on vient d'arriver, pour le lecteur d'écran.
+    arrived: String,
     start: Start,
     home: Home,
     versions: Versions,
@@ -310,6 +318,9 @@ impl App {
             gives_up: false,
             carries: false,
             menu: Menu::default(),
+            pages: Pages::default(),
+            page: (None, 0),
+            arrived: String::new(),
             start: Start::default(),
             home: Home::default(),
             versions: Versions::default(),
@@ -468,8 +479,9 @@ impl App {
         }
         self.give_view_back();
         self.lock_up();
+        self.settle_page(ui);
         let banner = self.banner(ui);
-        let bare = Bars::new(ui);
+        let bare = Bars::new(ui, self.open.session());
         let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
         let unkept = self.place_drawer(ui, &whole);
         let bars = self.with_drawer(ui, &whole);
@@ -528,6 +540,7 @@ impl App {
             self.write(typed, false, ui.ctx());
         }
         if !is_asking {
+            self.page_keys(ui);
             self.type_on(ui);
             self.review_keys(ui, &bars);
         }
@@ -675,6 +688,8 @@ impl App {
             leaves_review: std::mem::take(&mut self.leaves_review),
             types: self.properties.is_typing() || self.rename.is_typing(),
             legend: self.legend.is_on(),
+            pages: self.pages.is_open(),
+            leaves_pages: self.pages.leaves(),
         };
         asks.extend(bars.show(ui, &palette, &state));
         let bottom = ui.max_rect().height() - self.message_bottom(&bars, true);
@@ -687,6 +702,7 @@ impl App {
             // On va ailleurs : le menu ouvert ne sert plus, le câble reste en main.
             self.tools.close_ports();
             self.ports.stay();
+            self.page_of(&id, ui.ctx());
             self.session_mut().reveal(&id);
             self.search.close();
             // Suppr et les flèches agissent sur lui, pas sur ce qui avait le clavier.
@@ -700,6 +716,7 @@ impl App {
                 Ask::Do(action) => self.act(action, &bars, ui),
                 Ask::Import => self.import(ui.ctx()),
                 Ask::Export => self.export(ui.ctx()),
+                Ask::Pages => self.turn_pages(ui),
                 Ask::Versions => self.show_history(ui.ctx()),
                 Ask::Review => self.turn_review(ui),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
@@ -732,12 +749,15 @@ impl App {
         self.show_review(ui, &palette, &bars);
         self.adding(ui, &palette, &bars);
         self.linking(ui, &palette, &bars);
+        self.show_pages(ui, &palette);
         if let Some(pick) = self.menu.show(ui, &palette, self.open.session()) {
             let target = self.menu.target().to_vec();
             self.session_mut().select_only(target);
             match pick {
                 Choice::Do(action) => self.act(action, &bars, ui),
                 Choice::Arrange(how) => self.arrange(how, ui.ctx()),
+                Choice::Also(on) => self.show_also(on, ui.ctx()),
+                Choice::Erase => self.erase(ui.ctx()),
             }
             self.linking(ui, &palette, &bars);
         }
@@ -820,6 +840,7 @@ impl App {
             // Après « Annuler » ou « Rétablir », ce qui a échoué n'est pas la dernière action : l'annuler déferait autre chose.
             let is_new = session.can_undo() && !session.can_redo();
             let notice = Notice {
+                before: "",
                 name: None,
                 text: "Le plan ne peut pas se redessiner avec ce changement.".to_owned(),
                 undoes: is_new.then_some(version),
@@ -985,6 +1006,10 @@ impl App {
                 ctx.request_repaint();
             }
             Effect::Window(Action::Properties) => self.open_properties(ui, bars),
+            Effect::Go(way) => self.follow_exit(&way, bars, ui),
+            Effect::Window(action @ (Action::PreviousPage | Action::NextPage)) => {
+                self.next_page(action == Action::NextPage, ui.ctx());
+            }
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
             Effect::Window(Action::Find) => self.find(ctx, ""),
             Effect::Window(Action::Measures) if self.asks() => {}

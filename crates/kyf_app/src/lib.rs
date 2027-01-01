@@ -31,8 +31,6 @@ pub mod trial;
 pub use kyf_catalog as catalog;
 /// Comment ranger des équipements choisis.
 pub use kyf_edit::Arrange;
-/// Ce qui se fait aux pages d'un schéma.
-pub use kyf_edit::PageCommand;
 /// Les réglages du plan.
 pub use kyf_edit::ViewSetting;
 /// Ce qui se demande à un schéma, et ce que l'action en rend.
@@ -41,6 +39,8 @@ pub use kyf_edit::{Command, Refusal, Report};
 pub use kyf_edit::{DeviceSetting, PortSetting, VlanSetting};
 /// Ce que propose le menu des ports, et où un câble se branche.
 pub use kyf_edit::{LinkSetting, PlugPort, PortChoice, PortMenu, Side};
+/// Ce qui se fait aux pages d'un schéma.
+pub use kyf_edit::{PageCommand, page_name};
 /// Ce qu'un tracé a dû simplifier.
 pub use kyf_layout::Shortcuts;
 /// Les textes à écrire sur le plan en plus des noms.

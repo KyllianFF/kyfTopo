@@ -75,6 +75,8 @@ pub struct Paged {
     pub devices: Vec<String>,
     /// S'il n'y en a qu'un, et qu'il la quitte : les noms des pages où il reste.
     pub rest: Vec<String>,
+    /// Combien de ceux qui quittent le schéma avec elle étaient verrouillés.
+    pub locked: usize,
 }
 
 /// Le nom d'une page, tel qu'il se montre : « Page 2 » si elle n'en a pas.
@@ -237,6 +239,7 @@ fn told(page: String, new: Option<ObjectId>, devices: Vec<String>) -> Report {
             new,
             devices,
             rest: Vec::new(),
+            locked: 0,
         }),
         ..Report::default()
     }
@@ -521,6 +524,7 @@ fn leave(document: &Document, page: usize, chosen: &HashSet<&ObjectId>) -> Trans
         new: None,
         rest: rest.map(|page| page_name(document, page)).collect(),
         devices: left,
+        locked: 0,
     });
     done
 }
@@ -787,6 +791,8 @@ fn remove(document: &Document, page: usize) -> Result<Transaction, Refusal> {
             (after.page, after.waypoints) = (Some(next.page), next.waypoints);
         }
     }
+    let locked = gone.iter().filter_map(|id| document.device(id));
+    let locked = locked.filter(|device| device.locked).count();
     let mut done = delete::erase(document, &gone);
     for (rank, area) in document.areas().iter().enumerate() {
         if is_own(document, area.page.as_ref(), page) {
@@ -816,6 +822,7 @@ fn remove(document: &Document, page: usize) -> Result<Transaction, Refusal> {
     done.patch.pages = pages;
     done.report.paged = Some(Paged {
         page: page_name(document, page),
+        locked,
         ..Paged::default()
     });
     Ok(done)

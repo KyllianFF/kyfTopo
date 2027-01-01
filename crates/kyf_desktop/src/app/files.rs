@@ -1159,6 +1159,7 @@ impl App {
     pub(super) fn copy_path(&mut self, path: &std::path::Path, ctx: &Context) {
         ctx.copy_text(shown_path(path).display().to_string());
         self.say(Notice {
+            before: "",
             name: None,
             text: file_texts::PATH_COPIED.to_owned(),
             undoes: None,
@@ -1335,6 +1336,7 @@ impl App {
             }
             Answer::Import(importing::Answer::Stopped(others)) => {
                 let notice = Notice {
+                    before: "",
                     name: None,
                     text: kyf_app::import::texts::unread(others),
                     undoes: None,

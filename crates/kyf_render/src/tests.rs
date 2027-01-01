@@ -1,4 +1,5 @@
 use super::*;
+use kyf_scene::exit::{ARROW_FROM, Exit, FULL_FROM, SHORT_FROM};
 use kyf_scene::font::{self, Face};
 use kyf_scene::label::{Label, Line, NAME_SIZE, Owner, Side, TEXT_SIZE};
 use kyf_scene::path::{Ellipse, Path};
@@ -404,5 +405,48 @@ fn de_loin_l_image_montre_des_carres_comme_l_ecran() {
             .filter(|(x, y)| pixel(&image, *x, *y) == device.color)
             .count();
         assert!(flat >= 1, "{zoom} : {flat}");
+    }
+}
+
+/// Un renvoi est dans le fichier et dans l'image, avec son cadre et ses textes, sans sa flèche.
+#[test]
+fn un_renvoi_s_exporte_sans_fleche() {
+    let written = |text, face, size| Line::new(text, face, size, Token::Text);
+    let exit = Exit {
+        from: Point::new(200.0, 20.0),
+        up: false,
+        near: 24.0,
+        length: 66.0,
+        start: 0.0,
+        turn: 40.0,
+        shift: 0.0,
+        aside: [0.0; 3],
+        from_zoom: [ARROW_FROM, SHORT_FROM, FULL_FROM],
+        stroke: Stroke {
+            token: Token::Copper,
+            width: 2.0,
+            dash: None,
+        },
+        verb: written("vers", Face::Regular, 12.5),
+        name: written("SW-Core", Face::Strong, 12.5),
+        page: written("Étage 1", Face::Regular, 12.0),
+        tag: None,
+    };
+    let frame = view(1.0).exit(&exit, false).frame.unwrap();
+    let scene = Scene {
+        items: vec![item(Shape::Exit(Box::new(exit)))],
+    };
+    for theme in [Theme::Light, Theme::Dark] {
+        let svg = to_svg(&scene, &view(1.0), SIZE, theme);
+        for text in ["vers", "SW-Core", "Étage 1"] {
+            assert!(svg.contains(&format!(">{text}</text>")), "{text} {svg}");
+        }
+        // Le trait du câble, et rien d'autre que lui et le cadre : pas de flèche.
+        assert_eq!(svg.matches("<path").count(), 1, "{svg}");
+        let image = pixels(&scene, &view(1.0), theme);
+        assert_eq!(pixel(&image, 199, 60), theme.color(Token::Copper));
+        let edge = (frame.center().x as u32, frame.max.y as u32);
+        let edge = (edge.1 - 1..=edge.1).any(|y| pixel(&image, edge.0, y) == theme.color(Token::Second));
+        assert!(edge, "le bas du cadre : {frame:?}");
     }
 }

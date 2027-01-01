@@ -323,12 +323,16 @@ impl Document {
             });
         }
         let mut links = Vec::new();
+        let mut leaving = Vec::new();
         let mut taken: HashMap<usize, HashSet<&ObjectId>> = HashMap::new();
         for link in &self.links {
             let ends = [&link.a, &link.b].map(|end| (index.get(&end.device), end.interface.as_ref()));
             if let [(Some(_), _), (Some(_), _)] = ends {
                 links.push(self.traced_on(link, page));
                 continue;
+            }
+            if ends.iter().any(|(device, _)| device.is_some()) {
+                leaving.push(link);
             }
             for (device, port) in ends {
                 if let (Some(device), Some(port)) = (device, port) {
@@ -381,6 +385,7 @@ impl Document {
             }
         });
         let (areas, notes): (Vec<_>, Vec<_>) = (areas.collect(), notes.collect());
+        let beyond = self.leaving(&leaving, &index);
         let relations: Vec<Relation> = relations.collect();
         let sizes = Sizes {
             areas: size::lines("areas", &areas, size::area),
@@ -408,6 +413,7 @@ impl Document {
             description: self.description.clone(),
             view: self.view,
             ignored: self.ignored.clone(),
+            beyond,
             index,
             sizes,
         })
@@ -534,13 +540,16 @@ mod tests {
     /// Le même document, construit d'un coup : ses tailles sont refaites.
     fn rebuilt(own: &Document) -> Document {
         let (devices, links) = (own.devices().to_vec(), own.links().to_vec());
-        Document::paged(own.title(), own.pages().to_vec(), devices, links)
+        let new = Document::paged(own.title(), own.pages().to_vec(), devices, links)
             .and_then(|new| new.with_aggregates(own.aggregates().to_vec()))
             .and_then(|new| new.with_vlans(own.vlans().to_vec()))
             .and_then(|new| new.with_areas(own.areas().to_vec()))
             .and_then(|new| new.with_notes(own.notes().to_vec()))
             .and_then(|new| new.with_relations(own.relations().to_vec()))
-            .unwrap()
+            .unwrap();
+        // Ce qu'une page laisse voir des autres ne se construit pas à part, et ne pèse rien.
+        let beyond = own.beyond.clone();
+        Document { beyond, ..new }
     }
 
     fn names<'a>(ids: impl Iterator<Item = &'a ObjectId>) -> String {
@@ -827,9 +836,13 @@ mod tests {
         assert!(!patch.is_empty() && !patch.pages.is_empty() && patch.weight() > 0);
         assert_eq!(start.apply(&patch).unwrap(), *turned);
         assert_eq!(turned.apply(&patch.reversed()).unwrap(), *start);
-        // Chaque page montre la même chose qu'avant, à un autre rang.
+        // Chaque page montre la même chose qu'avant, à un autre rang. Ses renvois, eux, peuvent mener ailleurs.
+        let own = |document: &Arc<Document>, page: usize| Document {
+            beyond: None,
+            ..Document::clone(&document.on_page(page))
+        };
         for (before, after) in [(0, 2), (1, 0), (2, 1)] {
-            assert_eq!(start.on_page(before), turned.on_page(after));
+            assert_eq!(own(&start, before), own(&turned, after));
         }
         // Une page retirée avec ce qui la cite encore : refus, rien ne change.
         let gone = crate::Patch {

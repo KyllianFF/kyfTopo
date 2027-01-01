@@ -12,6 +12,8 @@ use std::fmt;
 /// Un message bref, à montrer en bas du plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
+    /// Ce qui se lit avant le nom. Vide, le plus souvent.
+    pub before: &'static str,
     /// Le début, en gras : le nom de l'équipement retiré, s'il est seul.
     pub name: Option<String>,
     /// La suite, telle quelle.
@@ -26,6 +28,7 @@ pub struct Notice {
 impl fmt::Display for Notice {
     /// La phrase entière, pour le lecteur d'écran.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.before)?;
         f.write_str(self.name.as_deref().unwrap_or_default())?;
         f.write_str(&self.text)
     }
@@ -79,6 +82,7 @@ pub fn removed(report: &Report, now: Version) -> Option<Notice> {
     }
     let removes = undoes.is_some();
     (!text.is_empty()).then_some(Notice {
+        before: "",
         name,
         text,
         undoes,
@@ -128,6 +132,7 @@ pub fn full(what: Counted, most: usize) -> String {
 pub fn attached(name: &str, from: &str, port: Option<&str>, is_added: bool, now: Version) -> Notice {
     let added = if is_added { " ajouté" } else { "" };
     Notice {
+        before: "",
         name: Some(named(name).to_owned()),
         text: format!(
             " posé et relié à {}, port {}{added}.",
@@ -229,6 +234,7 @@ pub fn port_changed(
         Some(name) => format!(" dans l'agrégat {name}"),
     };
     Notice {
+        before: "",
         name: Some(named(device).to_owned()),
         text: format!(" : port {port}{before}{bundle}."),
         undoes: Some(now),
@@ -438,6 +444,7 @@ fn this_port(name: &str) -> &str {
 /// Pourquoi un port d'agrégat ne se change pas : « 1/1 fait partie de l'agrégat Po1. »
 pub fn port_bundled(port: &str, bundle: &str) -> Notice {
     Notice {
+        before: "",
         name: Some(this_port(port).to_owned()),
         ..plain(format!(" {}.", part_of(bundle)))
     }
@@ -451,6 +458,7 @@ pub fn port_taken(port: &PortChoice) -> Option<Notice> {
         Some(PortBlock::Bundled(bundle)) => return Some(port_bundled(name, bundle)),
         Some(PortBlock::OtherEnd) => {
             return Some(Notice {
+                before: "",
                 name: Some(name.to_owned()),
                 ..plain(" est l'autre bout de ce câble.".to_owned())
             });
@@ -459,6 +467,7 @@ pub fn port_taken(port: &PortChoice) -> Option<Notice> {
     }
     let towards = port_towards(port)?;
     Some(Notice {
+        before: "",
         name: Some(format!("{name} est pris")),
         ..plain(format!(
             " par le câble vers {towards}. Déplacez d'abord ce câble."
@@ -546,6 +555,7 @@ fn counted(what: Counted) -> &'static str {
 
 pub(crate) fn plain(text: String) -> Notice {
     Notice {
+        before: "",
         name: None,
         text,
         undoes: None,

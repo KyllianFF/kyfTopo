@@ -65,7 +65,7 @@ impl Session {
                     Target::Device(_) => self
                         .place_of(*target)
                         .is_some_and(|place| screen.intersects(&place)),
-                    Target::Cable(_) | Target::Cables(_) => false,
+                    Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => false,
                 })
             });
             let first = order[entry.unwrap_or(0).min(order.len())..].iter();
@@ -102,6 +102,7 @@ impl Session {
             let id = match target {
                 Target::Device(rank) => shown.devices().get(*rank).map(|device| &device.id),
                 Target::Cable(rank) => shown.links().get(*rank).map(|link| &link.id),
+                Target::Exit(rank) => self.plan.leaving(*rank).next(),
                 Target::Cables(_) => None,
             };
             if let Some(rank) = stops.iter().position(|stop| Some(&stop.id) == id) {
@@ -269,7 +270,7 @@ impl Session {
         let order = &self.plan.order;
         let device = |target: &Target| match target {
             Target::Device(_) => self.objects(*target).into_iter().next(),
-            Target::Cable(_) | Target::Cables(_) => None,
+            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => None,
         };
         if forward {
             order[place + 1..].iter().find_map(device)
@@ -286,6 +287,9 @@ impl Session {
     fn spoken(&self, id: &ObjectId, chosen: bool) -> Option<String> {
         if let Some(device) = self.sheet.device(id) {
             return Some(texts::spoken_device(device, chosen));
+        }
+        if let Some(Target::Exit(rank)) = self.target_of(id) {
+            return self.spoken_exit(rank, chosen);
         }
         let link = self.link(id)?;
         Some(texts::spoken_link(&self.document, link, chosen))
@@ -391,6 +395,7 @@ impl Session {
                 };
                 place(&mut moving.into_iter()).or_else(|| place(&mut own.into_iter()))
             }
+            Target::Exit(rank) => self.place_of_exit(rank),
             Target::Cables(_) => None,
         }
     }

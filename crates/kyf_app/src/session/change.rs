@@ -552,7 +552,13 @@ impl Session {
         let sets = sets
             .filter(|(_, cables)| cables.iter().all(|rank| is_gone(*rank)))
             .map(|(set, _)| Target::Cables(set));
-        devices.chain(cables).chain(sets).chain(apart).collect()
+        let exits = self.exits_aside(is_touched).map(Target::Exit);
+        devices
+            .chain(cables)
+            .chain(sets)
+            .chain(apart)
+            .chain(exits)
+            .collect()
     }
 
     /// Le plan à calculer, si celui à l'écran n'est plus celui de la page. Un seul calcul à la fois suffit : la session n'en

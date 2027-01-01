@@ -23,6 +23,7 @@ pub(super) struct Return {
 /// Une phrase sans bouton.
 fn plain(text: String) -> Notice {
     Notice {
+        before: "",
         name: None,
         text,
         undoes: None,

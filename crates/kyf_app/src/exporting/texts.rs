@@ -418,6 +418,7 @@ pub fn done(path: &Path, hidden: Hidden, left: (usize, usize)) -> Phrase {
 /// L'écriture a échoué alors que sa fenêtre était déjà fermée.
 pub fn lost(path: &Path) -> Notice {
     Notice {
+        before: "",
         name: Some(subject(&whole(path))),
         text: " n'a pas pu s'écrire. Votre schéma n'a pas changé.".to_owned(),
         undoes: None,

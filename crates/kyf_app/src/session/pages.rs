@@ -241,6 +241,11 @@ impl Session {
         self.pages.rank
     }
 
+    /// Ce qui distingue la page que l'on regarde de toutes les autres, même si son rang ou son nom changent.
+    pub fn page_mark(&self) -> u32 {
+        self.pages.here.0
+    }
+
     /// Le numéro de ce que montre cette page : un autre quand elle change, ou que l'on va à une autre. Celui du plan une fois qu'il la
     /// montre. Avec une seule page, c'est [`Session::version`].
     pub fn seen(&self) -> Version {
@@ -286,11 +291,16 @@ impl Session {
         shown.or_else(|| self.page_with(&link.a.device))
     }
 
-    /// Va à la page qui montre le plus de ces objets : celle que l'on regarde si aucune n'en montre plus. Vrai si c'en est une autre.
+    /// Va à la page qui montre le plus de ces objets : voir [`Session::best_page`]. Vrai si c'en est une autre.
     pub fn turn_to(&mut self, ids: &[ObjectId]) -> bool {
+        self.best_page(ids).is_some_and(|page| self.go_to_page(page))
+    }
+
+    /// La page qui montre le plus de ces objets. `None` si aucune n'en montre plus que celle que l'on regarde.
+    pub fn best_page(&self, ids: &[ObjectId]) -> Option<usize> {
         let document = &self.document;
         if document.page_count() < 2 {
-            return false;
+            return None;
         }
         let links = document.links().iter().filter(|link| ids.contains(&link.id));
         let links: Vec<&Link> = links.collect();
@@ -307,7 +317,7 @@ impl Session {
         // La première, à égalité.
         let best = pages.max_by_key(|(count, page)| (*count, Reverse(*page)));
         let best = best.filter(|(most, _)| *most > count(self.pages.rank));
-        best.is_some_and(|(_, page)| self.go_to_page(page))
+        best.map(|(_, page)| page)
     }
 
     /// Ce qui est choisi et se voit sur cette page : sans les câbles qui mènent à une autre.
