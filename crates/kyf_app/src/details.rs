@@ -9,6 +9,7 @@ mod device;
 mod front;
 mod port_list;
 mod ports;
+mod socket;
 mod typed;
 
 pub use aggregate::port_notes;

@@ -1,6 +1,7 @@
 //! Du document aux octets.
 
 use crate::archive::{self, Entry};
+use crate::details;
 use crate::error::FormatError;
 use crate::json::Json;
 use crate::kept::{Extra, Kept, write_word};
@@ -10,7 +11,8 @@ use crate::{MAX_DOCUMENT, MAX_FILE, MAX_RECOVERY, MIMETYPE, Route, Routes, entry
 use kyf_model::{
     Aggregate, Area, AreaKind, AreaShape, CableShape, Color, Device, DeviceSize, Document, End, Extent,
     Interface, LabelSettings, Landing, Link, MAX_TRACES, Medium, Note, NoteKind, ObjectId, Page, PortKind,
-    PortMode, PortNature, PortVlans, Position, Presence, Relation, RelationKind, Speed, Status, Trace, Vlan,
+    PortMode, PortNature, PortVlans, Position, Presence, Relation, RelationKind, Speed, Status, Trace, View,
+    Vlan,
 };
 use std::cell::Cell;
 
@@ -61,7 +63,7 @@ pub fn write(
 }
 
 /// `None` pour la valeur par défaut, qui ne s'écrit pas.
-fn unless<T: PartialEq>(value: T, usual: T) -> Option<T> {
+pub fn unless<T: PartialEq>(value: T, usual: T) -> Option<T> {
     (value != usual).then_some(value)
 }
 
@@ -79,6 +81,15 @@ impl Writer<'_> {
         let mut json = Json(String::with_capacity(document.size()));
         json.0.push_str("{\n");
         json.text_field("title", document.title());
+        if !document.description().is_empty() {
+            json.text_field("description", document.description());
+        }
+        write_word(
+            &mut json,
+            "view",
+            unless(document.view(), View::default()),
+            Some(&kept.root),
+        );
 
         let cabling = document.cabling();
         json.object("cabling", |json| {
@@ -115,6 +126,7 @@ impl Writer<'_> {
         json.lines("relations", document.relations(), |json, relation| {
             self.relation(json, relation);
         });
+        details::write_all_ignored(&mut json, document.ignored(), &kept.root);
         kept.root.write(&mut json);
         json.0.push_str("\n}\n");
         json.0
@@ -137,6 +149,7 @@ impl Writer<'_> {
             json.raw("number", &vlan.number.to_string());
             json.text_field("name", &vlan.name);
             write_color(json, vlan.color);
+            details::write_vlan(json, vlan.details.as_deref());
         });
     }
 
@@ -251,6 +264,7 @@ impl Writer<'_> {
             address(json, device.address.as_deref());
             json.flag("locked", device.locked, false);
             write_group(json, device.group.as_ref());
+            details::write_device(json, device.details.as_deref(), extra);
             json.lines("interfaces", &device.interfaces, |json, port| {
                 interface(json, port, self.kept.port(&device.id, &port.id));
             });
@@ -282,6 +296,7 @@ impl Writer<'_> {
                 write_route(json, route);
             }
             json.list("elsewhere", |json| self.traces(json, link, home));
+            details::write_link(json, link.details.as_deref(), extra);
         });
     }
 
@@ -351,6 +366,7 @@ impl Writer<'_> {
             json.key("members");
             json.row(&aggregate.members, |json, member| json.text(member.as_str()));
             vlans(json, aggregate.vlans.as_ref(), extra);
+            write_word(json, "lacp", aggregate.lacp, extra);
         });
     }
 }
@@ -412,6 +428,7 @@ fn interface(json: &mut Json, port: &Interface, extra: Option<&Extra>) {
     json.flag("wiredElsewhere", port.wired_elsewhere, false);
     address(json, port.address.as_deref());
     vlans(json, port.vlans.as_ref(), extra);
+    details::write_port(json, port.details.as_deref());
     if let Some(extra) = extra {
         extra.write(json);
     }
@@ -429,6 +446,9 @@ fn vlans(json: &mut Json, vlans: Option<&PortVlans>, extra: Option<&Extra>) {
     }
     if let Some(tagged) = &vlans.tagged {
         json.text_field("tagged", &tagged.to_string());
+    }
+    if let Some(voice) = vlans.voice {
+        json.raw("voice", &voice.to_string());
     }
     if let Some(extra) = extra {
         extra.write(json);

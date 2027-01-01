@@ -327,6 +327,7 @@ fn les_vlan_suivent_le_cable_sur_le_meme_equipement() {
         mode,
         untagged: None,
         tagged: None,
+        voice: None,
     };
     let (trunk, access) = (vlans(PortMode::Trunk), vlans(PortMode::Access));
     let mut devices = start.devices().to_vec();
@@ -389,6 +390,7 @@ fn trunk() -> PortVlans {
         mode: PortMode::Trunk,
         untagged: None,
         tagged: None,
+        voice: None,
     }
 }
 

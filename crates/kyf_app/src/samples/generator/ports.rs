@@ -22,6 +22,7 @@ pub fn declared() -> Vec<Vlan> {
             number: VlanId::new(number)?,
             name: name.to_owned(),
             color: Some(Color(color)),
+            details: None,
         })
     };
     VLANS.into_iter().filter_map(vlan).collect()
@@ -57,6 +58,7 @@ pub fn vlans(a: &str, b: &str, medium: Medium) -> Option<PortVlans> {
         mode: PortMode::Trunk,
         untagged: VlanId::new(MANAGEMENT),
         tagged: VlanList::parse(tagged),
+        voice: None,
     };
     let ends = [a, b];
     Some(match ends.into_iter().find(|kind| !is_network(kind)) {
@@ -70,6 +72,7 @@ pub fn vlans(a: &str, b: &str, medium: Medium) -> Option<PortVlans> {
             mode: PortMode::Access,
             untagged: VlanId::new(network(if ends[0] == "telephone-ip" { b } else { kind })?),
             tagged: None,
+            voice: None,
         },
     })
 }

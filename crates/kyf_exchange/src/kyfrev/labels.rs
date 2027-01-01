@@ -115,6 +115,7 @@ impl Losses {
             mode,
             untagged: if access_only { access } else { native.or(access) },
             tagged: list.flatten(),
+            voice: None,
         })
     }
 }
@@ -316,6 +317,7 @@ pub fn vlans(
                 number,
                 name,
                 color: color.flatten(),
+                details: None,
             })
         });
         if vlan.is_none() {
