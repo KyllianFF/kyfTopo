@@ -47,12 +47,12 @@ fn show(window: &mut Window) {
 }
 
 /// Un bouton des barres. Ouvert, son menu porte le même nom.
-fn bar_button<'a>(window: &'a Window, name: &'a str) -> Option<egui_kittest::Node<'a>> {
+pub(crate) fn bar_button<'a>(window: &'a Window, name: &'a str) -> Option<egui_kittest::Node<'a>> {
     let mut all = window.query_all_by_label(name);
     all.find(|node| node.accesskit_node().role() == Role::Button)
 }
 
-fn press(window: &mut Window, name: &str) {
+pub(crate) fn press(window: &mut Window, name: &str) {
     let place = match bar_button(window, name) {
         Some(button) => button.rect().center(),
         None => window.get_by_label(name).rect().center(),

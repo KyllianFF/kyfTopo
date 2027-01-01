@@ -18,7 +18,7 @@ use crate::echo;
 use crate::home::{Home, Key as RowKey};
 use crate::input;
 use crate::insert::{Insert, Wanted};
-use crate::menu::Menu;
+use crate::menu::{Choice, Menu};
 use crate::meter::{Meter, Outcome, decimal};
 use crate::notice::{Notices, Pressed};
 use crate::open::Open;
@@ -49,7 +49,7 @@ use kyf_app::session::{Insets, Refused, Session};
 use kyf_app::shortcuts::{Action, Arrow, Key};
 use kyf_app::texts::{self, Notice};
 use kyf_app::tools::{Buttons, Effect, Input, Tools};
-use kyf_app::{Side, samples, trial};
+use kyf_app::{Arrange, Side, arrange, samples, trial};
 use kyf_scene::Point;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -601,6 +601,7 @@ impl App {
                     }
                     self.cable_bar.close_list(ui.ctx(), None);
                 }
+                Ask::Arrange(how) => self.arrange(how, ui.ctx()),
                 Ask::View(setting) => {
                     if let Err(refused) = self.session_mut().play(&Command::SetView(setting)) {
                         self.refuse(&refused, ui.ctx());
@@ -620,10 +621,13 @@ impl App {
         }
         self.adding(ui, &palette, &bars);
         self.linking(ui, &palette, &bars);
-        if let Some(action) = self.menu.show(ui, &palette, self.open.session()) {
+        if let Some(pick) = self.menu.show(ui, &palette, self.open.session()) {
             let target = self.menu.target().to_vec();
             self.session_mut().select_only(target);
-            self.act(action, &bars, ui);
+            match pick {
+                Choice::Do(action) => self.act(action, &bars, ui),
+                Choice::Arrange(how) => self.arrange(how, ui.ctx()),
+            }
             self.linking(ui, &palette, &bars);
         }
         self.show_asking(ui, &palette);
@@ -753,6 +757,17 @@ impl App {
             Some(work) if *refused == Refused::ReadOnly => self.stay_locked(work, ctx),
             _ => self.say(texts::refused(refused)),
         }
+    }
+
+    /// Range les équipements choisis, et dit ce qui en est.
+    fn arrange(&mut self, how: Arrange, ctx: &egui::Context) {
+        let session = self.session_mut();
+        let chosen = session.selection().to_vec();
+        match arrange::play(session, chosen, how) {
+            Ok(notice) => self.say(notice),
+            Err(refused) => self.refuse(&refused, ctx),
+        }
+        ctx.request_repaint();
     }
 
     /// Donne le clavier à un objet du plan.

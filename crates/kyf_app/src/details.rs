@@ -108,7 +108,7 @@ fn at_most(characters: usize) -> String {
 }
 
 /// Un texte cité dans une phrase : sur une ligne, sans signe invisible, coupé.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let (line, is_cut) = shorten(text, MOST_QUOTED);
     if is_cut {
         // Coupé de nouveau, et non raccourci d'un signe : un emoji en tient parfois plusieurs.

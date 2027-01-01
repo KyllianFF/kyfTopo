@@ -1,9 +1,12 @@
 //! Le menu de ce qui est choisi : clic droit, touche Menu ou Maj+F10 (planche 3D).
 
+use crate::arrange;
 use crate::bar::{key, menu_frame};
 use crate::theme::Palette;
 use crate::widgets::{Line, menu_rule, menu_title};
 use eframe::egui::{self, Popup, PopupKind, Pos2, SetOpenCommand, Ui, accesskit::Role};
+use kyf_app::Arrange;
+use kyf_app::arrange::devices;
 use kyf_app::model::ObjectId;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
@@ -15,6 +18,15 @@ const WIDTH: f32 = 230.0;
 /// Le nom du menu pour egui.
 fn id() -> egui::Id {
     egui::Id::unique("Menu du plan")
+}
+
+/// Ce que demande une ligne.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// Une action de la table des raccourcis.
+    Do(Action),
+    /// Ranger les équipements choisis.
+    Arrange(Arrange),
 }
 
 /// Ferme le menu, s'il est ouvert : on vient de toucher au plan.
@@ -47,7 +59,7 @@ impl Menu {
     }
 
     /// Pose le menu s'il est ouvert. Rend ce qui est demandé, pour [`Menu::target`].
-    pub fn show(&mut self, ui: &Ui, palette: &Palette, session: &Session) -> Option<Action> {
+    pub fn show(&mut self, ui: &Ui, palette: &Palette, session: &Session) -> Option<Choice> {
         let opens = std::mem::take(&mut self.opens);
         let mut asked = None;
         let popup = Popup::new(id(), ui.ctx().clone(), self.at, ui.layer_id())
@@ -60,7 +72,7 @@ impl Menu {
             ui.spacing_mut().item_spacing.y = 0.0;
             menu_title(ui, palette, &title(session, &self.target), WIDTH);
             // Des câbles seuls ne se copient pas.
-            let has_devices = self.target.iter().any(|id| session.document().rank(id).is_some());
+            let devices = devices(session, &self.target);
             if let [only] = &*self.target
                 && session.document().rank(only).is_some()
             {
@@ -68,7 +80,7 @@ impl Menu {
                 let key = key(Action::Connect);
                 let line = Line::new(Role::MenuItem, name, WIDTH).key(&key);
                 if line.show(ui, palette).clicked() {
-                    asked = Some(Action::Connect);
+                    asked = Some(Choice::Do(Action::Connect));
                 }
                 menu_rule(ui, palette, WIDTH);
             }
@@ -76,15 +88,20 @@ impl Menu {
                 let name = shortcuts::of(action).map_or("", |line| line.name);
                 let key = key(action);
                 let line = Line::new(Role::MenuItem, name, WIDTH).key(&key);
-                if line.enabled(has_devices).show(ui, palette).clicked() {
-                    asked = Some(action);
+                if line.enabled(devices > 0).show(ui, palette).clicked() {
+                    asked = Some(Choice::Do(action));
                 }
             }
             menu_rule(ui, palette, WIDTH);
+            if devices > 1 {
+                let how = arrange::lines(ui, palette, (devices, session.changes()), WIDTH);
+                asked = how.map(Choice::Arrange).or(asked);
+                menu_rule(ui, palette, WIDTH);
+            }
             let key = key(Action::Delete);
             let remove = Line::new(Role::MenuItem, "Retirer", WIDTH).key(&key).alert();
             if remove.show(ui, palette).clicked() {
-                asked = Some(Action::Delete);
+                asked = Some(Choice::Do(Action::Delete));
             }
         });
         asked

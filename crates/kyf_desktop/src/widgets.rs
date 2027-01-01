@@ -117,6 +117,12 @@ pub enum Glyph {
     Grid,
     /// D'un bout à l'autre.
     Both,
+    /// Sur une même ligne.
+    AlignRow,
+    /// Sur une même colonne.
+    AlignColumn,
+    /// À écarts égaux.
+    Spread,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -144,6 +150,12 @@ impl Glyph {
         let line = |points: &[(f32, f32)]| trace(&mut points.iter().copied());
         let ring = |x: f32, y: f32, radius: f32| {
             painter.circle_stroke(at((x, y)), radius * scale, stroke);
+        };
+        let boxes = |all: &[(f32, f32, f32, f32)]| {
+            for &(x, y, width, height) in all {
+                let place = Rect::from_min_max(at((x, y)), at((x + width, y + height)));
+                painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
+            }
         };
         // Un trait qui continue par un arc : d'un seul tenant, sans joint.
         let mirror = |(x, y): (f32, f32)| (24.0 - x, y);
@@ -217,17 +229,29 @@ impl Glyph {
                 let tip = arc(3.8, 14.6, 2.0, 135.0, 315.0);
                 trace(&mut palm.chain(thumb).chain(tip).chain([(7.0, 15.0)]));
             }
-            Self::Arrange => {
-                for (x, y, width, height) in [
-                    (3.0, 3.0, 7.0, 9.0),
-                    (14.0, 3.0, 7.0, 5.0),
-                    (14.0, 12.0, 7.0, 9.0),
-                    (3.0, 16.0, 7.0, 5.0),
-                ] {
-                    let place = Rect::from_min_max(at((x, y)), at((x + width, y + height)));
-                    painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
-                }
+            Self::Arrange => boxes(&[
+                (3.0, 3.0, 7.0, 9.0),
+                (14.0, 3.0, 7.0, 5.0),
+                (14.0, 12.0, 7.0, 9.0),
+                (3.0, 16.0, 7.0, 5.0),
+            ]),
+            Self::AlignRow => {
+                line(&[(2.0, 12.0), (5.0, 12.0)]);
+                line(&[(10.0, 12.0), (14.0, 12.0)]);
+                line(&[(19.0, 12.0), (22.0, 12.0)]);
+                boxes(&[(5.0, 4.0, 5.0, 16.0), (14.0, 8.0, 5.0, 8.0)]);
             }
+            Self::AlignColumn => {
+                line(&[(12.0, 2.0), (12.0, 5.0)]);
+                line(&[(12.0, 10.0), (12.0, 14.0)]);
+                line(&[(12.0, 19.0), (12.0, 22.0)]);
+                boxes(&[(4.0, 5.0, 16.0, 5.0), (8.0, 14.0, 8.0, 5.0)]);
+            }
+            Self::Spread => boxes(&[
+                (2.0, 7.0, 4.0, 10.0),
+                (10.0, 7.0, 4.0, 10.0),
+                (18.0, 7.0, 4.0, 10.0),
+            ]),
             Self::Eye => {
                 let lids = arc(12.0, 15.5, 10.5, 199.5, 340.5).chain(arc(12.0, 8.5, 10.5, 19.5, 160.5));
                 painter.add(Shape::closed_line(lids.map(at).collect(), stroke));

@@ -1,5 +1,6 @@
 //! Les phrases que l'application écrit sous le plan ou dit au lecteur d'écran.
 
+use crate::arrange;
 use crate::details;
 use crate::plan::Version;
 use crate::session::Refused;
@@ -489,7 +490,7 @@ pub fn refused(refused: &Refused) -> Notice {
             )
         }
         other => match other {
-            Refused::Command(refusal) => details::refusal(refusal),
+            Refused::Command(refusal) => details::refusal(refusal).or_else(|| arrange::refusal(refusal)),
             _ => None,
         }
         .unwrap_or_else(|| format!("Rien n'a changé : cette action a échoué ({}).", refused.code())),
@@ -506,7 +507,7 @@ fn counted(what: Counted) -> &'static str {
     }
 }
 
-fn plain(text: String) -> Notice {
+pub(crate) fn plain(text: String) -> Notice {
     Notice {
         name: None,
         text,

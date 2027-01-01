@@ -1,6 +1,7 @@
 //! Les barres posées sur le plan (planches 1A et 1H) : ce qui défait et la page en haut à gauche, les commandes en haut à droite, les
 //! outils en bas. Ce qui n'existe pas encore est à sa place, inactif. Le reste est dans la barre de titre.
 
+use crate::arrange;
 use crate::cables;
 use crate::display;
 use crate::strip::HEIGHT as TABS;
@@ -12,7 +13,7 @@ use crate::widgets::{
 use eframe::egui::{
     self, Align2, PointerButton, Popup, Response, Stroke, Theme, ThemePreference, Ui, accesskit::Role, vec2,
 };
-use kyf_app::ViewSetting;
+use kyf_app::arrange::NAME as ARRANGE;
 use kyf_app::display::NAME as DISPLAY;
 use kyf_app::file_texts;
 use kyf_app::home_texts;
@@ -20,6 +21,7 @@ use kyf_app::model::Medium;
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::tools::Tool;
+use kyf_app::{Arrange, ViewSetting};
 
 /// Ouvre la fenêtre de l'export.
 const EXPORT: &str = "Exporter…";
@@ -76,6 +78,8 @@ pub enum Ask {
     Cables,
     /// Régler ce que montre le plan.
     View(ViewSetting),
+    /// Ranger les équipements choisis.
+    Arrange(Arrange),
 }
 
 /// Ce que fait un bouton.
@@ -89,6 +93,8 @@ enum Does {
     Cables,
     /// Ce que montre le plan.
     View,
+    /// Ranger les équipements choisis.
+    Arrange,
     /// Les autres commandes.
     BottomMenu,
 }
@@ -203,7 +209,7 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
     let connect = Button::text(name, Look::Bare).opens_list().tip(tip).held(links);
     let connect = Some((connect, Does::Cables));
     let list = |name| soon(soon_list(name));
-    let arrange = soon(Button::glyph("Réorganiser", Glyph::Arrange).opens_list());
+    let arrange = Some((Button::glyph(ARRANGE, Glyph::Arrange).opens_list(), Does::Arrange));
     let view = Some((Button::glyph(DISPLAY, Glyph::Eye).opens_list(), Does::View));
     let (name, percent) = zoom;
     let percent = Button::text(name, Look::Bare)
@@ -419,13 +425,15 @@ impl Bars {
                         rule(ui, palette);
                         continue;
                     };
-                    let button = match does {
-                        Does::View => {
-                            let is_open = display::is_open(ui.ctx());
-                            let button = button.open(is_open).expands(is_open);
-                            if is_open { button.framed() } else { button }
-                        }
-                        _ => button,
+                    let is_open = match does {
+                        Does::View => Some(display::is_open(ui.ctx())),
+                        Does::Arrange => Some(arrange::is_open(ui.ctx())),
+                        _ => None,
+                    };
+                    let button = match is_open {
+                        Some(true) => button.open(true).expands(true).framed(),
+                        Some(false) => button.open(false).expands(false),
+                        None => button,
                     };
                     let response = button.show(ui, palette);
                     match does {
@@ -449,12 +457,19 @@ impl Bars {
                         Does::View => {
                             asks.extend(display::menu(&response, palette, session).map(Ask::View));
                         }
+                        Does::Arrange => {
+                            asks.extend(arrange::menu(&response, palette, session).map(Ask::Arrange));
+                        }
                         Does::BottomMenu => {
                             let mut opens = None;
                             let menu = |ui: &mut Ui| opens = bottom_menu(ui, palette, asks);
                             drop_down(&response, palette, "Autres commandes du plan", menu);
-                            let low = display::low(ui, &response, palette, session, opens);
-                            asks.extend(low.map(Ask::View));
+                            // Un des deux, ou aucun : celui que l'on vient de demander, et si c'est au clavier.
+                            let asked = |low| opens.filter(|(own, _)| *own == low).map(|(_, by_key)| by_key);
+                            let picked = arrange::low(ui, &response, palette, session, asked(Low::Arrange));
+                            asks.extend(picked.map(Ask::Arrange));
+                            let picked = display::low(ui, &response, palette, session, asked(Low::View));
+                            asks.extend(picked.map(Ask::View));
                         }
                     }
                 }
@@ -534,18 +549,27 @@ fn entry(ui: &mut Ui, palette: &Palette, action: Action, asks: &mut Vec<Ask>) {
     }
 }
 
-/// Ce que la barre du bas n'a pas la place de montrer. Rend si « Affichage » est demandé, et si c'est au clavier.
-fn bottom_menu(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) -> Option<bool> {
+/// Un menu de la barre du bas qui s'ouvre par « ··· ».
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Low {
+    Arrange,
+    View,
+}
+
+/// Ce que la barre du bas n'a pas la place de montrer. Rend le menu demandé, et si c'est au clavier.
+fn bottom_menu(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) -> Option<(Low, bool)> {
     entry(ui, palette, Action::PickHand, asks);
-    for name in ["Relation", "Réorganiser"] {
-        Line::new(Role::MenuItem, name, MENU).soon().show(ui, palette);
-    }
-    let view = Line::new(Role::MenuItem, DISPLAY, MENU).show(ui, palette);
+    Line::new(Role::MenuItem, "Relation", MENU)
+        .soon()
+        .show(ui, palette);
+    let lows = [(Low::Arrange, ARRANGE), (Low::View, DISPLAY)];
+    let lows = lows.map(|(low, name)| (low, Line::new(Role::MenuItem, name, MENU).show(ui, palette)));
     menu_rule(ui, palette, MENU);
     for action in [Action::ZoomIn, Action::ZoomOut, Action::ZoomReset] {
         entry(ui, palette, action, asks);
     }
-    view.clicked().then(|| !view.clicked_by(PointerButton::Primary))
+    let asked = lows.iter().find(|(_, line)| line.clicked());
+    asked.map(|(low, line)| (*low, !line.clicked_by(PointerButton::Primary)))
 }
 
 pub fn drop_down(button: &Response, palette: &Palette, name: &str, content: impl FnOnce(&mut Ui)) {
