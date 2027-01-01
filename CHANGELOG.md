@@ -82,3 +82,4 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Ctrl+V colle aussi quand le presse-papiers n'a ni texte ni image.
 - Un dessin draw.io ou Visio repris n'a plus de « ? » à la place des ports qu'il ne nomme pas.
 - À l'accueil, garder Entrée ou Espace enfoncée sur « Supprimer pour de bon… » n'ouvre plus le fichier et ne retarde plus la question. Rien n'était supprimé.
+- À l'accueil, l'aperçu d'un schéma fermé juste après un changement a ses câbles à leur place. Ils restaient là où ils étaient avant.

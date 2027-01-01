@@ -1839,6 +1839,37 @@ fn quitter_les_versions_autrement() {
     assert!(bench.window.query_by_label("Ajouter").is_some());
 }
 
+/// Fermé avant que son plan n'arrive, un schéma le reçoit derrière l'accueil : son aperçu a ses câbles à leur place.
+#[test]
+fn un_schema_ferme_trop_vite_recoit_son_plan() {
+    let mut bench = Hall::new([960.0, 640.0], Vec::new()).bench;
+    bench.window.state_mut().compute_with(|draft| {
+        std::thread::sleep(Duration::from_millis(300));
+        draft.compute()
+    });
+    // Deux à la suite, pour un seul calcul à la fois.
+    for _ in 0..2 {
+        bench.key(CONTROL, Key::N);
+        bench.start_from(kyf_app::samples::template(Template::DataCenter).unwrap());
+        bench.change();
+        bench.key(CONTROL, Key::W);
+        bench.until("fermer", |window| window.state().is_home());
+    }
+    let late = |window: &Window| {
+        let closed = window.state().tabs().closed_drafts();
+        closed.filter(|tab| tab.session().draft().is_some()).count()
+    };
+    assert!(
+        late(&bench.window) > 0,
+        "le calcul doit arriver après la fermeture"
+    );
+    bench.until("leurs plans", |window| late(window) == 0);
+    for tab in bench.window.state().tabs().closed_drafts() {
+        let session = tab.session();
+        assert_eq!(**session.plan().document(), *session.document());
+    }
+}
+
 #[cfg(windows)]
 mod images {
     use super::*;

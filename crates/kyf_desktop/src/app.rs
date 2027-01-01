@@ -144,6 +144,8 @@ pub struct App {
     canvas: Canvas,
     tools: Tools,
     worker: Worker,
+    /// Le même, pour les schémas fermés que l'accueil montre.
+    behind: Worker,
     search: Search,
     /// Ce qui attend l'image suivante, voir [`App::pace`].
     late: Vec<egui::Event>,
@@ -255,6 +257,7 @@ impl App {
             canvas: Canvas::default(),
             tools: Tools::default(),
             worker: Worker::default(),
+            behind: Worker::default(),
             search: Search::default(),
             late: Vec::new(),
             given: 0,
@@ -284,6 +287,7 @@ impl App {
     /// Remplace le calcul du plan, pour les essais.
     pub fn compute_with(&mut self, compute: fn(Draft) -> Plan) {
         self.worker = Worker::with(compute);
+        self.behind = Worker::with(compute);
     }
 
     /// Le schéma ouvert, pour changer sa vue.
@@ -663,6 +667,10 @@ impl App {
             };
             self.notices.say(notice, version);
             ctx.request_repaint();
+        }
+        // Fermé trop vite, un schéma garde l'ancien plan. Si le calcul échoue, l'accueil montre encore celui-là.
+        if let Some(closed) = self.open.tabs.closed_undrawn() {
+            self.behind.update(ctx, closed);
         }
     }
 
