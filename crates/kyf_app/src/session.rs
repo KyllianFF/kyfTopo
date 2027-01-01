@@ -5,6 +5,7 @@
 
 mod beside;
 mod change;
+mod clear;
 mod keyboard;
 mod selection;
 
@@ -139,6 +140,8 @@ pub struct Session {
     apart: Option<ObjectId>,
     /// Les équipements où va le câble en main. `None` : il n'y en a pas.
     plugged: Option<Vec<ObjectId>>,
+    /// Les équipements dont le nom s'écrit toujours : voir [`Self::always_name`].
+    named: Vec<ObjectId>,
     /// D'où part la vue quand la fenêtre change de taille. `None` : rien ne l'a encore cadrée.
     frame: Option<Frame>,
 }
@@ -241,6 +244,7 @@ impl Session {
             current: None,
             apart: None,
             plugged: None,
+            named: Vec::new(),
             frame: None,
         }
     }
@@ -930,7 +934,8 @@ impl Session {
     fn reveal_labels(&mut self) {
         let plan = Arc::clone(&self.plan);
         let before = std::mem::take(&mut self.revealed);
-        if self.hovered.is_none() && self.chosen.is_empty() && self.plugged.is_none() {
+        let is_calm = self.hovered.is_none() && self.chosen.is_empty() && self.plugged.is_none();
+        if is_calm && self.named.is_empty() {
             return;
         }
         let zoom = self.view.zoom;
@@ -949,6 +954,7 @@ impl Session {
             held,
             ..plan.ties.wanted(&self.focus, self.hovered, &self.chosen)
         };
+        let wanted = self.with_named(wanted);
         let mut labels = plan.labels();
         let mut found = labels.reveal(&wanted, zoom);
         // Un équipement qui bouge n'est plus là où le plan écrirait son nom.
