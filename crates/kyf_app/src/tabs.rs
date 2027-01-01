@@ -28,9 +28,10 @@ use crate::files::{Effect, Said};
 use crate::import::Kept;
 use crate::plan::Version;
 use crate::session::Session;
+use crate::settings::NewLook;
 use kyf_edit::MAX_WEIGHT;
-use kyf_model::Document;
-use kyf_storage::{Cause, Fingerprint, Secrecy, Step, StorageError, safe_stem};
+use kyf_model::{Cabling, Document};
+use kyf_storage::{Cause, Erased, Fingerprint, Secrecy, Step, StorageError, Weight, safe_stem};
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -183,6 +184,8 @@ pub enum Notice {
     Reloaded(String),
     /// Il était déjà ouvert.
     AlreadyOpen(String),
+    /// Les versions anciennes de tous les schémas sont effacées, ou presque.
+    Thinned(Erased),
     /// « Chercher le fichier… » l'a trouvé, mais ses versions sont restées à l'ancienne place. Vrai s'il était déjà ouvert : cette phrase
     /// dit aussi ce que disait [`Notice::AlreadyOpen`], et prend sa place. Le dernier champ : l'ancienne place.
     VersionsStayed(String, bool, RecentId),
@@ -400,6 +403,10 @@ pub struct Tabs {
     /// Vrai si kyfTopo se ferme.
     is_leaving: bool,
     counter: u64,
+    /// Ce que montre un schéma vide : le réglage.
+    look: NewLook,
+    kept_versions: usize,
+    weight: Option<Weight>,
 }
 
 impl Tabs {
@@ -486,16 +493,39 @@ impl Tabs {
         Some((shown.work(), path))
     }
 
-    /// « + » et Ctrl+N : un schéma vide. S'il y en a déjà un auquel personne n'a touché, y ramène.
+    /// Ce que montre un schéma vide, à partir du prochain : le réglage. Les modèles gardent ce qui a été choisi pour eux.
+    pub fn set_look(&mut self, look: NewLook) {
+        self.look = look;
+    }
+
+    /// « + » et Ctrl+N : un schéma vide. S'il y en a déjà un auquel personne n'a touché, y ramène ; si le réglage a changé depuis, un
+    /// neuf prend sa place.
     pub fn add(&mut self, now: Duration) -> Work {
-        if let Some(blank) = self.all.iter().find(|tab| tab.is_blank()).map(Tab::work) {
-            self.show(blank, now);
-            return blank;
+        let mut rank = self.all.len();
+        let blank = self.all.iter().position(Tab::is_blank);
+        if let Some(own) = blank {
+            let (work, document) = (self.all[own].work(), self.all[own].session().document());
+            let is_same = document.cabling().shape == self.look.shape
+                && document.labels() == self.look.level.over(document.labels());
+            if is_same || self.all[own].keeping.is_closing() {
+                self.show(work, now);
+                return work;
+            }
+            self.shown.take_if(|shown| *shown == work);
+            self.all.remove(own);
+            rank = own;
         }
         let title = self.unique(UNTITLED);
         // Un titre si court est toujours accepté.
         let document = Document::new(UNTITLED, Vec::new(), Vec::new()).unwrap_or_default();
-        self.start(document, title, true, self.all.len(), now)
+        let (cabling, labels) = (document.cabling(), self.look.level.over(document.labels()));
+        let document = document
+            .with_cabling(Cabling {
+                shape: self.look.shape,
+                ..cabling
+            })
+            .with_labels(labels);
+        self.start(document, title, true, rank, now)
     }
 
     /// Un schéma tout fait, sans fichier : un modèle, ou un exemple. Son modèle ne change jamais. Un schéma vide intact, si c'est lui que
@@ -1305,6 +1335,7 @@ impl Tabs {
             ShelfReply::Kept(work, reason, state, kept) => self.kept(work, reason, state, kept, now),
             ShelfReply::Moved(moved) => self.moved(moved),
             ShelfReply::Erased(work, left) => self.cleared(work, left),
+            ShelfReply::Weighed(weight, erased) => self.weighed(weight, erased),
         }
     }
 

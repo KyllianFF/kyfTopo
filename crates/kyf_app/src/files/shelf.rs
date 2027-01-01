@@ -7,9 +7,10 @@ use super::{Failure, Saving, Work, open, shown_name, shown_path};
 use crate::file_texts::Moment;
 use crate::plan::Version as Revision;
 use crate::session::Session;
+use crate::settings::{ALL_KEPT, SettingsFile};
 use kyf_storage::{
-    Cause, Disk, Fingerprint, Owner, Reason, Secrecy, Step, StorageError, VERSIONS_ROOM, Version, Versions,
-    Whereabouts as Found,
+    Cause, Disk, Erased, Fingerprint, Owner, Reason, Secrecy, Step, StorageError, VERSIONS_ROOM, Version,
+    Versions, Weight, Whereabouts as Found,
 };
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -234,8 +235,12 @@ pub enum ShelfJob {
     Look(Work, PathBuf, VersionId),
     /// Garder cet état dans les versions.
     Keep(Work, PathBuf, Reason, Saving, Secrecy),
-    /// Retirer les versions de trop, pour tous les fichiers. Un jour se compte à cette heure-là.
-    Trim(fn(Duration) -> Moment),
+    /// Retirer les versions de trop, pour tous les fichiers : autant restent de chacun, ou plus si le fichier des réglages le dit. Un jour se compte à cette heure-là.
+    Trim(usize, fn(Duration) -> Moment),
+    /// Peser toutes les versions.
+    Weigh,
+    /// « Effacer des versions… » : ne laisser à chaque schéma que la dernière, puis peser ce qui reste.
+    Thin,
     /// « Supprimer pour de bon » : effacer la ligne, l'aperçu et les versions de ce fichier, qui n'est plus là. Les listes abîmées gardées
     /// de côté aussi : elles disent des chemins.
     Erase(Work, PathBuf),
@@ -250,7 +255,7 @@ impl ShelfJob {
     /// Le fichier dont elle parle. `None` : la liste.
     pub(crate) fn file(&self) -> Option<RecentId> {
         match self {
-            Self::Recents | Self::Trim(_) | Self::Finish => None,
+            Self::Recents | Self::Trim(..) | Self::Weigh | Self::Thin | Self::Finish => None,
             Self::Seen(seen) => Some(RecentId::of(&seen.path)),
             Self::Pin(id, _) | Self::Forget(id) | Self::Preview(id) => Some(*id),
             // Sa nouvelle place : la liste demandée ensuite doit la suivre.
@@ -282,7 +287,9 @@ impl ShelfJob {
                 was_open: *was_open,
                 lines: None,
             }),
-            Self::Seen(_) | Self::Trim(_) | Self::Finish => return None,
+            Self::Seen(_) | Self::Trim(..) | Self::Finish => return None,
+            Self::Weigh => ShelfReply::Weighed(Weight::default(), None),
+            Self::Thin => ShelfReply::Weighed(Weight::default(), Some(Erased::default())),
             Self::Preview(id) => ShelfReply::Preview(*id, None),
             Self::Versions(work, _) => ShelfReply::Versions(*work, Err(Failure::Crash)),
             Self::Count(work, ..) => ShelfReply::Counted(*work, Vec::new()),
@@ -316,6 +323,8 @@ pub enum ShelfReply {
     Moved(Moved),
     /// Combien de nos fichiers n'ont pas pu être effacés.
     Erased(Work, usize),
+    /// Ce que pèsent toutes les versions, et ce qui vient d'en être effacé, si on l'avait demandé.
+    Weighed(Weight, Option<Erased>),
 }
 
 /// Ce que devient ce que l'on gardait d'un fichier retrouvé ailleurs.
@@ -340,13 +349,16 @@ pub struct ShelfDesk<D: Disk> {
     recents: Recents,
     versions: Versions,
     unfinished: Unfinished,
+    settings: SettingsFile,
 }
 
 impl<D: Disk> ShelfDesk<D> {
-    /// `recents` : le dossier de la liste et des aperçus. `versions` : celui des versions.
-    pub fn new(disk: D, recents: PathBuf, versions: PathBuf) -> Self {
+    /// `recents` : le dossier de la liste et des aperçus. `versions` : celui des versions. `settings` : celui des réglages, relus avant
+    /// chaque ménage.
+    pub fn new(disk: D, recents: PathBuf, versions: PathBuf, settings: PathBuf) -> Self {
         Self {
             disk,
+            settings: SettingsFile::new(settings),
             recents: Recents::new(recents),
             unfinished: Unfinished::new(versions.clone()),
             versions: Versions::new(versions),
@@ -422,10 +434,20 @@ impl<D: Disk> ShelfDesk<D> {
                 let kept = self.keep(&path, reason, &saving, secrecy);
                 return Some(ShelfReply::Kept(work, reason, saving.version(), kept));
             }
-            ShelfJob::Trim(local) => {
+            ShelfJob::Trim(last, local) => {
+                // Une autre fenêtre a pu demander d'en garder plus. Illisible, le réglage ne permet de rien effacer.
+                let last = last.max(self.settings.read(disk).kept_versions);
+                if last == ALL_KEPT {
+                    return None;
+                }
                 self.versions
-                    .trim(disk, VERSIONS_ROOM, &|time| local(time).days());
+                    .trim(disk, last, VERSIONS_ROOM, &|time| local(time).days());
                 return None;
+            }
+            ShelfJob::Weigh => return Some(ShelfReply::Weighed(self.versions.weigh(disk), None)),
+            ShelfJob::Thin => {
+                let erased = self.versions.thin(disk);
+                return Some(ShelfReply::Weighed(self.versions.weigh(disk), Some(erased)));
             }
             ShelfJob::Erase(work, path) => {
                 return Some(ShelfReply::Erased(work, self.erase(&path)));

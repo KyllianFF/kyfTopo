@@ -29,6 +29,7 @@ mod notice;
 mod open;
 mod plug;
 mod ports;
+mod preferences;
 mod properties;
 mod recovery;
 pub mod relief;
@@ -58,7 +59,7 @@ pub fn options() -> eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("kyfTopo")
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([470.0, 540.0])
+            .with_min_inner_size(settings::LEAST)
             // Vide : sinon, eframe met le signe d'egui. La nôtre est dans le programme, voir `native`.
             .with_icon(egui::IconData::default())
             // Sous Windows, la barre de titre est la nôtre : voir `title` et `native`.

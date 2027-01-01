@@ -131,6 +131,20 @@ pub enum Glyph {
     AlignColumn,
     /// À écarts égaux.
     Spread,
+    /// Vers la gauche.
+    Left,
+    /// L'apparence.
+    Sun,
+    /// Ce qui est protégé.
+    Shield,
+    /// Les touches.
+    Keyboard,
+    /// À propos.
+    Info,
+    /// Les paramètres.
+    Gear,
+    /// Copier.
+    Copy,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -284,6 +298,62 @@ impl Glyph {
             Self::Right => {
                 line(&[(3.0, 12.0), (21.0, 12.0)]);
                 line(&[(14.0, 5.0), (21.0, 12.0), (14.0, 19.0)]);
+            }
+            Self::Left => {
+                line(&[(21.0, 12.0), (3.0, 12.0)]);
+                line(&[(10.0, 5.0), (3.0, 12.0), (10.0, 19.0)]);
+            }
+            Self::Sun => {
+                ring(12.0, 12.0, 4.2);
+                for rank in 0..8 {
+                    let (sin, cos) = (rank as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                    line(&[
+                        (12.0 + 7.8 * cos, 12.0 + 7.8 * sin),
+                        (12.0 + 10.4 * cos, 12.0 + 10.4 * sin),
+                    ]);
+                }
+            }
+            Self::Shield => {
+                let edge = [
+                    (12.0, 2.5),
+                    (20.0, 5.5),
+                    (20.0, 12.0),
+                    (18.0, 17.0),
+                    (12.0, 21.5),
+                    (6.0, 17.0),
+                    (4.0, 12.0),
+                    (4.0, 5.5),
+                ];
+                painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
+                line(&[(8.5, 11.5), (11.2, 14.2), (15.5, 9.0)]);
+            }
+            Self::Keyboard => {
+                boxes(&[(2.5, 5.5, 19.0, 13.0)]);
+                for x in [6.5, 10.2, 13.8, 17.5] {
+                    painter.circle_filled(at((x, 10.0)), 1.1 * scale.max(0.6), color);
+                }
+                line(&[(7.5, 14.8), (16.5, 14.8)]);
+            }
+            Self::Info => {
+                ring(12.0, 12.0, 9.5);
+                line(&[(12.0, 11.0), (12.0, 16.5)]);
+                painter.circle_filled(at((12.0, 7.7)), 1.2 * scale.max(0.6), color);
+            }
+            Self::Gear => {
+                // Huit dents, du même trait que le reste.
+                let teeth = (0..8).flat_map(|rank| {
+                    let middle = rank as f32 * 45.0;
+                    [(-13.0, 7.2), (-8.5, 9.8), (8.5, 9.8), (13.0, 7.2)].map(|(turn, radius)| {
+                        let (sin, cos) = f32::to_radians(middle + turn).sin_cos();
+                        (12.0 + radius * cos, 12.0 + radius * sin)
+                    })
+                });
+                painter.add(Shape::closed_line(teeth.map(at).collect(), stroke));
+                ring(12.0, 12.0, 3.2);
+            }
+            Self::Copy => {
+                boxes(&[(9.0, 9.0, 12.0, 12.0)]);
+                line(&[(5.5, 15.0), (3.0, 15.0), (3.0, 3.0), (15.0, 3.0), (15.0, 5.5)]);
             }
             Self::ArrowDown => {
                 line(&[(12.0, 4.0), (12.0, 20.0)]);

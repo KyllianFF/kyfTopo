@@ -211,6 +211,8 @@ pub struct Exporting {
     subject: Option<(Subject, Secrecy)>,
     /// Les choix. Ils restent d'un export à l'autre, tant que kyfTopo est ouvert.
     wish: Wish,
+    /// Ce que les réglages masquent d'office : chaque export recommence au moins par là.
+    usual: Hidden,
     making: Option<Making>,
     /// Depuis quand elle se prépare.
     since: f64,
@@ -240,6 +242,7 @@ impl Default for Exporting {
                 hidden: Hidden::default(),
                 backdrop: Backdrop::default(),
             },
+            usual: Hidden::default(),
             making: None,
             since: 0.0,
             made: None,
@@ -260,12 +263,21 @@ impl Exporting {
         self.writer = writer;
     }
 
+    /// Ce qui se masque d'office, selon les réglages. Le prochain export commence ainsi.
+    pub fn hide_by_default(&mut self, hidden: Hidden) {
+        if self.usual != hidden {
+            (self.usual, self.wish.hidden) = (hidden, hidden);
+        }
+    }
+
     /// « Exporter… », pour ce schéma tel qu'il est maintenant.
     pub fn begin(&mut self, subject: Subject, secrecy: Secrecy) {
         if self.step.is_some() || self.writing.is_some() {
             return;
         }
         self.subject = Some((subject, secrecy));
+        self.wish.hidden.names |= self.usual.names;
+        self.wish.hidden.addresses |= self.usual.addresses;
         (self.making, self.made, self.picture) = (None, None, None);
         self.place = Place::default();
         self.put(Step::Choosing);

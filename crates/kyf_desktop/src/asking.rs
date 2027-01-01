@@ -47,6 +47,8 @@ pub enum Answer {
     Import(importing::Answer),
     /// Ce que l'export demande.
     Export(exporting::Answer),
+    /// Ce que répond la page des paramètres : ce bouton, ou y renoncer.
+    Setting(Button),
 }
 
 /// Des fichiers qui ne s'ouvrent pas, sur tant de demandés.
@@ -65,6 +67,7 @@ enum Shown {
     Recovery,
     Import(u64),
     Export(u64),
+    Setting,
 }
 
 impl Shown {
@@ -82,6 +85,8 @@ impl Shown {
             },
             // « Écarter ».
             Self::Recovery => true,
+            // « Effacer les versions ».
+            Self::Setting => true,
             Self::Export(_) => export.discards(),
             Self::Refusal(_) | Self::Import(_) => false,
         }
@@ -111,6 +116,8 @@ pub struct Asking {
     pub import: Importing,
     /// Le schéma vers un autre fichier.
     pub export: Exporting,
+    /// Ce que demande un réglage avant de changer.
+    setting: Option<Asked>,
     pictures: Miniatures,
 }
 
@@ -118,6 +125,13 @@ impl Asking {
     /// Un refus de plus à lire.
     pub fn refuse(&mut self, refused: Refused) {
         self.refused.push_back(refused);
+    }
+
+    /// Un réglage qui efface quelque chose se confirme. Sans effet si autre chose est déjà demandé.
+    pub fn confirm(&mut self, asked: Asked) {
+        if !self.is_open() {
+            self.setting = Some(asked);
+        }
     }
 
     /// Vrai s'il reste à poser cette question, un refus, ou ce qu'un arrêt a laissé.
@@ -132,18 +146,19 @@ impl Asking {
     /// Une seule chose à la fois, et ce qui est posé reste. Seule la question de la fermeture n'attend jamais. Vrai si
     /// quelque chose vient d'arriver.
     pub fn turn(&mut self, question: Option<Question>, tabs: &Tabs, asks: bool, resumes: bool) -> bool {
-        let is_clear = !self.refuses && !self.recovery.is_open() && !self.has_file();
+        let is_free = self.setting.is_none();
+        let is_clear = is_free && !self.refuses && !self.recovery.is_open() && !self.has_file();
         let is_posed = |question: &Question| {
             matches!(question, Question::Leave(_)) || self.poses(question) || asks && is_clear
         };
         let posed = question.filter(is_posed);
         let is_new = posed.is_some() && posed != self.posed;
         self.posed = posed;
-        let is_clear = self.posed.is_none() && !self.recovery.is_open() && !self.has_file();
+        let is_clear = is_free && self.posed.is_none() && !self.recovery.is_open() && !self.has_file();
         let refused = !self.refused.is_empty() && (self.refuses || asks && is_clear);
         let is_new = is_new || refused && !self.refuses;
         self.refuses = refused;
-        let is_clear = self.posed.is_none() && !self.refuses;
+        let is_clear = is_free && self.posed.is_none() && !self.refuses;
         let resumes = resumes && is_clear && !self.has_file();
         let is_new = self.recovery.turn(tabs, resumes) || is_new;
         let is_clear = is_clear && !self.recovery.is_open() && !self.export.is_open();
@@ -157,7 +172,11 @@ impl Asking {
 
     /// Vrai si quelque chose est posé.
     pub fn is_open(&self) -> bool {
-        self.posed.is_some() || self.refuses || self.recovery.is_open() || self.has_file()
+        self.posed.is_some()
+            || self.refuses
+            || self.recovery.is_open()
+            || self.has_file()
+            || self.setting.is_some()
     }
 
     /// Vrai si un import ou un export est à l'écran, ou attend derrière une question.
@@ -200,7 +219,9 @@ impl Asking {
                 let imports = self.import.is_open();
                 let imports = imports.then(|| Shown::Import(self.import.number()));
                 let exports = self.export.is_open();
-                imports.or_else(|| exports.then(|| Shown::Export(self.export.number())))
+                imports
+                    .or_else(|| exports.then(|| Shown::Export(self.export.number())))
+                    .or_else(|| self.setting.is_some().then_some(Shown::Setting))
             }
         };
         let comes = next != self.shown;
@@ -214,6 +235,9 @@ impl Asking {
         let answer = self.show_one(ui, palette, question, tabs, clock, is_new);
         // Un clic ou une touche de cette image répondait à la question d'avant : personne n'a encore lu celle-ci.
         let answer = answer.filter(|_| !comes);
+        if matches!(answer, Some(Answer::Setting(_))) {
+            self.setting = None;
+        }
         // Un clic à côté des boutons, ou un choix qui vient d'être pris, laisse le clavier à personne : il revient au bouton qui
         // répond à Entrée.
         let is_lost = self.shown.is_some() && !has_keyboard(ui.ctx());
@@ -236,6 +260,17 @@ impl Asking {
         if let Some((question, asked)) = question {
             let button = ask(ui, palette, &question, &asked, is_new);
             return button.map(|button| Answer::Question(question, button));
+        }
+        if self.shown == Some(Shown::Setting) {
+            let asked = self.setting.as_ref()?;
+            let (pressed, escaped) = window(ui, palette, &asked.title, WIDTH.0, |ui| {
+                heading(ui, palette, &asked.title, None);
+                write(ui, &asked.text, palette.ink);
+                ui.add_space(2.0);
+                answers(ui, palette, asked, is_new)
+            });
+            let pressed = pressed.or_else(|| escaped.then_some(Button::Cancel));
+            return pressed.map(Answer::Setting);
         }
         if self.shown == Some(Shown::Recovery) {
             let decided = self.recovery.show(ui, palette, tabs, clock, is_new);

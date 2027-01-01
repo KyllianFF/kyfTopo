@@ -571,6 +571,8 @@ pub fn top_menu(
             asks.push(Ask::Export);
         }
     }
+    menu_rule(ui, palette, MENU);
+    entry(ui, palette, Action::Settings, asks);
     dress(ui, palette, MENU);
 }
 

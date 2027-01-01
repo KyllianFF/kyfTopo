@@ -368,9 +368,9 @@ impl Disks {
             })
         };
         let (own, own_wake, own_disk) = (sender.clone(), Arc::clone(&wake), local.clone());
-        let (recents, versions) = (folders.recents, folders.versions.clone());
+        let (recents, versions, settings) = (folders.recents, folders.versions.clone(), folders.settings);
         let shelf = Line::start("recents", move |next| {
-            let mut desk = ShelfDesk::new(own_disk, recents, versions);
+            let mut desk = ShelfDesk::new(own_disk, recents, versions, settings);
             while let Some((_, job)) = next() {
                 if let Some(reply) = desk.run(job) {
                     answer(&own, Reply::Shelf(reply), &*own_wake);

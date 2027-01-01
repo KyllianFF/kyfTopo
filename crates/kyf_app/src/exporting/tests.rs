@@ -1041,7 +1041,13 @@ fn outlives(disk: &FakeDisk, path: &Path, content: &[u8]) -> bool {
     if disk.content(path).is_some() {
         disk.other_removes(path);
     }
-    ShelfDesk::new(disk.clone(), "/local/recents".into(), DATA.into()).run(ShelfJob::Finish);
+    ShelfDesk::new(
+        disk.clone(),
+        "/local/recents".into(),
+        DATA.into(),
+        "/local/reglages".into(),
+    )
+    .run(ShelfJob::Finish);
     let names = disk.names();
     names
         .iter()

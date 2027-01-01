@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Les dernières versions d'un schéma, toutes gardées.
-const LAST: usize = 50;
+/// Les dernières versions d'un schéma, toutes gardées : autant au moins. Un réglage peut en garder plus.
+pub const LAST_VERSIONS: usize = 50;
 /// Ensuite, une par jour, pendant tant de jours.
 const DAYS: i64 = 30;
 /// Ce qu'un seul enregistrement peut garder à une nouvelle place : voir [`Versions::follow`].
@@ -90,6 +90,15 @@ pub struct Erased {
     pub gone: usize,
     /// Combien sont encore là.
     pub left: usize,
+}
+
+/// Ce que pèsent les versions de ce poste, tous schémas réunis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Weight {
+    /// En octets.
+    pub bytes: u64,
+    /// Combien [`Versions::thin`] en effacerait.
+    pub spare: usize,
 }
 
 /// Ce qu'une horloge peut avancer sur une autre, d'un poste ou d'une fenêtre à l'autre. Une version datée de plus tard que cela vient
@@ -242,33 +251,29 @@ impl Versions {
         Ok(bytes)
     }
 
-    /// Retire ce qui est de trop, pour tous les fichiers : les 50 dernières restent, puis une par jour sur 30 jours, et `room` octets en tout.
-    /// Ce qui vient d'être gardé reste toujours. Une version datée d'après maintenant ne compte pas parmi les 50, et part d'abord quand la
-    /// place manque : son horloge avançait.
+    /// Retire ce qui est de trop, pour tous les fichiers : les `last` dernières restent, 50 au moins, puis une par jour sur 30 jours, et
+    /// `room` octets en tout. Ce qui vient d'être gardé reste toujours. Une version datée d'après maintenant ne compte pas parmi elles, et
+    /// part d'abord quand la place manque : son horloge avançait.
     ///
     /// La dernière d'un fichier reste toujours. Celle d'un schéma sans fichier peut s'en aller, si la place manque : rien n'en limite le
     /// nombre. Ne touche qu'à des noms de versions. `day` : le numéro du jour d'une date, à l'heure du poste. Sa dernière version le
     /// représente.
-    pub fn trim<D: Disk>(&self, disk: &D, room: u64, day: &dyn Fn(Duration) -> i64) {
+    pub fn trim<D: Disk>(&self, disk: &D, last: usize, room: u64, day: &dyn Fn(Duration) -> i64) {
+        let last = last.max(LAST_VERSIONS);
         let now = disk.now();
         let today = day(now);
-        let folders = disk.list(&self.root).unwrap_or_default().into_iter();
-        let folders = folders.filter(|entry| entry.kind == Kind::Folder && is_folder(&entry.name));
         // Celles qui restent, sauf la dernière de chaque fichier : de quoi rendre de la place.
         let (mut spare, mut total) = (Vec::new(), 0);
-        for folder in folders {
-            let is_draft = !is_print(&folder.name);
-            let folder = self.root.join(folder.name);
+        for (name, all) in self.ranked(disk, now) {
+            let is_draft = !is_print(&name);
+            let folder = self.root.join(name);
             let mut days = HashSet::new();
-            let all = versions_in(disk.list(&folder).unwrap_or_default());
-            let (ahead, mut all): (Vec<_>, Vec<_>) = all.into_iter().partition(|one| one.is_ahead(now));
-            all.extend(ahead);
             for (rank, version) in all.into_iter().enumerate() {
                 let is_ahead = version.is_ahead(now);
                 let is_new = !is_ahead && now.saturating_sub(version.taken) < MARGIN;
                 let day = day(version.taken);
                 let is_first = !is_ahead && days.insert(day);
-                let is_kept = is_ahead || is_new || rank < LAST || (is_first && today - day < DAYS);
+                let is_kept = is_ahead || is_new || rank < last || (is_first && today - day < DAYS);
                 let path = folder.join(&version.name);
                 if !is_kept && clear(disk, &path) {
                     continue;
@@ -288,6 +293,49 @@ impl Versions {
                 total -= size;
             }
         }
+    }
+
+    /// Les versions de chaque dossier, la dernière d'abord. Celles datées d'après maintenant sont à la fin : leur horloge avançait.
+    fn ranked<D: Disk>(&self, disk: &D, now: Duration) -> impl Iterator<Item = (String, Vec<Version>)> {
+        let folders = disk.list(&self.root).unwrap_or_default().into_iter();
+        let folders = folders.filter(|entry| entry.kind == Kind::Folder && is_folder(&entry.name));
+        folders.map(move |folder| {
+            let all = versions_in(disk.list(&self.root.join(&folder.name)).unwrap_or_default());
+            let (ahead, mut all): (Vec<_>, Vec<_>) = all.into_iter().partition(|one| one.is_ahead(now));
+            all.extend(ahead);
+            (folder.name, all)
+        })
+    }
+
+    /// Ce que pèsent toutes les versions. N'en ouvre aucune.
+    pub fn weigh<D: Disk>(&self, disk: &D) -> Weight {
+        let now = disk.now();
+        let mut weight = Weight::default();
+        for (_, all) in self.ranked(disk, now) {
+            weight.bytes += all.iter().map(|version| version.size).sum::<u64>();
+            weight.spare += spare(&all, now).count();
+        }
+        weight
+    }
+
+    /// « Effacer des versions… » : ne laisse à chaque schéma que sa dernière, et ce qui vient d'être gardé. Ne touche qu'à des noms de
+    /// versions. À n'appeler que si l'utilisateur l'a confirmé : rien ne les rend.
+    pub fn thin<D: Disk>(&self, disk: &D) -> Erased {
+        let now = disk.now();
+        let mut erased = Erased::default();
+        for (name, all) in self.ranked(disk, now) {
+            let folder = self.root.join(name);
+            for version in spare(&all, now) {
+                let path = folder.join(&version.name);
+                // L'autre fil a pu la retirer entre-temps.
+                if clear(disk, &path) || disk.look(&path).is_err_and(is_gone) {
+                    erased.gone += 1;
+                } else {
+                    erased.left += 1;
+                }
+            }
+        }
+        erased
     }
 
     /// Le fichier `from` est maintenant `to` : ses versions y vont. Une place qui en a déjà n'en reçoit jamais d'autres : le ménage ne
@@ -385,6 +433,12 @@ impl Versions {
             Owner::Draft(path) => format!("{UNNAMED}-{}", print(path)),
         })
     }
+}
+
+/// Celles de ce dossier que [`Versions::thin`] efface : toutes, sauf la première et celles de moins d'une minute.
+fn spare(all: &[Version], now: Duration) -> impl Iterator<Item = &Version> {
+    let is_new = move |one: &Version| !one.is_ahead(now) && now.saturating_sub(one.taken) < MARGIN;
+    all.iter().skip(1).filter(move |one| !is_new(one))
 }
 
 /// Vrai si ce que l'on cherche n'est plus là. 3 : c'est ainsi que Windows dit que son dossier non plus.

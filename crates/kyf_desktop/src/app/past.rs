@@ -47,7 +47,6 @@ impl App {
         let is_asking = self.asks();
         self.versions.note(self.open.tabs.history());
         self.versions.plan(ui, self.open.session_mut());
-        let version = self.session().version();
         let name = self
             .open
             .tabs
@@ -56,6 +55,7 @@ impl App {
             .unwrap_or_default();
         let (open, versions, now) = (&self.open, &mut self.versions, self.open.date());
         let can_go_back = open.tabs.can_go_back();
+        let kept = kyf_app::file_texts::kept_versions(open.tabs.kept_versions());
         let asks = open.tabs.history().map(|history| {
             open.dated(|clock| {
                 let see = See {
@@ -63,6 +63,7 @@ impl App {
                     name: &name,
                     now,
                     clock,
+                    kept: &kept,
                     is_asking,
                     can_go_back,
                 };
@@ -73,7 +74,7 @@ impl App {
             self.notices.wait(ui);
         } else {
             let room = Versions::room(ui).shrink(EDGE);
-            let (pressed, _) = self.notices.show(ui, palette, version, None, room);
+            let (pressed, _) = self.notices.show(ui, palette, None, None, room);
             self.answer_message(pressed, ui.ctx());
         }
         self.show_title(ui, palette, false, None);

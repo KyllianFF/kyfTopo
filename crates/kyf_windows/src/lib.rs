@@ -9,6 +9,8 @@ mod clock;
 #[cfg(windows)]
 mod contrast;
 #[cfg(windows)]
+mod ending;
+#[cfg(windows)]
 mod files;
 #[cfg(windows)]
 mod folders;
@@ -39,6 +41,8 @@ pub use background::set_background;
 pub use clock::local_time;
 #[cfg(windows)]
 pub use contrast::high_contrast;
+#[cfg(windows)]
+pub use ending::is_ending;
 #[cfg(windows)]
 pub use files::{
     Dress, Whereabouts, file_identity, open_file_identity, place_file, replace_closed_file, replace_file,

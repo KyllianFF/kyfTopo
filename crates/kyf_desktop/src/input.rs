@@ -56,6 +56,7 @@ pub fn key(key: egui::Key, physical: Option<egui::Key>, modifiers: egui::Modifie
         egui::Key::Plus => Key::Char('+'),
         egui::Key::Minus => Key::Char('-'),
         egui::Key::Equals => Key::Char('='),
+        egui::Key::Comma => Key::Char(','),
         // Sur un clavier AZERTY, Ctrl et la touche « 0 » ne donnent pas un 0 : la place de la touche compte aussi.
         _ => match (sign(key), physical.and_then(sign)) {
             (_, Some(digit)) if digit.is_ascii_digit() => Key::Char(digit),

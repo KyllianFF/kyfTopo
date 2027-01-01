@@ -203,6 +203,11 @@ impl Notices {
         self.put(notice, None, None, Turn::Now, None);
     }
 
+    /// La même chose, quand rien d'autre ne le redira : elle attend son tour, et aucun changement de schéma ne l'efface.
+    pub fn insist(&mut self, notice: Notice) {
+        self.put(notice, None, None, Turn::Last, None);
+    }
+
     fn put(
         &mut self,
         notice: Notice,
@@ -315,12 +320,13 @@ impl Notices {
     }
 
     /// Pose le message en bas de `room`, au milieu. `hint` : ce qui se dit quand il n'y en a pas,
-    /// tant qu'il le faut. Rend le bouton cliqué, puis vrai s'il avait le clavier.
+    /// tant qu'il le faut. Rend le bouton cliqué, puis vrai s'il avait le clavier. `version` : le dessin que l'on voit. `None` quand une
+    /// page le couvre : un geste du plan s'y raconte encore, mais ne s'y annule pas.
     pub fn show(
         &mut self,
         ui: &Ui,
         palette: &Palette,
-        version: Version,
+        version: Option<Version>,
         hint: Option<Notice>,
         room: Rect,
     ) -> (Option<Pressed>, bool) {
@@ -330,15 +336,19 @@ impl Notices {
         };
         let is_quiet = !ui.input(|input| input.events.iter().any(acts));
         let is_over = |shown: &Shown| shown.left <= 0.0 && !(shown.lingers && (is_quiet || shown.was_held));
-        self.shown
-            .take_if(|shown| shown.version.is_some_and(|own| own != version) || is_over(shown));
+        let is_past = |shown: &Shown| {
+            let both = shown.version.zip(version);
+            both.is_some_and(|(own, seen)| own != seen)
+        };
+        self.shown.take_if(|shown| is_past(shown) || is_over(shown));
         self.turn(ui, now);
         let button = self.shown.as_ref().and_then(|shown| shown.button);
         // Le nœud existe toujours : seul son changement est annoncé.
         let notice = self.shown.as_ref().map(|shown| shown.notice.clone()).or(hint);
+        let undoes = version.is_some() && notice.as_ref().is_some_and(|notice| notice.undoes == version);
         let said = notice.as_ref().map(|notice| {
             // Le bouton est loin au clavier : la touche se dit avec le message.
-            let undo = shortcuts::of(Action::Undo).filter(|_| notice.undoes == Some(version));
+            let undo = shortcuts::of(Action::Undo).filter(|_| undoes);
             let undo = undo.map_or_else(String::new, |line| format!(" {} annule.", line.key()));
             let again =
                 button.filter(|button| matches!(button, Pressed::File(file_texts::Button::Reopen, _)));
@@ -351,7 +361,6 @@ impl Notices {
             (self.place, self.said) = (None, None);
             return (None, false);
         };
-        let undoes = notice.undoes == Some(version);
         let pressed = match button {
             Some(button) => Some(button),
             None => undoes.then_some(Pressed::Undo),
@@ -528,7 +537,7 @@ mod tests {
                 ..Default::default()
             };
             let mut drawn = ctx.run_ui(input, |ui| {
-                notices.show(ui, &palette, version, None, ui.max_rect());
+                notices.show(ui, &palette, Some(version), None, ui.max_rect());
             });
             drawn.textures_delta.clear();
             let now = notices.shown.as_ref().map(|shown| shown.notice.to_string());
@@ -584,7 +593,7 @@ mod tests {
             };
             let mut drawn = ctx.run_ui(input, |ui| {
                 if notices
-                    .show(ui, &palette, version, None, ui.max_rect())
+                    .show(ui, &palette, Some(version), None, ui.max_rect())
                     .0
                     .is_some()
                 {

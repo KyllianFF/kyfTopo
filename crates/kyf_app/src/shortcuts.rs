@@ -251,6 +251,8 @@ pub enum Action {
     TabEarlier,
     /// Mettre l'onglet un rang plus loin.
     TabLater,
+    /// Ouvrir la page des paramètres, ou la quitter. À la fenêtre, et depuis un champ aussi.
+    Settings,
 }
 
 impl Action {
@@ -285,6 +287,7 @@ impl Action {
                 | Self::PreviousTab
                 | Self::TabEarlier
                 | Self::TabLater
+                | Self::Settings
         )
     }
 }
@@ -630,6 +633,13 @@ pub const ALL: &[Shortcut] = &[
         "Déplacer l'onglet à droite",
         "Déplacer l'onglet à droite (Ctrl+Maj+Page suiv.)",
         true,
+    ),
+    file(
+        Action::Settings,
+        &[ctrl(',')],
+        "Paramètres",
+        "Paramètres (Ctrl+,)",
+        false,
     ),
 ];
 

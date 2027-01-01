@@ -2,7 +2,7 @@
 
 use crate::faux_disque::{Breakdown, FakeDisk, When};
 use crate::{FILE, VERSIONS, versions};
-use kyf_storage::{Cause, Disk, Kind, Owner, Reason, Secrecy, VERSIONS_ROOM, Version};
+use kyf_storage::{Cause, Disk, Kind, LAST_VERSIONS, Owner, Reason, Secrecy, VERSIONS_ROOM, Version};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ fn trim(disk: &FakeDisk, room: u64) {
 /// Le ménage d'un poste en avance de tant d'heures.
 fn trim_at(disk: &FakeDisk, room: u64, ahead: i64) {
     let day = |time: Duration| (time.as_secs() as i64 + ahead * 3_600).div_euclid(DAY as i64);
-    versions().trim(disk, room, &day);
+    versions().trim(disk, LAST_VERSIONS, room, &day);
 }
 
 /// Combien de versions dans chaque dossier dont le nom commence ainsi.
@@ -96,6 +96,82 @@ fn soixante_jours_laissent_le_compte_exact() {
         .collect();
     let expected: Vec<(u64, u64)> = (30..50).rev().map(|day| (day, 5 * 3_600)).collect();
     assert_eq!(old, expected);
+}
+
+/// Le réglage en garde plus, jamais moins de 50.
+#[test]
+fn on_peut_en_garder_plus_jamais_moins_que_cinquante() {
+    let disk = midnight();
+    for _ in 0..120 {
+        disk.tick(Duration::from_secs(300));
+        keep(&disk, FILE);
+    }
+    let day = |time: Duration| (time.as_secs() / DAY) as i64;
+    for (last, left) in [(200, 120), (100, 100), (3, 50)] {
+        versions().trim(&disk, last, VERSIONS_ROOM, &day);
+        assert_eq!(list(&disk, FILE).len(), left, "{last}");
+    }
+}
+
+/// « Effacer des versions… » : chacun garde sa dernière, un schéma sans fichier aussi, et rien d'autre que des versions ne part.
+#[test]
+fn effacer_les_anciennes_laisse_la_derniere_de_chacun() {
+    let disk = midnight();
+    keep(&disk, QUIET);
+    for _ in 0..4 {
+        disk.tick(Duration::from_secs(3_600));
+        keep(&disk, FILE);
+        keep_draft(&disk, "/reprises/a.kyftopo");
+    }
+    disk.tick(Duration::from_secs(3_600));
+    let own = folder_of(&disk, FILE);
+    let notes = format!("{}/notes.txt", own.replace('\\', "/"));
+    disk.put(&notes, b"a quelqu'un");
+    let (last, quiet) = (list(&disk, FILE)[0].clone(), list(&disk, QUIET));
+    let weight = versions().weigh(&disk);
+    let bytes: u64 = list(&disk, FILE).iter().chain(&quiet).map(|one| one.size).sum();
+    assert_eq!(weight.spare, 6);
+    assert!(weight.bytes > bytes, "les schémas sans fichier comptent aussi");
+
+    let erased = versions().thin(&disk);
+    assert_eq!((erased.gone, erased.left), (6, 0));
+    assert_eq!(list(&disk, FILE), [last]);
+    assert_eq!(list(&disk, QUIET), quiet);
+    assert_eq!(counts(&disk, "unnamed-"), [1]);
+    assert!(disk.content(&notes).is_some());
+    assert_eq!(versions().weigh(&disk).spare, 0);
+    assert_eq!(versions().thin(&disk).gone, 0);
+}
+
+/// Ce qui vient d'être gardé protège peut-être un enregistrement en cours ; une version datée d'après maintenant n'est pas la dernière ;
+/// une version retenue par un autre programme se dit restée.
+#[test]
+fn effacer_les_anciennes_epargne_ce_qui_vient_d_etre_garde() {
+    let disk = midnight();
+    keep(&disk, FILE);
+    disk.tick(Duration::from_secs(3_600));
+    keep(&disk, FILE);
+    disk.tick(Duration::from_secs(10));
+    keep(&disk, FILE);
+    disk.tick(Duration::from_secs(5));
+    let kept = list(&disk, FILE);
+    assert_eq!(versions().weigh(&disk).spare, 1);
+    assert_eq!(versions().thin(&disk).gone, 1);
+    assert_eq!(list(&disk, FILE), kept[..2]);
+
+    disk.tick(Duration::from_secs(3_600));
+    let own = folder_of(&disk, FILE);
+    let at = |name: &str| format!("{}/{name}", own.replace('\\', "/"));
+    let ahead = at(&format!(
+        "{:012}-working-0123456789abcdef.kyftopo",
+        disk.now().as_secs() + DAY
+    ));
+    disk.put(&ahead, b"son horloge avancait");
+    disk.hold(&at(&kept[1].name), true);
+    let erased = versions().thin(&disk);
+    assert_eq!((erased.gone, erased.left), (1, 1));
+    assert!(disk.content(&ahead).is_none());
+    assert_eq!(list(&disk, FILE), kept[..2]);
 }
 
 #[test]
