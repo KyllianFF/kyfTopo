@@ -49,8 +49,10 @@ const NO_SIZE: Point = Point { x: 1.0, y: 1.0 };
 /// Place réservée aux barres quand on cadre le plan, en pixels d'écran.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Insets {
-    /// À gauche et à droite.
-    pub side: f64,
+    /// À gauche.
+    pub left: f64,
+    /// À droite.
+    pub right: f64,
     /// En haut.
     pub top: f64,
     /// En bas.
@@ -405,8 +407,8 @@ impl Session {
     /// Vrai si un équipement au moins se voit entre les barres, ou s'il n'y en a aucun.
     fn shows_device(&self, insets: Insets) -> bool {
         let area = Rect {
-            min: Point::new(insets.side, insets.top),
-            max: Point::new(self.size.x - insets.side, self.size.y - insets.bottom),
+            min: Point::new(insets.left, insets.top),
+            max: Point::new(self.size.x - insets.right, self.size.y - insets.bottom),
         };
         let devices = self.document.devices();
         devices.is_empty()
@@ -483,7 +485,7 @@ impl Session {
 
     /// Cadre tout le plan. Faux s'il est vide.
     fn show_all(&mut self, insets: Insets) -> bool {
-        let width = (self.size.x - 2.0 * insets.side).max(1.0);
+        let width = (self.size.x - (insets.left + insets.right)).max(1.0);
         let height = (self.size.y - insets.top - insets.bottom).max(1.0);
         // La part de la place que prendrait tout le plan à ce zoom : 1 ou plus, il tient.
         let share = |zoom: f64| {
@@ -529,7 +531,7 @@ impl Session {
         if let Some(place) = self.scene().on_screen(&self.view) {
             self.look_at(
                 self.view.to_plan(place.center()),
-                Point::new(self.size.x / 2.0, insets.top + height / 2.0),
+                Point::new(self.across(insets), insets.top + height / 2.0),
             );
         }
         true
@@ -1075,11 +1077,17 @@ impl Session {
             .collect()
     }
 
-    fn middle(&self) -> Point {
-        Point::new(self.size.x / 2.0, self.size.y / 2.0)
+    /// Le milieu, en largeur, de ce que laissent ces bords.
+    fn across(&self, insets: Insets) -> f64 {
+        (self.size.x + (insets.left - insets.right)) / 2.0
     }
 
-    /// Ce que montre le plan au milieu de l'écran.
+    /// Où l'on regarde : le milieu de l'écran, sans ce qui couvre l'un de ses côtés.
+    fn middle(&self) -> Point {
+        Point::new(self.across(self.room), self.size.y / 2.0)
+    }
+
+    /// Ce que montre le plan au milieu de l'écran, sans ce qui couvre l'un de ses côtés.
     pub fn center(&self) -> Point {
         self.view.to_plan(self.middle())
     }
@@ -1091,10 +1099,10 @@ impl Session {
 
     /// Ce qui se voit du plan, dans son unité. Tout l'écran si les bords ne laissent rien.
     pub(crate) fn free_area(&self) -> Rect {
-        let Insets { side, top, bottom } = self.room;
+        let room = self.room;
         let (min, max) = (
-            Point::new(side, top),
-            Point::new(self.size.x - side, self.size.y - bottom),
+            Point::new(room.left, room.top),
+            Point::new(self.size.x - room.right, self.size.y - room.bottom),
         );
         let screen = if min.x < max.x && min.y < max.y {
             Rect { min, max }
@@ -1318,7 +1326,8 @@ mod tests {
     fn tout_cadrer_montre_tout_entre_les_barres() {
         let mut session = session();
         let insets = Insets {
-            side: 20.0,
+            left: 20.0,
+            right: 20.0,
             top: 60.0,
             bottom: 70.0,
         };
@@ -1343,7 +1352,8 @@ mod tests {
             let mut session = Session::new(crate::samples::generated(count).unwrap());
             session.resize(width, height);
             session.fit(Insets {
-                side: 20.0,
+                left: 20.0,
+                right: 20.0,
                 top: 60.0,
                 bottom: 70.0,
             });
@@ -1354,6 +1364,47 @@ mod tests {
         session.resize(2560.0, 1440.0);
         session.fit(Insets::default());
         assert_eq!(session.view().zoom, FIT_MOST);
+    }
+
+    /// Un panneau à droite : tout se cadre, se pose et se vise dans ce qu'il laisse.
+    #[test]
+    fn un_seul_cote_couvert_deplace_le_milieu() {
+        let insets = Insets {
+            left: 24.0,
+            right: 376.0,
+            top: 60.0,
+            bottom: 70.0,
+        };
+        let mut session = session();
+        session.fit(insets);
+        let place = session.scene().on_screen(&session.view()).unwrap();
+        assert!(place.min.x >= 23.9 && place.max.x <= 424.1, "{place:?}");
+        assert!((place.center().x - 224.0).abs() < 1e-6, "{place:?}");
+        session.set_room(insets);
+        let view = session.view();
+        assert_eq!(view.to_screen(session.center()), Point::new(224.0, 300.0));
+        let area = session.free_area();
+        assert!((view.to_screen(area.min).x - 24.0).abs() < 1e-9);
+        assert!((view.to_screen(area.max).x - 424.0).abs() < 1e-9);
+        // Un équipement couvert ne compte pas : la fenêtre qui change de taille recadre.
+        let alone = vec![device("a", "Seul", 0.0, 0.0)];
+        let mut session = Session::new(Document::new("Un seul", alone, vec![]).unwrap());
+        session.resize(800.0, 600.0);
+        session.set_view(View {
+            zoom: 1.0,
+            origin: Point::new(-600.0, -300.0),
+        });
+        session.reframe(801.0, 600.0, insets, false);
+        assert_eq!(session.view().zoom, FIT_MOST);
+        // Le clavier l'amène au bord de ce qui reste, et pas plus loin.
+        session.set_view(View {
+            zoom: 1.0,
+            origin: Point::new(-600.0, -300.0),
+        });
+        let id = ObjectId::new("a");
+        assert!(session.sees(&id, Insets::default()) && !session.sees(&id, insets));
+        session.go_to(Some(&id), insets);
+        assert!((session.place(&id).unwrap().max.x - 425.0).abs() < 1e-9);
     }
 
     #[test]
@@ -1540,7 +1591,8 @@ mod tests {
     }
 
     const BARS: Insets = Insets {
-        side: 24.0,
+        left: 24.0,
+        right: 24.0,
         top: 64.0,
         bottom: 64.0,
     };
@@ -1557,8 +1609,8 @@ mod tests {
                 session.resize(width, height);
                 session.fit(BARS);
                 let inside = Rect::from_points(
-                    Point::new(BARS.side - 0.1, BARS.top - 0.1),
-                    Point::new(width - BARS.side + 0.1, height - BARS.bottom + 0.1),
+                    Point::new(BARS.left - 0.1, BARS.top - 0.1),
+                    Point::new(width - BARS.right + 0.1, height - BARS.bottom + 0.1),
                 );
                 let view = session.view();
                 let out = session
