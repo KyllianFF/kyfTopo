@@ -1,6 +1,7 @@
 //! L'onglet « Ports » : la liste des ports d'un équipement, et celui que l'on y déplie.
 
 use super::aggregate::port_notes;
+use super::socket::{is_socket, plain_name};
 use super::{MODES, device_named, port_named, quoted, whole_port_name};
 use crate::texts::{Notice, count, plain};
 use kyf_edit::{PortBlock, PortChoice, PortUse, port_use, vlan_owner};
@@ -93,6 +94,8 @@ pub struct PortLine {
     pub is_free: bool,
     /// Il est coupé.
     pub is_disabled: bool,
+    /// Il a une prise sur l'appareil : sa place est sur la façade. Un VLAN, une boucle ou un tunnel n'en a pas.
+    pub is_socket: bool,
     /// Ce que le filtre cherche dans ses mots, puis dans ses VLAN.
     words: Vec<String>,
     ranges: Vec<(u16, u16)>,
@@ -181,19 +184,27 @@ pub fn port_list(document: &Document, device: &ObjectId) -> PortList {
         }
     }
     let mut ends = far_ends(document, device);
+    let names: HashSet<String> = own.values().map(|port| plain_name(port)).collect();
     let lines: Vec<PortLine> = menu
         .ports
         .into_iter()
         .filter_map(|choice| {
             let port = own.get(&choice.id)?;
             let towards = ends.remove(&choice.id).unwrap_or_default();
-            Some(line(&choice, port, bundles.get(&choice.id).copied(), towards))
+            let bundle = bundles.get(&choice.id).copied();
+            Some(PortLine {
+                is_socket: is_socket(port, &names),
+                ..line(&choice, port, bundle, towards)
+            })
         })
         .collect();
     let count = |counts: &dyn Fn(&&PortLine) -> bool| lines.iter().filter(counts).count();
     let trunks = count(&|line| line.mode == Some(PortMode::Trunk));
+    // Un VLAN ou une boucle n'est pas une prise libre. Sans aucune prise, comme un nuage, tout compte.
+    let has_sockets = lines.iter().any(|line| line.is_socket);
+    let free = count(&|line| line.is_free && (line.is_socket || !has_sockets));
     PortList {
-        summary: summary(count(&|line| line.is_free), trunks),
+        summary: summary(free, trunks),
         lines,
     }
 }
@@ -263,6 +274,7 @@ fn line(
         speed: port.speed.map(short_speed).unwrap_or_default(),
         is_free: choice.block.is_none() && !is_wired && !is_bundled,
         is_disabled: port.disabled,
+        is_socket: true,
         id: port.id.clone(),
         name,
         mode,

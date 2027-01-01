@@ -161,21 +161,27 @@ impl Order {
         // Aucun identifiant ne se tire pour déplacer.
         let Transaction { patch, report } = kyf_edit::plan(&self.document, &command, &mut Ids::seeded(0))?;
         let after = Arc::new(self.document.apply(&patch)?);
-        let drawn = |version, document: &Arc<Document>| {
-            let (document, memory) = (Arc::clone(document), Arc::clone(&self.memory));
-            Draft {
-                version,
-                document,
-                memory,
-            }
-            .compute()
-        };
         let before = if self.plan.version() == self.version {
             Arc::clone(&self.plan)
         } else {
-            Arc::new(drawn(self.version, &self.document))
+            let draft = Draft {
+                version: self.version,
+                document: Arc::clone(&self.document),
+                memory: Arc::clone(&self.memory),
+            };
+            Arc::new(draft.compute())
         };
-        let after = Arc::new(drawn(Version::next(), &after));
+        let Some(memory) = self.lanes(&after, &moves, stop) else {
+            return Ok(None);
+        };
+        let after = Arc::new(
+            Draft {
+                version: Version::next(),
+                document: after,
+                memory,
+            }
+            .compute(),
+        );
         if stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
@@ -194,6 +200,19 @@ impl Order {
             before,
             after,
         }))
+    }
+
+    /// Les routes du schéma remis en ordre : ses câbles prennent les couloirs que le rangement leur a laissés. `None` : `stop` l'a arrêté.
+    fn lanes(&self, after: &Arc<Document>, moves: &[Move], stop: &AtomicBool) -> Option<Arc<Hints>> {
+        if self.how == Tidy::Straighten || moves.is_empty() {
+            return Some(Arc::clone(&self.memory));
+        }
+        let page = after.on_page(0);
+        let moved = moves.iter().map(|own| &own.id).collect();
+        let kept: HashMap<&ObjectId, _> = self.memory.routes(&page).collect();
+        let before = |id: &ObjectId| kept.get(id).copied();
+        let routes = tiers::routes(&page, &kyf_layout::Texts::of(&page), &moved, before, stop)?;
+        Some(Arc::new(Hints::from_routes(after, |id| routes.get(id).copied())))
     }
 }
 
@@ -380,6 +399,71 @@ mod tests {
         assert_eq!(*session.document(), before);
         assert!(!session.can_undo() && session.redo().unwrap());
         assert_eq!(session.document(), new.document());
+    }
+
+    /// Les câbles à angle prennent des couloirs que l'ouverture n'aurait pas choisis : ils y restent après « Garder », après un
+    /// aller-retour dans l'historique, et dans le fichier. Annuler rend les anciens.
+    #[test]
+    fn les_couloirs_se_gardent_s_annulent_et_s_enregistrent() {
+        use kyf_model::{CableShape, Cabling};
+
+        let hosts = (0..40).map(|rank| {
+            let place = Position {
+                x: f64::from(rank % 7) * 90.0,
+                y: f64::from(rank / 7) * 90.0,
+            };
+            Device::new(
+                ObjectId::new(format!("p{rank}")),
+                "pc",
+                format!("POSTE-{rank}"),
+                place,
+            )
+        });
+        let switch = Device::new(
+            ObjectId::new("sw"),
+            "switch",
+            "SW-01",
+            Position { x: 0.0, y: 900.0 },
+        );
+        let links = (0..40).map(|rank| {
+            let (id, host) = (
+                ObjectId::new(format!("c{rank}")),
+                ObjectId::new(format!("p{rank}")),
+            );
+            Link::new(id, ObjectId::new("sw"), host, Medium::Copper)
+        });
+        let net = Document::new("40 postes", hosts.chain([switch]).collect(), links.collect()).unwrap();
+        let mut session = Session::new(net.with_cabling(Cabling {
+            shape: CableShape::Angled,
+            combed: false,
+        }));
+        let first = session.plan().scene().clone();
+        let settle = |session: &mut Session| {
+            if let Some(draft) = session.draft() {
+                assert!(session.receive(draft.compute()));
+            }
+        };
+
+        let made = preview(&session, Tidy::ByRole);
+        let shown = made.after.scene().clone();
+        // Sans souvenir de ses couloirs, le même schéma se dessine autrement : c'est bien eux que l'on suit.
+        assert!(
+            *Session::new(made.after.document().as_ref().clone())
+                .plan()
+                .scene()
+                != shown
+        );
+        made.keep(&mut session).unwrap();
+        assert!(*session.plan().scene() == shown);
+        let bytes = session.saving().bytes(None).unwrap();
+        assert!(*crate::files::open(&bytes).unwrap().session.plan().scene() == shown);
+        assert!(session.undo().unwrap());
+        settle(&mut session);
+        assert!(*session.plan().scene() == first);
+        assert!(session.redo().unwrap());
+        settle(&mut session);
+        assert!(*session.plan().scene() == shown);
+        assert!(session.saving().bytes(None).unwrap() == bytes);
     }
 
     #[test]

@@ -8,6 +8,7 @@ use kyf_model::*;
 const WITNESS: &[u8] = include_bytes!("../../../../testdata/format/format-1.kyftopo");
 const PAGES: &[u8] = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
 const ZONES: &[u8] = include_bytes!("../../../../testdata/format/format-1-zones.kyftopo");
+const DETAILS: &[u8] = include_bytes!("../../../../testdata/format/format-1-details.kyftopo");
 const NEWER: &[u8] = include_bytes!("../../../../testdata/format/plus-recent.kyftopo");
 
 fn id(text: impl AsRef<str>) -> ObjectId {
@@ -55,6 +56,7 @@ fn expected() -> (Document, Routes) {
             mode: *mode,
             untagged: VlanId::new(10),
             tagged: VlanList::parse("20,30-40"),
+            voice: None,
         }),
         address: (rank == 0).then(|| "192.0.2.1/24".to_owned()),
         ..Interface::new(id(format!("i{rank}")), format!("1/{rank}"))
@@ -133,6 +135,7 @@ fn expected() -> (Document, Routes) {
             mode: PortMode::Trunk,
             untagged: None,
             tagged: VlanList::parse("1-4094"),
+            voice: None,
         }),
         ..Aggregate::new(id("p"), id("d0"), "Po1", vec![id("i0"), id("i1")])
     };
@@ -141,6 +144,7 @@ fn expected() -> (Document, Routes) {
         number: VlanId::new(number).unwrap(),
         name: format!("VLAN {number}"),
         color,
+        details: None,
     };
     let document = Document::new("Témoin du format 1", devices, links)
         .unwrap()
@@ -448,6 +452,214 @@ fn le_temoin_des_zones_s_ouvre_toujours() {
             .image(&opened.document.notes()[11].image.unwrap())
             .is_none()
     );
+}
+
+/// Le schéma du témoin des détails : chaque champ, et chaque mot de leurs listes.
+fn expected_details() -> Document {
+    let own = |text: &str| text.to_owned();
+    let all = |texts: &[&str]| texts.iter().map(|text| own(text)).collect::<Vec<_>>();
+    let member = |name: &str, model: &str, serial: &str| Member {
+        name: own(name),
+        model: own(model),
+        serial: own(serial),
+    };
+    let property = |name: &str, value: &str| Property {
+        name: own(name),
+        value: own(value),
+    };
+    let full = DeviceDetails {
+        hostname: own("sw-coeur.exemple.lan"),
+        role: own("Cœur de réseau"),
+        status: Status::Planned,
+        criticality: Some(Criticality::Important),
+        vendor: own("Constructeur « A »"),
+        model: own("M-48"),
+        serial: own("SN-0001"),
+        asset_tag: own("INV-12"),
+        site: own("Site 1"),
+        room: own("Salle 2"),
+        rack: own("B3"),
+        rack_unit: own("U12-U13"),
+        system: own("OS 15.2"),
+        contact: own("Astreinte réseau"),
+        documentation: own("https://exemple.invalid/sw"),
+        warranty: own("2030-12-31"),
+        gateway: own("192.0.2.254"),
+        dns: own("192.0.2.53, 2001:db8::53"),
+        vrf: own("GESTION"),
+        description: own("Ligne 1\nligne 2"),
+        notes: own("Une note\n\n\tindentée"),
+        tags: all(&["pile", "à « vérifier »", ""]),
+        members: vec![
+            member("Membre 1", "M-48", "SN-0001"),
+            member("", "", "SN-0002"),
+            Member::default(),
+        ],
+        properties: vec![
+            property("Étage", "3"),
+            property("Étage", "4"),
+            property("Vide", ""),
+        ],
+    };
+    let state = |status: Status, criticality: Criticality| DeviceDetails {
+        status,
+        criticality: Some(criticality),
+        ..DeviceDetails::default()
+    };
+    // Le quatrième a des mots inconnus, le cinquième un champ inconnu : ils ne disent rien.
+    let mut details = vec![
+        full,
+        state(Status::Maintenance, Criticality::Normal),
+        state(Status::Down, Criticality::Critical),
+    ];
+    details.resize(6, DeviceDetails::default());
+    let device = |(rank, details): (usize, DeviceDetails)| {
+        let place = Position {
+            x: 200.0 * rank as f64,
+            y: 0.0,
+        };
+        let (own, name) = (id(format!("d{rank}")), format!("SW {rank}"));
+        Device {
+            details: noted(details),
+            ..Device::new(own, "switch", name, place)
+        }
+    };
+    let mut devices: Vec<Device> = details.into_iter().enumerate().map(device).collect();
+    devices[0].interfaces = vec![
+        Interface {
+            vlans: Some(PortVlans {
+                mode: PortMode::Trunk,
+                untagged: VlanId::new(10),
+                tagged: VlanList::parse("20,30-40"),
+                voice: VlanId::new(50),
+            }),
+            details: noted(PortDetails {
+                description: own("Vers le routeur"),
+                poe: own("PoE+, 30 W"),
+                macs: all(&["02:00:00:00:00:01", "0200.0000.0002"]),
+                more_addresses: all(&["192.0.2.9/24", "2001:db8::9/64"]),
+                parent: None,
+            }),
+            ..Interface::new(id("i0"), "1/0/1")
+        },
+        Interface {
+            nature: PortNature::SubInterface,
+            details: noted(PortDetails {
+                parent: Some(id("i0")),
+                ..PortDetails::default()
+            }),
+            ..Interface::new(id("i1"), "1/0/1.20")
+        },
+        Interface {
+            vlans: Some(PortVlans {
+                voice: VlanId::new(4_094),
+                ..PortVlans::default()
+            }),
+            details: noted(PortDetails {
+                parent: Some(id("absente")),
+                ..PortDetails::default()
+            }),
+            ..Interface::new(id("i2"), "1/0/2")
+        },
+    ];
+    let link = |rank: usize, details: LinkDetails| {
+        let other = id(format!("d{}", rank + 1));
+        Link {
+            details: noted(details),
+            ..Link::new(id(format!("l{rank}")), id("d0"), other, Medium::Copper)
+        }
+    };
+    let cable = |status: Status, length: f64| LinkDetails {
+        status,
+        length: Some(length),
+        ..LinkDetails::default()
+    };
+    let mut links = vec![
+        link(
+            0,
+            LinkDetails {
+                name: own("Lien 1"),
+                category: own("Cat 6A"),
+                technology: own("10GBASE-T"),
+                medium: own("Cuivre blindé"),
+                description: own("Par le faux plafond"),
+                notes: own("Ligne 1\nligne 2"),
+                ..cable(Status::Down, 12.5)
+            },
+        ),
+        link(1, cable(Status::Planned, 0.0)),
+        link(2, cable(Status::Maintenance, MAX_LENGTH)),
+        link(3, LinkDetails::default()),
+    ];
+    links[0].a.interface = Some(id("i0"));
+    let ways = [Some(Lacp::Active), Some(Lacp::Passive), None];
+    let aggregate = |rank: usize| Aggregate {
+        lacp: ways[rank],
+        ..Aggregate::new(
+            id(format!("p{rank}")),
+            id("d0"),
+            format!("Po{}", rank + 1),
+            vec![id(format!("i{rank}"))],
+        )
+    };
+    let mut aggregates: Vec<Aggregate> = (0..3).map(aggregate).collect();
+    aggregates[0].vlans = Some(PortVlans {
+        untagged: VlanId::new(10),
+        voice: VlanId::new(50),
+        ..PortVlans::default()
+    });
+    let vlan = |(rank, usage): (usize, &str)| {
+        let number = VlanId::new(10 * (rank as u16 + 1)).unwrap();
+        let is_first = rank == 0;
+        Vlan {
+            details: noted(VlanDetails {
+                usage: own(usage),
+                description: own(if is_first { "Les serveurs" } else { "" }),
+                subnets: if is_first {
+                    all(&["192.0.2.0/24", "2001:db8::/64"])
+                } else {
+                    Vec::new()
+                },
+            }),
+            ..Vlan::new(id(format!("v{rank}")), number, format!("VLAN {rank}"))
+        }
+    };
+    let usages = USAGES.into_iter().chain(["Caisses"]);
+    let cited = |object: &str, port: Option<&str>| Cited {
+        object: id(object),
+        port: port.map(id),
+    };
+    let ignored = |rule: &str, objects: Vec<Cited>| Ignored {
+        rule: own(rule),
+        objects,
+    };
+    Document::new("Témoin du format 1, avec des détails", devices, links)
+        .and_then(|document| document.with_aggregates(aggregates))
+        .and_then(|document| document.with_vlans(usages.enumerate().map(vlan).collect()))
+        .and_then(|document| document.with_description("Un réseau inventé.\nSur deux lignes."))
+        .and_then(|document| {
+            document.with_ignored(vec![
+                ignored("duplicate-ip", vec![cited("d0", Some("i0")), cited("d1", None)]),
+                ignored("no-gateway", vec![]),
+                ignored("regle-inconnue", vec![cited("absent", None), cited("v0", None)]),
+            ])
+        })
+        .unwrap()
+        .with_view(View::Logical)
+}
+
+#[test]
+fn le_temoin_des_details_s_ouvre_toujours() {
+    let opened = kyf_format::read(DETAILS).unwrap();
+    assert_eq!(opened.document, expected_details());
+    assert_eq!((opened.access.clone(), opened.format), (Access::Write, 1));
+    let again = rewrite(&opened);
+    // L'inconnu compris, à chaque niveau.
+    assert_eq!(text_of(&again), text_of(DETAILS));
+    assert_eq!(kyf_format::read(&again).unwrap(), opened);
+    // Aucun de ces champs ne demande de les connaître.
+    let manifest = String::from_utf8(entry(&again, "manifest.json")).unwrap();
+    assert!(manifest.contains(r#""requires":[],"#), "{manifest}");
 }
 
 #[test]

@@ -5,6 +5,8 @@
 //!
 //! Une série dont le plus grand numéro ne passe pas la huitième prise n'a qu'une rangée, comme un petit appareil ou les montants d'un switch.
 //! Le numéro compte, pas le nombre de ports : un switch de 24 dont il reste six ports garde ses deux rangées.
+//!
+//! Une interface sans prise n'y est pas : voir [`PortLine::is_socket`].
 
 use super::PortLine;
 use kyf_model::fold;
@@ -33,6 +35,8 @@ pub struct Series {
     pub name: String,
     /// Combien de rangées : une ou deux.
     pub rows: usize,
+    /// Vrai si la première colonne n'a qu'un port 0, posé devant les autres.
+    pub has_zero_ahead: bool,
     /// De gauche à droite.
     pub columns: Vec<Column>,
 }
@@ -65,8 +69,13 @@ fn split(name: &str) -> Option<(&str, &str, u32)> {
 type Numbered<'a> = BTreeMap<u32, (usize, &'a str)>;
 
 /// La première prise d'une série s'appelle 0 ou 1.
+///
+/// Une série de 0 à 23 compte depuis 0, qui est alors au-dessus de 1. Mais un 0 ajouté à une série de 1 à 24 ne retourne pas ses rangées : son
+/// plus grand numéro est pair, elle compte depuis 1, et le 0 passe devant.
 fn base(ports: &Numbered<'_>) -> u32 {
-    u32::from(!ports.contains_key(&0))
+    let last = ports.keys().next_back().copied().unwrap_or_default();
+    let counts_from_zero = ports.contains_key(&0) && (last < SMALL || last % 2 == 1);
+    u32::from(!counts_from_zero)
 }
 
 /// Vrai si une rangée suffit.
@@ -75,12 +84,13 @@ fn is_short(ports: &Numbered<'_>) -> bool {
     last.is_none_or(|last| last - base(ports) < SMALL)
 }
 
-/// Range ces ports, donnés dans l'ordre de la liste. Aucun ne manque.
+/// Range les prises de ces ports, donnés dans l'ordre de la liste. Aucune ne manque.
 pub fn front(lines: &[PortLine]) -> Front {
     let mut series: Vec<(&str, Numbered<'_>)> = Vec::new();
     let mut ranks: HashMap<String, usize> = HashMap::new();
     let mut alone = Vec::new();
-    for (rank, line) in lines.iter().enumerate() {
+    let sockets = || lines.iter().enumerate().filter(|(_, line)| line.is_socket);
+    for (rank, line) in sockets() {
         let Some((start, digits, number)) = split(&line.name) else {
             alone.push(rank);
             continue;
@@ -112,10 +122,11 @@ pub fn front(lines: &[PortLine]) -> Front {
     };
     let is_mixed = series.len() > 1 || !alone.is_empty();
     let is_one_row = series.iter().all(|(_, ports)| is_short(ports));
-    if is_mixed && is_one_row && lines.len() <= SMALL as usize && lines.iter().all(is_word) {
+    let is_small = sockets().count() <= SMALL as usize;
+    if is_mixed && is_one_row && is_small && sockets().all(|(_, line)| is_word(line)) {
         return Front {
             series: Vec::new(),
-            names: (0..lines.len()).map(whole).collect(),
+            names: sockets().map(|(rank, _)| whole(rank)).collect(),
         };
     }
     let (pairs, single): (Vec<_>, Vec<_>) = series.into_iter().partition(|(_, ports)| ports.len() > 1);
@@ -135,14 +146,15 @@ pub fn front(lines: &[PortLine]) -> Front {
 fn block(start: &str, ports: &Numbered<'_>) -> Series {
     let (base, rows) = (base(ports), if is_short(ports) { 1 } else { 2 });
     let mut used: BTreeMap<u32, [Option<Socket>; 2]> = BTreeMap::new();
-    for (number, (rank, text)) in ports {
-        let place = number.saturating_sub(base);
+    let socket = |(rank, text): &(usize, &str)| Socket {
+        line: *rank,
+        text: (*text).to_owned(),
+    };
+    for (number, port) in ports.range(base..) {
+        let place = number - base;
         let column = used.entry(place / rows).or_default();
-        if let Some(socket) = column.get_mut((place % rows) as usize) {
-            *socket = Some(Socket {
-                line: *rank,
-                text: (*text).to_owned(),
-            });
+        if let Some(own) = column.get_mut((place % rows) as usize) {
+            *own = Some(socket(port));
         }
     }
     let gaps = || {
@@ -173,9 +185,24 @@ fn block(start: &str, ports: &Numbered<'_>) -> Series {
             .iter_mut()
             .for_each(|column: &mut Column| column.is_apart = false);
     }
+    let ahead = ports.get(&0).filter(|_| base > 0);
+    if let Some(zero) = ahead {
+        if let Some(first) = columns.first_mut() {
+            first.is_apart = true;
+        }
+        let ports = [Some(socket(zero)), None];
+        columns.insert(
+            0,
+            Column {
+                ports,
+                is_apart: false,
+            },
+        );
+    }
     Series {
         name: if name.is_empty() { "Ports" } else { name }.to_owned(),
         rows: rows as usize,
+        has_zero_ahead: ahead.is_some(),
         columns,
     }
 }

@@ -16,6 +16,8 @@ mod names;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use board::crosses;
+
 use crate::Layout;
 use crate::labels::{cable_labels, device_label};
 use board::{Board, MAX_WORK};

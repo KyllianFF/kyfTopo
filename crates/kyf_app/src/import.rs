@@ -283,6 +283,9 @@ fn remade(
     let made = made.with_cabling(document.cabling());
     Ok(made
         .with_vlans(document.vlans().to_vec())?
+        .with_description(document.description())?
+        .with_ignored(document.ignored().to_vec())?
+        .with_view(document.view())
         .with_labels(document.labels()))
 }
 

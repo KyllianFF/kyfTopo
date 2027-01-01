@@ -5,7 +5,9 @@
 //!
 //! Les places ne viennent que du schéma, jamais du hasard : le même donne toujours le même. Un plan déjà rangé ne bouge plus.
 
+mod flaws;
 mod graph;
+mod lanes;
 mod leaves;
 mod pack;
 mod place;
@@ -20,20 +22,24 @@ use crate::Texts;
 use crate::body::side;
 use kyf_model::{Device, Document, MAX_COORDINATE, ObjectId, Position};
 use kyf_scene::font::Face;
-use kyf_scene::label::{GAP, Line, NAME_SIZE, TEXT_SIZE};
+use kyf_scene::label::{GAP, Line, NAME_SIZE, TEXT_SIZE, text_size};
 use kyf_scene::{Point, Token};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use flaws::{Flaws, flaws};
+pub use lanes::routes;
 pub use straight::straighten;
 
 /// Le pas des places trouvées. C'est celui de la grille du plan.
 const GRID: f64 = 24.0;
 /// Place gardée pour un nom, au plus. Un nom plus long s'écrit sur deux lignes, ou coupé : sans cette borne, un seul écarterait tous
 /// ses voisins.
-const WIDEST_NAME: f64 = 168.0;
+const WIDEST_NAME: f64 = 192.0;
 /// Hauteur d'une ligne de texte sous un équipement.
-const TEXT_LINE: f64 = 16.0;
+const TEXT_LINE: f64 = 17.0;
+/// Le zoom où un nom choisit son côté. De plus près, il prend moins de place dans le plan.
+const NAMED_AT: f64 = 0.85;
 
 /// L'étage d'un équipement, du haut vers le bas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -94,13 +100,13 @@ struct Foot {
 }
 
 impl Foot {
-    /// Le nom est gardé là où il se pose d'abord : à droite pour un équipement réseau, dessous pour les autres.
-    fn of(device: &Device, address: Option<&str>) -> Self {
+    /// Le nom est gardé là où il se pose d'abord : à droite pour un équipement réseau, et si `aside`, dessous pour les autres.
+    fn of(device: &Device, address: Option<&str>, aside: bool) -> Self {
         let kind = kyf_catalog::find_or_generic(&device.kind);
         let half = side(device.size) / 2.0;
         let width = |text: &str, face, size| match text.trim() {
             "" => 0.0,
-            text => Line::new(text, face, size, Token::Text).width() * size,
+            text => Line::new(text, face, size, Token::Text).width() * text_size(size, NAMED_AT) / NAMED_AT,
         };
         let widths = [
             width(&device.name, Face::Strong, NAME_SIZE),
@@ -110,7 +116,7 @@ impl Foot {
         let most = widths[0].max(widths[1]);
         let cut = f64::from(u8::from(most > WIDEST_NAME));
         let most = most.min(WIDEST_NAME);
-        if matches!(kind.category, "reseau" | "contexte") && !kind.name_below {
+        if aside || (matches!(kind.category, "reseau" | "contexte") && !kind.name_below) {
             Self {
                 left: half,
                 right: half + if most > 0.0 { GAP + most } else { 0.0 },
@@ -220,7 +226,7 @@ fn spread(want: &[(f64, f64)], apart: impl Fn(usize) -> f64) -> Vec<f64> {
 /// Combien un plan se lit mal : ce qu'il faut reculer pour le voir en entier, sur un écran une fois et demie plus large que haut. Sous
 /// `SMALL`, il se lit d'un coup d'œil, et sa forme ne compte pas.
 fn glance(width: f64, height: f64) -> f64 {
-    const SMALL: f64 = 950.0;
+    const SMALL: f64 = 1_250.0;
     (width / 1.6).max(height).max(SMALL)
 }
 
@@ -232,6 +238,8 @@ struct Scope<'a> {
     /// Vrai si tout le schéma est rangé.
     is_whole: bool,
     feet: Vec<Foot>,
+    /// Les mêmes, avec leur nom à droite.
+    aside: Vec<Foot>,
 }
 
 impl<'a> Scope<'a> {
@@ -242,15 +250,19 @@ impl<'a> Scope<'a> {
             .clone()
             .map(|device| wanted.is_empty() || wanted.contains(&device.id))
             .collect();
-        let address = |rank: usize| texts.addresses.get(rank).and_then(Option::as_deref);
+        let feet = |aside: bool| {
+            let address = |rank: usize| texts.addresses.get(rank).and_then(Option::as_deref);
+            let devices = devices.clone().enumerate();
+            devices
+                .map(|(rank, device)| Foot::of(device, address(rank), aside))
+                .collect()
+        };
         Self {
             document,
             is_whole: chosen.iter().all(|chosen| *chosen),
             chosen,
-            feet: devices
-                .enumerate()
-                .map(|(rank, device)| Foot::of(device, address(rank)))
-                .collect(),
+            feet: feet(false),
+            aside: feet(true),
         }
     }
 

@@ -102,6 +102,7 @@ fn press(window: &mut Window, name: &str) {
 }
 
 /// Amène ce champ sous les yeux, et y va.
+#[cfg(windows)]
 fn go(window: &mut Window, name: &str) {
     window.get_by_role_and_label(Role::TextInput, name).scroll_to_me();
     window.run();
@@ -1404,6 +1405,172 @@ fn des_numeros_eloignes_ne_font_pas_une_facade_vide() {
     assert_eq!(place_of(&own, "1/4001").top(), place_of(&own, "1/1").top());
 }
 
+/// Des numéros espacés ont un espace à chaque colonne : la dernière case reste quand même dans la façade.
+#[test]
+fn des_numeros_espaces_ne_debordent_pas() {
+    let by = |start: &str, step: usize, count: usize, first: usize| -> Vec<String> {
+        let all = (0..count).map(|rank| format!("{start}{}", first + step * rank));
+        all.collect()
+    };
+    let cases = [
+        by("P", 10, 12, 10),
+        by("1/", 13, 12, 1),
+        by("1/", 13, 20, 1),
+        [by("P", 100, 12, 100), series("Gi1/0/", 1..=24)].concat(),
+        series("1/", 0..=24),
+    ];
+    for names in cases {
+        for size in TALL {
+            let window = with_ports(size, &names);
+            let front = window.get_by_role_and_label(Role::ListBox, "Façade").rect();
+            let cells = cells(&window);
+            assert_eq!(cells.len(), names.len());
+            for (name, place) in cells {
+                assert!(front.contains_rect(place), "{name} {size:?} {place:?} {front:?}");
+            }
+        }
+    }
+}
+
+/// Les VLAN et les boucles sont dans la liste, pas sur la façade. Sans aucune prise, la liste vient seule.
+#[test]
+fn la_facade_ne_montre_que_les_prises() {
+    let vlans: Vec<String> = (1..=12).map(|rank| format!("Vlan{}", 10 * rank)).collect();
+    let vlans = [vlans, vec!["Loopback0".to_owned()]].concat();
+    let switch = [series("1/", 1..=24), vlans.clone()].concat();
+    for size in TALL {
+        let window = with_ports(size, &switch);
+        let own = cells(&window);
+        assert_eq!(own.len(), 24, "{size:?}");
+        assert!(own.iter().all(|(name, _)| name.starts_with("1/")));
+        assert!(shown(&window, "24 libres"), "un VLAN n'est pas une prise libre");
+        let window = with_ports(size, &vlans);
+        assert!(window.query_by_role_and_label(Role::ListBox, "Façade").is_none());
+        let list = window.get_by_role_and_label(Role::ListBox, "Ports");
+        assert!(list.query_all_by_role(Role::ListBoxOption).count() > 0);
+    }
+    // Deux switchs de 48 et cent VLAN : seules les prises comptent.
+    let many = [
+        series("1/0/", 1..=48),
+        series("2/0/", 1..=48),
+        series("Vlan", 1..=100),
+    ]
+    .concat();
+    let window = with_ports(TALL[2], &many);
+    assert_eq!(cells(&window).len(), 96);
+    // Un port devenu un VLAN n'emporte pas l'entrée de la façade au clavier.
+    let mut window = with_ports(TALL[2], &series("1/", 1..=12));
+    let place = place_of(&cells(&window), "1/4");
+    press_at(&mut window, place.center());
+    let core = device(&window, "SW-Core");
+    let rename = kyf_app::Command::RenamePort {
+        device: core.id,
+        port: core.interfaces[3].id.clone(),
+        name: "Vlan4".to_owned(),
+    };
+    window.state_mut().session_mut().play(&rename).unwrap();
+    settle(&mut window);
+    assert_eq!(cells(&window).len(), 11);
+    window.get_by_role_and_label(Role::Button, ADD).focus();
+    window.run();
+    key(&mut window, Key::Tab);
+    let at = focused(&window).unwrap_or_default();
+    assert!(at.starts_with("Port 1/1,"), "{at}");
+}
+
+/// Que des pairs, ou que des impairs : l'autre rangée serait vide, elle n'est pas dessinée.
+#[test]
+fn une_rangee_vide_n_est_pas_dessinee() {
+    let even: Vec<String> = (1..=12).map(|rank| format!("P{}", 10 * rank)).collect();
+    let odd: Vec<String> = (0..12).map(|rank| format!("1/{}", 1 + 2 * rank)).collect();
+    for names in [even, odd] {
+        for size in TALL {
+            let window = with_ports(size, &names);
+            let front = window.get_by_role_and_label(Role::ListBox, "Façade").rect();
+            let mut tops: Vec<f32> = cells(&window).iter().map(|(_, place)| place.top()).collect();
+            tops.sort_by(f32::total_cmp);
+            tops.dedup();
+            // Une rangée par bloc, et les blocs se suivent.
+            let tall = tops.len() as f32 * (22.0 + 9.0) - 9.0;
+            assert_eq!((front.top(), front.height()), (tops[0], tall), "{size:?}");
+        }
+    }
+}
+
+/// Un 0 ajouté devant 1 à 24 : les impairs restent en haut, et le 0 est devant, à part.
+#[test]
+fn un_port_0_ajoute_passe_devant() {
+    for size in TALL {
+        let window = with_ports(size, &series("1/", 0..=24));
+        let own = cells(&window);
+        let place = |name| place_of(&own, name);
+        assert_eq!(place("1/0").top(), place("1/1").top(), "{size:?}");
+        assert!(place("1/1").left() > place("1/0").right() + 3.0, "{size:?}");
+        assert_eq!(place("1/2").left(), place("1/1").left(), "{size:?}");
+        assert!(place("1/2").top() > place("1/1").bottom(), "{size:?}");
+        assert_eq!(place("1/24").left(), place("1/23").left(), "{size:?}");
+    }
+}
+
+/// Cent ports aux noms longs rempliraient plusieurs tiroirs avant la liste : elle vient seule. Deux switchs empilés, eux, se voient.
+#[test]
+fn une_facade_trop_haute_laisse_la_place_a_la_liste() {
+    let long: Vec<String> = (0..100)
+        .map(|rank| format!("Liaison vers le bâtiment {} côté cour", rank))
+        .collect();
+    let pile = ["Gi1/0/", "Gi2/0/", "Te1/1/", "Te2/1/"];
+    let pile = pile.map(|start| series(start, 1..=if start.starts_with('G') { 48 } else { 4 }));
+    for size in TALL {
+        let window = with_ports(size, &long);
+        let front = window.query_by_role_and_label(Role::ListBox, "Façade");
+        assert!(front.is_none(), "{size:?}");
+        let list = window.get_by_role_and_label(Role::ListBox, "Ports").rect();
+        let down = list.top() - area(&window, DRAWER).top();
+        assert!(down < 260.0, "{size:?} {down}");
+        let window = with_ports(size, &pile.concat());
+        let front = window.get_by_role_and_label(Role::ListBox, "Façade");
+        assert_eq!(front.query_all_by_role(Role::ListBoxOption).count(), 104);
+    }
+}
+
+/// Page suivante et Page précédente font défiler le tiroir ; le clavier reste sur son port, et une flèche y ramène.
+#[test]
+fn une_page_fait_defiler_le_tiroir_depuis_la_facade() {
+    let names = [series("1/0/", 1..=48), series("2/0/", 1..=48)].concat();
+    let mut window = with_ports([620.0, 540.0], &names);
+    // Sa hauteur à l'écran : zéro hors du tiroir.
+    let tall = |window: &Window, name: &str| {
+        let front = window.get_by_role_and_label(Role::ListBox, "Façade");
+        let mut all = front.query_all_by_role(Role::ListBoxOption);
+        let start = format!("Port {name},");
+        let own = all.find(|node| {
+            node.accesskit_node()
+                .label()
+                .is_some_and(|own| own.starts_with(&start))
+        });
+        let place = own.and_then(|node| node.accesskit_node().bounding_box());
+        place.map_or(0.0, |place| place.height())
+    };
+    let has = |window: &Window, name: &str| tall(window, name) > 20.0;
+    let first = window.get_by_role_and_label(Role::ListBox, "Façade").rect().min;
+    press_at(&mut window, first + egui::vec2(10.0, 28.0));
+    assert!(has(&window, "1/0/1") && !has(&window, "2/0/48"));
+    key(&mut window, Key::PageDown);
+    settle(&mut window);
+    assert!(!has(&window, "1/0/1") && has(&window, "2/0/48"));
+    assert!(focused(&window).unwrap_or_default().starts_with("Port 1/0/1,"));
+    key(&mut window, Key::PageUp);
+    settle(&mut window);
+    assert!(has(&window, "1/0/1") && !has(&window, "2/0/48"));
+    let front = window.get_by_role_and_label(Role::ListBox, "Façade");
+    assert_eq!(front.rect().min, first, "revenu au même endroit");
+    key(&mut window, Key::PageDown);
+    settle(&mut window);
+    key(&mut window, Key::ArrowRight);
+    settle(&mut window);
+    assert!(has(&window, "1/0/3"));
+}
+
 /// Gauche et droite dans la rangée, haut et bas dans la paire puis d'un bloc à l'autre. La liste, elle, reste dans l'ordre.
 #[test]
 fn les_fleches_suivent_la_facade() {
@@ -1589,7 +1756,7 @@ mod images {
         let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
-        let scenes: [(&str, Act); 18] = [
+        let scenes: [(&str, Act); 19] = [
             ("01-liste", |window| ports(window, "SW-Core")),
             ("02-relie", |window| {
                 ports(window, "SW-Core");
@@ -1629,6 +1796,12 @@ mod images {
             ("12-acces-vide", |window| {
                 two(window);
                 press(window, "Accès VLAN…");
+            }),
+            ("19-facade-vlan", |window| {
+                let mut all = series("1/", 1..=24);
+                all.extend((1..=12).map(|rank| format!("Vlan{}", 10 * rank)));
+                all.push("Loopback0".to_owned());
+                give_ports(window, &all);
             }),
             ("18-facade-8", |window| give_ports(window, &series("1/", 1..=8))),
             ("13-facade-24", |window| give_ports(window, &series("1/", 1..=24))),

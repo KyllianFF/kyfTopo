@@ -93,7 +93,12 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - `docs/format` annonce les champs à venir : zones, notes, images, relations et informations détaillées.
 - Le format `.kyftopo` accepte des zones, des textes, des formes, des images et des relations entre équipements. kyfTopo les garde sans les montrer encore. Un schéma qui a des relations s'ouvre en lecture seule pour l'instant.
 - Un export dit quand des zones, des notes ou des relations n'y sont pas. Masqué, il remplace aussi les noms et les adresses écrits dedans, et n'emporte pas les images.
+- Le format `.kyftopo` garde les détails des équipements, des ports, des câbles et des VLAN, la description du schéma et les points de la Revue ignorés. Rien ne les montre encore.
+- Masquer les noms ou les adresses à l'export vaut aussi pour ces détails.
 - `kyftopo.exe` a son icône, sa version et son manifeste ; la fenêtre et la barre des tâches montrent la même icône.
+- « Réorganiser » propose « Ranger par rôle… » : Internet en haut, puis les pare-feu et les routeurs, le cœur, les switchs, et enfin les serveurs, les postes, les bornes et les téléphones. Les câbles à angle passent par des couloirs, entre les rangées.
+- « Redresser… » aligne ce qui est presque droit, sans changer la forme du schéma.
+- Avant de ranger, un aperçu montre le résultat et les anciennes places. Rien ne change avant « Garder », et un seul Ctrl+Z rend tout. Un équipement verrouillé ne bouge pas ; si plusieurs équipements sont choisis, seuls eux bougent. Un câble plié à la main qui serait retracé est annoncé.
 
 ### Corrigé
 

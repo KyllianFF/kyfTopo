@@ -4,8 +4,8 @@
 //! ordre vu est gardé. Les places viennent ensuite, au plus près de ce milieu sans que deux se touchent.
 
 use super::graph::Graph;
-use super::leaves::{Leaves, Set};
-use super::{Foot, GRID, Role, Tile, glance, is_stopped, spread, up};
+use super::leaves::{Leaves, Set, TRUNK};
+use super::{Foot, GRID, Role, Tile, glance, is_stopped, order, snap, spread, up};
 use kyf_scene::Point;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
@@ -13,31 +13,48 @@ use std::sync::atomic::AtomicBool;
 /// Balayages pour trouver l'ordre, puis pour trouver les places.
 const SWEEPS: usize = 10;
 const SETTLES: usize = 8;
+const PULLS: usize = 24;
 /// D'une rangée à la suivante, au moins ; et l'air sous le plus haut.
 const ROW: f64 = 168.0;
 const UNDER: f64 = 84.0;
-/// Un câble qui va loin sur le côté demande de la hauteur : sans elle, il raserait ses voisins.
-const SLOPE: f64 = 0.16;
-const MOST_SLOPE: f64 = 336.0;
+/// Entre deux câbles qui courent entre deux rangées, et ce qu'ils laissent au-dessus et au-dessous d'eux.
+const TRACK: f64 = 12.0;
+const MARGINS: f64 = 40.0;
+/// Câbles l'un sous l'autre entre deux rangées, au plus : au-delà, le plan s'étirerait.
+const MOST_TRACKS: usize = 40;
+/// Un câble droit passe au-dessus du voisin de celui où il va, d'au moins cela. Il lui faut de la hauteur s'il va loin, jusque-là.
+const OVER: f64 = 40.0;
+const MOST_SLOPE: f64 = 480.0;
 /// Air entre deux équipements d'une rangée, puis entre deux blocs.
 const ASIDE: f64 = 40.0;
 const BETWEEN: f64 = 56.0;
 /// Entre deux jumeaux : la place d'un câble et de son étiquette.
 const TWINS: f64 = 192.0;
-/// Ce que pèsent un croisement et une rangée de postes de plus, en unités du plan.
+/// Ce que pèse un croisement, en unités du plan.
 const CROSSING: f64 = 240.0;
+/// Ce que coûtent une rangée de postes de plus, une sorte d'équipements coupée en deux, et un câble droit qui passe sur un équipement.
 const EXTRA_ROW: f64 = 150.0;
+const BROKEN: f64 = 500.0;
+const HIDES: f64 = 90.0;
+/// Les premiers coûtent plus : un petit plan n'en a aucun, quitte à s'élargir. Une foule en aura de toute façon.
+const FIRST_HIDES: usize = 16;
+const FIRST_HIDE: f64 = 210.0;
 /// Un switch reste au-dessus de son bloc, avant toute autre envie.
 const ATTACHED: f64 = 12.0;
 /// Passages réservés aux câbles qui sautent une rangée, au plus.
 const MOST_PASSES: usize = 4_000;
-/// Rangées d'un bloc de postes, puis largeurs d'un site coupé.
-const ROWS: [usize; 15] = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 36, 60, 100, 200];
+/// La moitié d'un passage, puis ce qu'il gagne à chaque câble de plus, jusqu'à celle d'un couloir.
+const PASS: f64 = GRID / 2.0;
+const STRAND: f64 = 5.0;
+/// Équipements par rangée d'un bloc, puis largeurs d'un site coupé.
+const COLUMNS: [usize; 18] = [64, 48, 36, 28, 24, 20, 18, 16, 14, 12, 10, 8, 7, 6, 5, 4, 3, 2];
 const WIDTHS: [f64; 5] = [3_800.0, 5_600.0, 8_000.0, 12_000.0, 18_000.0];
 /// Un étage ne se coupe en plusieurs que s'il est plus large que cela, et si le plan y gagne nettement : les postes d'un morceau
 /// passent alors au-dessus des switchs du suivant.
 const LONG: f64 = 4_800.0;
 const CUT: f64 = 1.25;
+/// Et bien plus si les câbles vont tout droit : ils passent alors sur les postes.
+const CUT_STRAIGHT: f64 = 2.2;
 
 /// Range un site autour de son origine. `beside` : de combien de fois sa largeur le plan s'étendra, avec ses voisins. `None` : il faut
 /// s'arrêter.
@@ -50,23 +67,36 @@ pub fn site(graph: &Graph, nodes: &[usize], beside: f64, stop: &AtomicBool) -> O
             best = Some((cost, tile));
         }
     };
-    for rows in ROWS.into_iter().filter(|rows| *rows <= most.div_ceil(2)) {
+    let first = most.min(COLUMNS[0]);
+    let columns = COLUMNS.into_iter().filter(|columns| *columns < first);
+    for columns in std::iter::once(first).chain(columns) {
         if is_stopped(stop) {
             return None;
         }
-        let sets = site.leaves.sets(graph, &site.stems, rows);
+        let sets = site.leaves.sets(graph, &site.stems, columns);
         // Chaque switch d'une paire se place au-dessus des siens.
         let site = site.over(graph, &sets);
-        let rows = sets.iter().flatten().map(|set| set.rows).max().unwrap_or(1);
-        let extra = EXTRA_ROW * (rows - 1) as f64;
+        let all = || sets.iter().flatten();
+        let rows = all().map(|set| set.rows).max().unwrap_or(1);
+        let hides: usize = all().map(|set| set.hides).sum();
+        let extra = EXTRA_ROW * (rows - 1) as f64
+            + if all().any(|set| set.is_broken) {
+                BROKEN
+            } else {
+                0.0
+            }
+            + HIDES * hides as f64
+            + FIRST_HIDE * hides.min(FIRST_HIDES) as f64;
         let mut web = site.web(&sets);
         web.order();
+        web.align();
         let tile = site.tile(&web, &sets);
         let width = tile.width();
         keep(glance(beside * width, tile.height()) + extra, tile);
         for most in WIDTHS.into_iter().filter(|most| width > LONG && *most < width) {
             let tile = site.cut(&web, &sets, most);
-            keep(CUT * glance(beside * tile.width(), tile.height()) + extra, tile);
+            let cut = if graph.is_straight { CUT_STRAIGHT } else { CUT };
+            keep(cut * glance(beside * tile.width(), tile.height()) + extra, tile);
         }
     }
     best.map(|(_, tile)| tile)
@@ -115,6 +145,17 @@ impl Stem {
         }
     }
 
+    /// Du milieu au plus loin d'entre eux.
+    fn half(&self) -> f64 {
+        self.at.iter().fold(0.0, |far, x| f64::max(far, x.abs()))
+    }
+
+    /// Le plus petit écart entre deux d'entre eux ; infini pour un seul.
+    fn twins(&self) -> f64 {
+        let apart = self.at.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+        apart.fold(f64::INFINITY, f64::min)
+    }
+
     fn tile(&self) -> Tile {
         let places = self.nodes.iter().zip(&self.at);
         Tile {
@@ -129,6 +170,8 @@ struct Site {
     leaves: Leaves,
     /// Les groupes reliés entre eux, et par combien de câbles.
     ties: Vec<(usize, usize, f64)>,
+    /// Les groupes reliés au dehors que plusieurs sites se partagent.
+    rising: Vec<usize>,
 }
 
 /// Le même, une fois ses blocs rangés.
@@ -136,6 +179,9 @@ struct Dressed<'a> {
     stems: Vec<Stem>,
     levels: usize,
     ties: &'a [(usize, usize, f64)],
+    /// Les groupes reliés au dehors que plusieurs sites se partagent : il est au-dessus de celui-ci.
+    rising: &'a [usize],
+    is_straight: bool,
 }
 
 impl Site {
@@ -168,6 +214,13 @@ impl Site {
         }
         let ties: Vec<(usize, usize, f64)> = ties.into_iter().map(|((a, b), count)| (a, b, count)).collect();
         let levels = levels(graph, nodes, &groups, &ties);
+        let is_shared = |node: usize| graph.nodes[node].role == Role::Outside && own[node].is_none();
+        let rising = groups.iter().enumerate();
+        let rising = rising.filter(|(_, group)| {
+            let mut ties = group.iter().flat_map(|node| &graph.ties[*node]);
+            ties.any(|tie| is_shared(tie.to))
+        });
+        let rising = rising.map(|(rank, _)| rank).collect();
         let leaves = Leaves::new(graph, &groups, &levels);
         Self {
             stems: groups
@@ -177,6 +230,7 @@ impl Site {
                 .collect(),
             leaves,
             ties,
+            rising,
         }
     }
 
@@ -191,6 +245,8 @@ impl Site {
             stems: self.stems.iter().zip(sets).map(stem).collect(),
             levels: self.stems.iter().map(|stem| stem.level + 1).max().unwrap_or(0),
             ties: &self.ties,
+            rising: &self.rising,
+            is_straight: graph.is_straight,
         }
     }
 }
@@ -211,35 +267,90 @@ impl Dressed<'_> {
                 let item = if step == steps {
                     web.add(self.levels, foot.left, foot.right, BETWEEN)
                 } else {
-                    // Les câbles s'écartent peu à peu : le passage aussi.
-                    let share = step as f64 / steps as f64;
-                    web.add(from + step, foot.left * share, foot.right * share, GRID)
+                    // Des câbles droits s'écartent peu à peu : le passage aussi.
+                    let share = if self.is_straight {
+                        step as f64 / steps as f64
+                    } else {
+                        1.0
+                    };
+                    web.add(from + step, set.trunk.0 * share, set.trunk.1 * share, GRID)
                 };
+                // Un bloc et ses passages restent droit sous leur switch.
+                web.column[item] = rank;
+                web.passes.insert((rank, from + step), item);
                 web.middle[item] = true;
                 web.tie(above, item, ATTACHED);
                 above = item;
             }
         }
+        let row: Vec<usize> = self.stems.iter().map(|stem| stem.level).collect();
+        self.pass(&mut web, &row);
+        web
+    }
+
+    /// Relie les groupes, et réserve un passage dans les rangées que leurs câbles sautent : droit sous celui du haut, ou droit
+    /// au-dessus de celui du bas.
+    fn pass(&self, web: &mut Web, row: &[usize]) {
+        let sorted = |a: usize, b: usize| if row[a] <= row[b] { (a, b) } else { (b, a) };
+        let mut skips = vec![0usize; self.stems.len()];
+        for (a, b, _) in self.ties {
+            if row[*a].abs_diff(row[*b]) > 1 {
+                skips[*a] += 1;
+                skips[*b] += 1;
+            }
+        }
+        // Un câble qui vient d'au-dessus du site descend droit sur le sien.
+        for stem in self.rising {
+            let half = self.stems[*stem].half() + PASS;
+            for level in 0..row[*stem] {
+                let item = web.add(level, half, half, 0.0);
+                web.column[item] = *stem;
+                web.passes.insert((*stem, level), item);
+                web.tie(*stem, item, 2.0);
+            }
+        }
         let mut passes = 0;
         for (a, b, count) in self.ties {
-            let (top, bottom) = if self.stems[*a].level <= self.stems[*b].level {
-                (*a, *b)
-            } else {
-                (*b, *a)
-            };
-            let (from, to) = (self.stems[top].level, self.stems[bottom].level);
+            let (top, bottom) = sorted(*a, *b);
+            let (from, to) = (row[top], row[bottom]);
+            let is_under = skips[top] > skips[bottom];
+            web.ties.push(Cord {
+                top,
+                bottom,
+                near: if is_under && to > from + 1 { to - 1 } else { from },
+                lines: self.stems[top].nodes.len(),
+                half: self.stems[top].half() + self.stems[bottom].half(),
+                twins: self.stems[top].twins().min(self.stems[bottom].twins()),
+            });
             let mut above = top;
             if to > from + 1 && passes + to - from <= MOST_PASSES {
                 passes += to - from;
+                let column = if is_under { top } else { bottom };
                 for level in from + 1..to {
-                    let item = web.add(level, GRID / 2.0, GRID / 2.0, 0.0);
-                    web.tie(above, item, 2.0);
+                    let item = match web.passes.get(&(column, level)).copied() {
+                        Some(item) if !self.is_straight => {
+                            web.items[item].widen();
+                            item
+                        }
+                        _ => {
+                            // Sous une paire, chacun des deux a le sien.
+                            let far = if is_under { self.stems[top].half() } else { 0.0 };
+                            let item = web.add(level, far + PASS, far + PASS, 0.0);
+                            if !self.is_straight {
+                                web.column[item] = column;
+                                web.passes.insert((column, level), item);
+                            }
+                            item
+                        }
+                    };
+                    if above != item {
+                        web.tie(above, item, 2.0);
+                    }
                     above = item;
                 }
             }
             web.tie(above, bottom, *count);
         }
-        web
     }
 
     fn tile(&self, web: &Web, sets: &[Option<Set>]) -> Tile {
@@ -251,27 +362,103 @@ impl Dressed<'_> {
             let last = feet.len() - 1;
             feet[last] = feet[last].with(set.tile.foot, 0.0, 0.0);
         }
-        let heights = web.heights(&feet);
+        let mut airs = self.airs(web);
+        if let Some(air) = airs.get_mut(self.levels.saturating_sub(1)) {
+            let drops = sets.iter().flatten().map(|set| set.drop.min(MOST_SLOPE));
+            *air = drops.fold(*air, f64::max);
+        }
+        let mut heights = vec![0.0; web.rows.len()];
+        for row in 1..heights.len() {
+            let air = feet[row - 1].bottom + feet[row].top + UNDER.max(airs[row - 1]);
+            heights[row] = heights[row - 1] + up(air.max(ROW), GRID);
+        }
         let mut tile = Tile::default();
         for (rank, stem) in self.stems.iter().enumerate() {
             tile.take(&stem.tile(), web.x[rank], heights[stem.level]);
         }
-        // Les blocs sont les seuls de la dernière rangée, dans l'ordre de leurs groupes.
-        let mut blocks: Vec<usize> = web.rows[self.levels].clone();
-        blocks.sort_unstable();
-        for (set, item) in sets.iter().flatten().zip(blocks) {
-            tile.take(&set.tile, web.x[item], heights[self.levels]);
+        for (rank, set) in sets.iter().enumerate() {
+            if let Some(set) = set {
+                tile.take(&set.tile, web.x[rank], heights[self.levels]);
+            }
         }
         tile
     }
 
+    /// Ce qu'il faut d'air sous chaque rangée pour les câbles qui y courent.
+    fn airs(&self, web: &Web) -> Vec<f64> {
+        let mut airs = vec![0.0; web.rows.len()];
+        if self.is_straight {
+            for cord in &web.ties {
+                let (from, to) = (web.items[cord.top].row, web.items[cord.bottom].row);
+                if to == from + 1 {
+                    airs[from] = f64::max(airs[from], web.slope(cord));
+                }
+            }
+            return airs;
+        }
+        // Ce que couvrent les câbles de chaque équipement, de gauche à droite : deux qui se recouvrent vont l'un sous l'autre.
+        let mut spans: BTreeMap<(usize, usize), (f64, f64, usize)> = BTreeMap::new();
+        for cord in &web.ties {
+            let (a, b) = (web.x[cord.top], web.x[cord.bottom]);
+            let all = spans.entry((cord.near, cord.top)).or_insert((a, a, cord.lines));
+            (all.0, all.1) = (all.0.min(b), all.1.max(b));
+        }
+        let mut edges: Vec<Vec<(f64, isize)>> = vec![Vec::new(); airs.len()];
+        for ((near, _), (low, high, lines)) in spans {
+            edges[near].push((low - ASIDE, lines as isize));
+            edges[near].push((high + ASIDE, -(lines as isize)));
+        }
+        for (air, edges) in airs.iter_mut().zip(&mut edges) {
+            edges.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let (mut now, mut most) = (0isize, 0isize);
+            for (_, lines) in edges {
+                now += *lines;
+                most = most.max(now);
+            }
+            if most > 0 {
+                *air = MARGINS + most.unsigned_abs().min(MOST_TRACKS) as f64 * TRACK;
+            }
+        }
+        airs
+    }
+
+    /// Les blocs d'un site coupé. Là où des câbles descendent plus bas que lui, un bloc s'ouvre en son milieu pour les laisser passer.
+    fn opened(&self, sets: &[Option<Set>]) -> Vec<Option<Tile>> {
+        let mut has_under = vec![false; self.stems.len()];
+        for (a, b, _) in self.ties {
+            let is_first = self.stems[*a].level <= self.stems[*b].level;
+            has_under[if is_first { *a } else { *b }] = true;
+        }
+        let open = |(rank, set): (usize, &Option<Set>)| {
+            let tile = &set.as_ref()?.tile;
+            if self.is_straight || !has_under[rank] {
+                return Some(tile.clone());
+            }
+            let aside = up(self.stems[rank].half() + TRUNK, GRID);
+            let side = |x: f64| if x < 0.0 { -aside } else { aside };
+            let places = tile.places.iter();
+            Some(Tile {
+                places: places
+                    .map(|(node, at)| (*node, Point::new(at.x + side(at.x), at.y)))
+                    .collect(),
+                foot: Foot {
+                    left: tile.foot.left + aside,
+                    right: tile.foot.right + aside,
+                    ..tile.foot
+                },
+            })
+        };
+        sets.iter().enumerate().map(open).collect()
+    }
+
     /// Le même site, où chaque bloc est sous son switch, et où un étage plus large que `most` continue dessous.
     fn cut(&self, web: &Web, sets: &[Option<Set>], most: f64) -> Tile {
+        let tiles: Vec<Option<Tile>> = self.opened(sets);
         let foot = |rank: usize| {
             let own = self.stems[rank].foot;
-            sets[rank]
+            tiles[rank]
                 .as_ref()
-                .map_or(own, |set| own.with(set.tile.foot, 0.0, 0.0))
+                .map_or(own, |tile| own.with(tile.foot, 0.0, 0.0))
         };
         let mut shelves: Vec<Vec<usize>> = Vec::new();
         for row in web.rows.iter().take(self.levels) {
@@ -308,26 +495,31 @@ impl Dressed<'_> {
             let foot = foot(rank);
             cut.add(*row, foot.left, foot.right, BETWEEN);
         }
-        for (a, b, count) in self.ties {
-            let (a, b) = if row[*a] <= row[*b] { (*a, *b) } else { (*b, *a) };
-            cut.tie(a, b, *count);
+        self.pass(&mut cut, &row);
+        // Les passages se mettent au milieu, et chaque rangée garde son ordre.
+        for (row, shelf) in cut.rows.iter_mut().zip(shelves) {
+            let passes = row.iter().copied().filter(|item| *item >= self.stems.len());
+            let passes: Vec<usize> = passes.collect();
+            let (before, after) = shelf.split_at(shelf.len() / 2);
+            *row = before.iter().chain(&passes).chain(after).copied().collect();
         }
-        cut.rows = shelves;
         cut.start();
         cut.settle();
+        cut.align();
 
+        let airs = self.airs(&cut);
         let mut tile = Tile::default();
         let mut bottom: Option<f64> = None;
-        for shelf in &cut.rows {
-            let top = shelf
-                .iter()
-                .map(|rank| self.stems[*rank].foot.top)
-                .fold(0.0, f64::max);
-            let y = bottom.map_or(0.0, |bottom| up(bottom + top + UNDER, GRID));
-            for rank in shelf {
-                tile.take(&self.stems[*rank].tile(), cut.x[*rank], y);
-                if let Some(set) = &sets[*rank] {
-                    tile.take(&set.tile, cut.x[*rank], y + ROW);
+        for (rank, shelf) in cut.rows.iter().enumerate() {
+            let shelf = || shelf.iter().copied().filter(|item| *item < self.stems.len());
+            let top = shelf().map(|rank| self.stems[rank].foot.top).fold(0.0, f64::max);
+            let air = rank.checked_sub(1).map_or(0.0, |above| airs[above]);
+            let y = bottom.map_or(0.0, |bottom| up(bottom + top + UNDER.max(air), GRID));
+            for rank in shelf() {
+                tile.take(&self.stems[rank].tile(), cut.x[rank], y);
+                if let (Some(own), Some(set)) = (&tiles[rank], &sets[rank]) {
+                    let down = up(ROW.max(set.drop.min(MOST_SLOPE)), GRID);
+                    tile.take(own, cut.x[rank], y + down);
                 }
             }
             bottom = Some(tile.foot.bottom);
@@ -391,10 +583,19 @@ fn levels(graph: &Graph, nodes: &[usize], groups: &[Vec<usize>], ties: &[(usize,
             walk(&mut depth, vec![group]);
         }
     }
-    let keys: Vec<(Role, usize)> = depth
+    // Un routeur et la paire de pare-feu où il est branché tiennent chacun le dehors : le routeur est au-dessus. Côte à côte, le câble
+    // de l'un des deux passerait sur l'autre.
+    let kind = |group: usize| order(graph.nodes[groups[group][0]].kind);
+    let is_under = |group: usize| {
+        let beside = near[group]
+            .iter()
+            .filter(|other| role(**other) == Role::Edge && depth[**other] == depth[group]);
+        role(group) == Role::Edge && beside.clone().any(|other| kind(*other) < kind(group))
+    };
+    let keys: Vec<(Role, usize, bool)> = depth
         .iter()
         .enumerate()
-        .map(|(group, depth)| (role(group), depth.unwrap_or_default()))
+        .map(|(group, depth)| (role(group), depth.unwrap_or_default(), is_under(group)))
         .collect();
     let mut rows = keys.clone();
     rows.sort_unstable();
@@ -412,6 +613,27 @@ struct Item {
     air: f64,
 }
 
+impl Item {
+    /// De la place pour un câble de plus.
+    fn widen(&mut self) {
+        self.left = self.left.max((self.left + STRAND).min(TRUNK));
+        self.right = self.right.max((self.right + STRAND).min(TRUNK));
+    }
+}
+
+/// Les câbles d'un groupe vers un autre, plus bas.
+struct Cord {
+    top: usize,
+    bottom: usize,
+    /// La rangée sous laquelle ils courent de côté.
+    near: usize,
+    /// Combien d'équipements du haut ont les leurs.
+    lines: usize,
+    /// Du plus loin au milieu de chaque groupe, en tout ; puis le plus petit écart entre deux équipements d'un même groupe.
+    half: f64,
+    twins: f64,
+}
+
 /// Des rangées, et ce qui relie leurs objets.
 struct Web {
     items: Vec<Item>,
@@ -421,6 +643,11 @@ struct Web {
     near: Vec<Vec<(usize, f64)>>,
     /// Vrai pour un bloc et son passage : il va au milieu des autres, sous son switch.
     middle: Vec<bool>,
+    /// Ceux qui ont le même premier objet sont l'un sous l'autre : un switch, son bloc et leurs passages.
+    column: Vec<usize>,
+    /// Le passage d'une colonne dans une rangée.
+    passes: BTreeMap<(usize, usize), usize>,
+    ties: Vec<Cord>,
     /// Le milieu de chacun.
     x: Vec<f64>,
 }
@@ -432,6 +659,9 @@ impl Web {
             rows: vec![Vec::new(); rows],
             near: Vec::new(),
             middle: Vec::new(),
+            column: Vec::new(),
+            passes: BTreeMap::new(),
+            ties: Vec::new(),
             x: Vec::new(),
         }
     }
@@ -447,6 +677,7 @@ impl Web {
         self.rows[row].push(item);
         self.near.push(Vec::new());
         self.middle.push(false);
+        self.column.push(item);
         self.x.push(0.0);
         item
     }
@@ -607,22 +838,128 @@ impl Web {
         crossings as f64 * CROSSING + length
     }
 
-    /// La hauteur de chaque rangée.
-    fn heights(&self, feet: &[Foot]) -> Vec<f64> {
-        let mut slopes = vec![0f64; self.rows.len()];
-        for (item, near) in self.near.iter().enumerate() {
-            let row = self.items[item].row;
-            for (other, _) in near.iter().filter(|(other, _)| self.items[*other].row == row + 1) {
-                slopes[row] = slopes[row].max((self.x[item] - self.x[*other]).abs());
+    /// L'air qu'il faut à un câble droit pour passer au-dessus des voisins de ses deux bouts.
+    fn slope(&self, cord: &Cord) -> f64 {
+        let (a, b) = (self.x[cord.top], self.x[cord.bottom]);
+        let far = (a - b).abs() + cord.half;
+        // Le voisin du côté où il va, et ce qui le sépare de ce bout.
+        let free = |item: usize, toward: f64| {
+            let row = &self.rows[self.items[item].row];
+            let at = row.iter().position(|other| *other == item)?;
+            let is_right = toward > self.x[item];
+            let other = if is_right {
+                row.get(at + 1)
+            } else {
+                at.checked_sub(1).and_then(|at| row.get(at))
+            };
+            let other = *other?;
+            let own = self.items[other];
+            let edge = if is_right {
+                self.x[other] - own.left
+            } else {
+                self.x[other] + own.right
+            };
+            Some((edge - self.x[item]).abs())
+        };
+        let free = [free(cord.top, b), free(cord.bottom, a)];
+        // Un jumeau est aussi sur son chemin.
+        let least = free
+            .into_iter()
+            .flatten()
+            .chain([cord.twins - GRID])
+            .filter(|free| *free < far)
+            .fold(f64::INFINITY, f64::min);
+        (OVER * far / least.max(GRID)).min(MOST_SLOPE)
+    }
+
+    /// Met droit l'un sous l'autre ce qui est d'une même colonne, puis chacun au plus près de ses voisins. L'ordre vient d'être choisi.
+    fn align(&mut self) {
+        let count = self.items.len();
+        let key: Vec<f64> = (0..count).map(|item| self.x[self.column[item]]).collect();
+        let before = |a: &usize, b: &usize| {
+            let (a, b) = (self.column[*a], self.column[*b]);
+            key[a].total_cmp(&key[b]).then(a.cmp(&b))
+        };
+        let mut rows = std::mem::take(&mut self.rows);
+        for row in &mut rows {
+            row.sort_by(before);
+        }
+        self.rows = rows;
+        // Ce que chaque colonne garde avec celles d'avant et d'après, dans toutes ses rangées.
+        let mut left: Vec<Vec<(usize, f64)>> = vec![Vec::new(); count];
+        let mut right = left.clone();
+        for row in &self.rows {
+            for pair in row.windows(2) {
+                let (a, b, apart) = (
+                    self.column[pair[0]],
+                    self.column[pair[1]],
+                    self.apart(pair[0], pair[1]),
+                );
+                right[a].push((b, apart));
+                left[b].push((a, apart));
             }
         }
-        let mut heights = vec![0.0; self.rows.len()];
-        for row in 1..heights.len() {
-            let air = feet[row - 1].bottom + feet[row].top + UNDER;
-            let slope = (SLOPE * slopes[row - 1]).min(MOST_SLOPE);
-            heights[row] = heights[row - 1] + up(air.max(slope).max(ROW), GRID);
+        let mut near: Vec<Vec<(usize, f64)>> = vec![Vec::new(); count];
+        for (item, own) in self.near.iter().enumerate() {
+            let column = self.column[item];
+            let others = own.iter().map(|(other, weight)| (self.column[*other], *weight));
+            near[column].extend(others.filter(|(other, _)| *other != column));
         }
-        heights
+        let mut order: Vec<usize> = (0..count).filter(|item| self.column[*item] == *item).collect();
+        order.sort_by(before);
+
+        let low = |x: &[f64], column: usize| {
+            let all = left[column].iter().map(|(other, apart)| x[*other] + apart);
+            all.fold(f64::NEG_INFINITY, f64::max)
+        };
+        let high = |x: &[f64], column: usize| {
+            let all = right[column].iter().map(|(other, apart)| x[*other] - apart);
+            all.fold(f64::INFINITY, f64::min)
+        };
+        // Tout pousser à droite, tout pousser à gauche : entre les deux, chacun a sa place aussi.
+        let (mut one, mut other) = (key.clone(), key.clone());
+        for column in &order {
+            one[*column] = key[*column].max(low(&one, *column));
+        }
+        for column in order.iter().rev() {
+            other[*column] = key[*column].min(high(&other, *column));
+        }
+        let mut x: Vec<f64> = one
+            .iter()
+            .zip(&other)
+            .map(|(a, b)| f64::midpoint(*a, *b))
+            .collect();
+        let pull = |x: &mut Vec<f64>, column: usize, step: fn(f64) -> f64| {
+            let weight: f64 = near[column].iter().map(|(_, weight)| weight).sum();
+            if weight > 0.0 {
+                let sum: f64 = near[column]
+                    .iter()
+                    .map(|(other, weight)| x[*other] * weight)
+                    .sum();
+                let (least, most) = (low(x, column), high(x, column));
+                x[column] = step(sum / weight).min(most).max(least);
+            }
+        };
+        for _ in 0..PULLS {
+            order
+                .iter()
+                .for_each(|column| pull(&mut x, *column, |place| place));
+            order
+                .iter()
+                .rev()
+                .for_each(|column| pull(&mut x, *column, |place| place));
+        }
+        // Les écarts sont des multiples du pas : arrondir n'en serre aucun.
+        for column in &order {
+            x[*column] = snap(x[*column]);
+        }
+        for _ in 0..3 {
+            order.iter().for_each(|column| pull(&mut x, *column, snap));
+            order.iter().rev().for_each(|column| pull(&mut x, *column, snap));
+        }
+        for item in 0..count {
+            self.x[item] = x[self.column[item]];
+        }
     }
 }
 

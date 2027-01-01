@@ -2,8 +2,8 @@
 
 use crate::RouteShape;
 use kyf_model::{
-    AreaKind, AreaShape, CableShape, DeviceSize, LineStyle, Medium, NoteKind, PortKind, PortMode, PortNature,
-    PortRole, RelationKind, Status, VlanLabels,
+    AreaKind, AreaShape, CableShape, Criticality, DeviceSize, Lacp, LineStyle, Medium, NoteKind, PortKind,
+    PortMode, PortNature, PortRole, RelationKind, Status, View, VlanLabels,
 };
 
 /// Une valeur d'une liste fermée.
@@ -121,6 +121,15 @@ words!(Status {
     Planned = "planned",
     Maintenance = "maintenance",
     Down = "down",
+});
+words!(Criticality { Normal = "normal", Important = "important", Critical = "critical" });
+words!(Lacp { Active = "active", Passive = "passive" });
+words!(View {
+    Physical = "physical",
+    Logical = "logical",
+    Virtualization = "virtualization",
+    Storage = "storage",
+    Simple = "simple",
 });
 words!(RouteShape {
     VerticalZ = "verticalZ",

@@ -3,7 +3,7 @@
 use kyf_app::samples::{self, Template};
 use kyf_app::session::{Insets, Session};
 use kyf_app::tidy::{Order, Tidy};
-use kyf_layout::{Texts, tiers};
+use kyf_layout::{Hints, Texts, tiers};
 use kyf_model::{CableShape, Cabling, Device, Document, Link, Medium, ObjectId, Position};
 use kyf_scene::theme::Theme;
 use std::collections::HashMap;
@@ -153,12 +153,56 @@ fn two_sites() -> Sketch {
     net
 }
 
-fn crowd() -> Sketch {
+fn crowd(count: usize) -> Sketch {
     let mut net = Sketch::new();
     let wall = net.add("pare-feu", "FW-01");
     let switch = net.add("switch", "SW-01");
     net.link(&wall, &switch, Medium::Copper);
-    net.hosts("pc", "POSTE", 200, &[&switch]);
+    net.hosts("pc", "POSTE", count, &[&switch]);
+    net
+}
+
+/// Un étage bien plus large qu'un écran : 60 switchs, six postes chacun.
+fn floors() -> Sketch {
+    let mut net = Sketch::new();
+    let core = net.add("switch-coeur", "COEUR-01");
+    for floor in 1..=60 {
+        let switch = net.add("switch", &format!("SW-{floor:02}"));
+        net.link(&core, &switch, Medium::MultiModeFiber);
+        net.hosts("pc", &format!("PC-{floor:02}"), 6, &[&switch]);
+    }
+    net
+}
+
+/// Un réseau d'un seul site, de la taille d'une école ou d'une mairie : deux cœurs, dix étages, des serveurs et leur stockage.
+fn campus() -> Sketch {
+    let mut net = Sketch::new();
+    let internet = net.add("internet", "Internet");
+    let walls = net.hosts("pare-feu", "FW-SIEGE", 2, &[&internet]);
+    net.link(&walls[0], &walls[1], Medium::HighAvailability);
+    let cores = net.hosts("switch-coeur", "COEUR-SIEGE", 2, &[&walls[0], &walls[1]]);
+    net.link(&cores[0], &cores[1], Medium::Dac);
+    let servers = net.hosts("serveur", "SRV-SIEGE", 8, &[&cores[0], &cores[1]]);
+    net.hosts("nas", "SAUVEGARDE", 1, &[&servers[0], &servers[1]]);
+    for floor in 1..=10 {
+        let switch = net.add("switch", &format!("SW-ETAGE-{floor:02}"));
+        for core in &cores {
+            net.link(core, &switch, Medium::MultiModeFiber);
+        }
+        net.hosts("pc", &format!("PC-{floor:02}"), 12, &[&switch]);
+        net.hosts("point-acces", &format!("AP-{floor:02}"), 2, &[&switch]);
+        net.hosts("telephone-ip", &format!("TEL-{floor:02}"), 4, &[&switch]);
+    }
+    net
+}
+
+/// Des équipements que rien ne relie, ou presque.
+fn loose() -> Sketch {
+    let mut net = Sketch::new();
+    net.hosts("serveur", "SRV-RESERVE", 3, &[]);
+    net.hosts("switch", "SW-STOCK", 2, &[]);
+    let switch = net.add("switch", "SW-ATELIER");
+    net.hosts("pc", "PC-ATELIER", 2, &[&switch]);
     net
 }
 
@@ -197,7 +241,21 @@ pub fn run(folder: Option<String>) -> Result<(), Box<dyn Error>> {
         ("anneau", ring().build("Anneau", angled)?),
         ("pile", stack().build("Pile", angled)?),
         ("deux-sites", two_sites().build("Deux sites", angled)?),
-        ("foule", crowd().build("200 postes", angled)?),
+        ("foule", crowd(200).build("200 postes", angled)?),
+        ("campus", campus().build("Campus", angled)?),
+        ("etages", floors().build("60 switchs", angled)?),
+        ("anneau-droit", ring().build("Anneau", CableShape::Straight)?),
+        ("pile-droite", stack().build("Pile", CableShape::Straight)?),
+        (
+            "deux-sites-droits",
+            two_sites().build("Deux sites", CableShape::Straight)?,
+        ),
+        (
+            "foule-droite",
+            crowd(200).build("200 postes", CableShape::Straight)?,
+        ),
+        ("campus-droit", campus().build("Campus", CableShape::Straight)?),
+        ("isoles", loose().build("Isolés", angled)?),
         ("siege", samples::siege()?),
         ("datacenter", samples::template(Template::DataCenter)?),
         ("site-distant", samples::template(Template::RemoteSite)?),
@@ -206,6 +264,9 @@ pub fn run(folder: Option<String>) -> Result<(), Box<dyn Error>> {
         all.push((name, samples::generated(count)?));
     }
     for (name, document) in all {
+        if std::env::var("KYFTOPO_SCENE").is_ok_and(|only| !only.split(',').any(|own| own == name)) {
+            continue;
+        }
         let stop = AtomicBool::new(false);
         let texts = Texts::of(&document);
         let start = Instant::now();
@@ -217,7 +278,7 @@ pub fn run(folder: Option<String>) -> Result<(), Box<dyn Error>> {
         // Tout ce que l'aperçu demande : les places, puis le plan et ses câbles.
         let order = Order::new(&Session::new(document.clone()), Tidy::ByRole)?;
         let start = Instant::now();
-        order.compute(&stop)?;
+        let preview = order.compute(&stop)?.ok_or("arrêté")?;
         println!(
             "{name} : {} équipements ; rangés {count} en {:.1} ms, redressés {} en {:.1} ms ; aperçu prêt en {:.1} ms",
             document.devices().len(),
@@ -228,15 +289,58 @@ pub fn run(folder: Option<String>) -> Result<(), Box<dyn Error>> {
         );
         let after = placed(&document, ranged)?;
         let straight = placed(&document, straight)?;
-        for (state, document) in [("avant", document), ("apres", after), ("redresse", straight)] {
-            write(&folder.join(format!("{name}-{state}.png")), document)?;
+        let moved = document.devices().iter().map(|device| &device.id).collect();
+        let routes = tiers::routes(&after, &texts, &moved, |_| None, &stop).unwrap_or_default();
+        let memory = Hints::from_routes(&after, |id| routes.get(id).copied());
+        println!("{}", said(&document, None));
+        println!("{}", said(&after, Some(&memory)));
+        let [before, ranged] = preview.looks();
+        for (state, session) in [
+            ("avant", before),
+            ("apres", ranged),
+            ("redresse", Session::new(straight)),
+        ] {
+            write(&folder.join(format!("{name}-{state}.png")), session)?;
         }
     }
     Ok(())
 }
 
-fn write(path: &Path, document: Document) -> Result<(), Box<dyn Error>> {
-    let mut session = Session::new(document);
+/// Ce qui gêne la lecture de ce plan à 100 %, et sa taille.
+fn said(document: &Document, memory: Option<&Hints>) -> String {
+    let layout = match memory {
+        Some(memory) => kyf_layout::layout_after(document, memory),
+        None => kyf_layout::layout(document),
+    };
+    let drawing = layout.clone().write(document, &Texts::of(document));
+    let flaws = tiers::flaws(document, &layout, &drawing.labels, 1.0);
+    let extent = |own: fn(&Device) -> f64| {
+        let places = || document.devices().iter().map(own);
+        places().fold(f64::MIN, f64::max) - places().fold(f64::MAX, f64::min)
+    };
+    // Le plan vu en entier, dans une fenêtre ordinaire.
+    let whole = drawing.scene.bounds().map_or(1.0, |all| {
+        let (width, height) = (f64::from(SIZE.0) - 48.0, f64::from(SIZE.1) - 48.0);
+        (width / all.width()).min(height / all.height()).min(1.0)
+    });
+    let far = tiers::flaws(document, &layout, &drawing.labels, whole);
+    format!(
+        "    câbles sur icônes {}, noms cachés {}, coupés {}, traversés {}, câbles confondus {} ; vu en entier à {:.0} % : \
+         {} cachés, {} coupés ; {:.0} × {:.0}",
+        flaws.covered,
+        flaws.hidden,
+        flaws.shortened,
+        flaws.crossed,
+        flaws.merged,
+        whole * 100.0,
+        far.hidden,
+        far.shortened,
+        extent(|device| device.position.x),
+        extent(|device| device.position.y),
+    )
+}
+
+fn write(path: &Path, mut session: Session) -> Result<(), Box<dyn Error>> {
     session.resize(f64::from(SIZE.0), f64::from(SIZE.1));
     session.fit(Insets {
         left: 24.0,

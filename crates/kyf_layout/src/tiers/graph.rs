@@ -17,6 +17,8 @@ pub struct Node {
     pub role: Role,
     pub kind: &'static str,
     pub foot: Foot,
+    /// Le même, avec son nom à droite : un câble part de lui vers le bas.
+    pub aside: Foot,
 }
 
 /// Une liaison vers un voisin. Plusieurs câbles entre les deux mêmes équipements n'en font qu'une.
@@ -33,7 +35,7 @@ pub struct Graph {
     pub nodes: Vec<Node>,
     /// Les voisins de chacun, dans l'ordre.
     pub ties: Vec<Vec<Tie>>,
-    /// Vrai si les câbles vont tout droit d'un bout à l'autre.
+    /// Vrai si les câbles vont d'un bout à l'autre sans angle : droits, ou courbes.
     pub is_straight: bool,
 }
 
@@ -80,9 +82,10 @@ impl Graph {
             role: keys[*rank].0,
             kind: kyf_catalog::find_or_generic(&devices[*rank].kind).key,
             foot: scope.feet[*rank],
+            aside: scope.aside[*rank],
         };
         Self {
-            is_straight: scope.document.cabling().shape == CableShape::Straight,
+            is_straight: scope.document.cabling().shape != CableShape::Angled,
             nodes: ranks.iter().map(node).collect(),
             ties: ties
                 .into_iter()

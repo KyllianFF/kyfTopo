@@ -140,6 +140,7 @@ impl Builder {
                 name: format!("Po{number}"),
                 members: members.clone(),
                 vlans: vlans.clone(),
+                lacp: None,
             });
             members
         });

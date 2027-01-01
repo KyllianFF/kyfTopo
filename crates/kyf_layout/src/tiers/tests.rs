@@ -7,6 +7,8 @@ use kyf_model::{CableShape, Cabling, DeviceSize, Link, Medium};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+mod reading;
+
 /// Un réseau qui se décrit en quelques lignes, posé n'importe comment.
 struct Net {
     devices: Vec<Device>,
@@ -81,34 +83,35 @@ fn at(document: &Document, id: &ObjectId) -> Point {
     point(document.device(id).unwrap().position)
 }
 
-/// Le premier équipement qui en touche un autre, noms compris.
+/// Le premier équipement qui en touche un autre, noms compris. Un nom a deux places possibles : la sienne, ou à côté de
+/// l'équipement quand un câble descend de lui.
 fn overlap(document: &Document, moved: impl Fn(&Device) -> bool) -> Option<String> {
     let scope = Scope::new(document, &Texts::of(document), &[]);
-    let mut taken = Boxes::default();
-    let all = || document.devices().iter().enumerate();
-    for (rank, device) in all().filter(|(_, device)| !moved(device)) {
-        taken.add(area(scope.feet[rank], point(device.position), 0.0));
-    }
-    for (rank, device) in all().filter(|(_, device)| moved(device)) {
-        let own = area(scope.feet[rank], point(device.position), 0.0);
-        if taken.touches(&own) {
-            let near = all().filter(|(other, _)| *other != rank);
-            let near = near.filter(|(other, one)| {
-                let mut only = Boxes::default();
-                only.add(area(scope.feet[*other], point(one.position), 0.0));
-                only.touches(&own)
-            });
-            let near: Vec<_> = near
-                .map(|(_, one)| (&one.kind, &one.name, one.position))
-                .collect();
-            return Some(format!(
-                "{} {} {:?} : {near:?}",
-                device.kind, device.name, device.position
-            ));
+    let devices = document.devices();
+    let mut feet = scope.feet.clone();
+    let place = |rank: usize, foot: Foot| area(foot, point(devices[rank].position), 0.0);
+    let touched = |rank: usize, own: Foot, feet: &[Foot]| {
+        let own = place(rank, own);
+        (0..devices.len()).find(|other| {
+            let one = place(*other, feet[*other]);
+            let is_beside = one.max.x <= own.min.x || own.max.x <= one.min.x;
+            *other != rank && !is_beside && one.min.y < own.max.y && own.min.y < one.max.y
+        })
+    };
+    let movable = || (0..devices.len()).filter(|rank| moved(&devices[*rank]));
+    for rank in movable() {
+        if touched(rank, feet[rank], &feet).is_some() && touched(rank, scope.aside[rank], &feet).is_none() {
+            feet[rank] = scope.aside[rank];
         }
-        taken.add(own);
     }
-    None
+    movable().find_map(|rank| {
+        let other = touched(rank, feet[rank], &feet)?;
+        let [own, other] = [rank, other].map(|rank| &devices[rank]);
+        Some(format!(
+            "{} {} {:?}, {} {} {:?}",
+            own.kind, own.name, own.position, other.kind, other.name, other.position
+        ))
+    })
 }
 
 /// Le premier équipement qui est au-dessus d'un autre d'un étage plus haut.
@@ -269,11 +272,15 @@ fn deux_sites_sont_cote_a_cote_sous_internet() {
 
 #[test]
 fn une_rangee_trop_longue_se_coupe() {
-    let mut net = Net::new(6);
-    let switch = net.add("switch", "SW");
-    net.many("pc", "POSTE", 200, &[&switch]);
-    let (width, height) = size(&check(&net.build()));
-    assert!(width < 3_000.0 && height < 2_000.0, "{width} × {height}");
+    // Des câbles droits s'écartent en éventail : il leur faut des rangées plus longues, pour se cacher le moins possible.
+    for (shape, most) in [(CableShape::Angled, 3_000.0), (CableShape::Straight, 7_500.0)] {
+        let mut net = Net::new(6);
+        let switch = net.add("switch", "SW");
+        net.many("pc", "POSTE", 200, &[&switch]);
+        let document = net.build().with_cabling(Cabling { shape, combed: false });
+        let (width, height) = size(&check(&document));
+        assert!(width < most && height < 2_000.0, "{shape:?} : {width} × {height}");
+    }
 }
 
 #[test]
@@ -285,13 +292,18 @@ fn un_etage_trop_long_se_coupe_aussi() {
         net.many("pc", &format!("PC {rank}"), 6, &[&switch[0]]);
     }
     let document = net.build();
-    let after = ranged(&document, &[]);
-    assert_eq!(overlap(&after, |_| true), None);
-    let (width, height) = size(&after);
-    assert!(width < 7_000.0 && height < 4_500.0, "{width} × {height}");
-    // Chacun reste sous le sien, même si un étage continue plus bas.
-    for link in after.links() {
-        assert!(at(&after, &link.a.device).y < at(&after, &link.b.device).y);
+    for (shape, most) in [(CableShape::Angled, 7_000.0), (CableShape::Straight, 8_500.0)] {
+        let after = ranged(
+            &document.clone().with_cabling(Cabling { shape, combed: false }),
+            &[],
+        );
+        assert_eq!(overlap(&after, |_| true), None);
+        let (width, height) = size(&after);
+        assert!(width < most && height < 4_500.0, "{shape:?} : {width} × {height}");
+        // Chacun reste sous le sien, même si un étage continue plus bas.
+        for link in after.links() {
+            assert!(at(&after, &link.a.device).y < at(&after, &link.b.device).y);
+        }
     }
 }
 

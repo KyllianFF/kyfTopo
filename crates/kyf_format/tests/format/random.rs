@@ -2,6 +2,7 @@
 
 use kyf_format::{Route, RouteShape, Routes};
 use kyf_model::*;
+use std::sync::Arc;
 
 /// SplitMix64.
 pub struct Dice(pub u64);
@@ -83,7 +84,113 @@ impl Dice {
             mode: self.one(&[PortMode::Access, PortMode::Trunk, PortMode::Hybrid]),
             untagged: self.maybe(Self::vlan_id),
             tagged: VlanList::parse(&ranges.join(",")),
+            voice: None,
         }
+    }
+
+    /// Des détails, une fois sur quatre : la plupart des objets n'en ont pas.
+    fn rarely<T: Default + PartialEq>(&mut self, value: impl FnOnce(&mut Self) -> T) -> Option<Arc<T>> {
+        (self.next(4) == 0).then(|| value(self)).and_then(noted)
+    }
+
+    fn texts(&mut self, most: usize) -> Vec<String> {
+        (0..self.next(most)).map(|_| self.text()).collect()
+    }
+
+    fn details(&mut self) -> DeviceDetails {
+        let mut own = DeviceDetails {
+            status: self.one(&STATES),
+            criticality: self.maybe(|dice| {
+                dice.one(&[Criticality::Normal, Criticality::Important, Criticality::Critical])
+            }),
+            tags: self.texts(3),
+            ..DeviceDetails::default()
+        };
+        for (_, _, text) in own.texts_mut() {
+            *text = self.text();
+        }
+        own.members = (0..self.next(3))
+            .map(|_| Member {
+                name: self.text(),
+                model: self.text(),
+                serial: self.text(),
+            })
+            .collect();
+        own.properties = (0..self.next(3))
+            .map(|_| Property {
+                name: format!("n{}", self.text()),
+                value: self.text(),
+            })
+            .collect();
+        own
+    }
+
+    fn port_details(&mut self) -> PortDetails {
+        PortDetails {
+            description: self.text(),
+            poe: self.text(),
+            macs: self.texts(3),
+            more_addresses: self.texts(3),
+            parent: self.maybe(|dice| port_id(dice.next(5))),
+        }
+    }
+
+    fn link_details(&mut self) -> LinkDetails {
+        let mut own = LinkDetails {
+            status: self.one(&STATES),
+            length: self.maybe(|dice| dice.number(MAX_LENGTH).abs()),
+            ..LinkDetails::default()
+        };
+        for (_, _, text) in own.texts_mut() {
+            *text = self.text();
+        }
+        own
+    }
+
+    /// Des détails, à une partie de ce qui peut en avoir. Ceux qui ne disent rien restent absents.
+    fn detail(
+        &mut self,
+        devices: &mut [Device],
+        links: &mut [Link],
+        (groups, vlans): (&mut [Aggregate], &mut [Vlan]),
+    ) {
+        for device in devices {
+            device.details = self.rarely(Self::details);
+            for port in &mut device.interfaces {
+                port.details = self.rarely(Self::port_details);
+                if let Some(vlans) = &mut port.vlans {
+                    vlans.voice = self.maybe(Self::vlan_id);
+                }
+            }
+        }
+        for link in links {
+            link.details = self.rarely(Self::link_details);
+        }
+        for group in groups {
+            group.lacp = self.maybe(|dice| dice.one(&[Lacp::Active, Lacp::Passive]));
+        }
+        for vlan in vlans {
+            vlan.details = self
+                .maybe(|dice| VlanDetails {
+                    usage: dice.one(&["", "servers", "dmz", "Caisses « 2 »"]).to_owned(),
+                    description: dice.text(),
+                    subnets: dice.texts(3),
+                })
+                .and_then(noted);
+        }
+    }
+
+    fn ignored(&mut self) -> Vec<Ignored> {
+        let cited = |dice: &mut Self| Cited {
+            object: ObjectId::new(format!("d{}", dice.next(9))),
+            port: dice.maybe(|dice| port_id(dice.next(5))),
+        };
+        (0..self.next(4))
+            .map(|_| Ignored {
+                rule: format!("r{}", self.text()),
+                objects: (0..self.next(4)).map(|_| cited(self)).collect(),
+            })
+            .collect()
     }
 
     fn speed(&mut self) -> Speed {
@@ -407,6 +514,15 @@ pub const RELATIONS: [RelationKind; 13] = [
     RelationKind::Authentication,
 ];
 
+const STATES: [Status; 4] = [Status::Active, Status::Planned, Status::Maintenance, Status::Down];
+const VIEWS: [View; 5] = [
+    View::Physical,
+    View::Logical,
+    View::Virtualization,
+    View::Storage,
+    View::Simple,
+];
+
 /// Un document, et des routes pour une partie de ses câbles. Une fois sur deux, il a des pages.
 pub fn document(seed: u64) -> (Document, Routes) {
     let mut dice = Dice(seed);
@@ -437,20 +553,29 @@ pub fn document(seed: u64) -> (Document, Routes) {
             (0..1 + dice.next(3)).map(port_id).collect(),
         )
     });
-    let aggregates = aggregates.collect();
+    let mut aggregates: Vec<Aggregate> = aggregates.collect();
     let vlans = (0..dice.next(4)).map(|rank| Vlan {
         id: ObjectId::new(format!("v{rank}")),
         number: dice.vlan_id(),
         name: dice.text(),
         color: dice.maybe(|dice| Color([dice.next(256) as u8, dice.next(256) as u8, 7])),
+        details: None,
     });
-    let vlans = vlans.collect();
+    let mut vlans: Vec<Vlan> = vlans.collect();
+    // Un autre tirage : sans détail, chaque graine donne le même schéma qu'avant.
+    let mut other = Dice(!seed);
+    other.detail(&mut devices, &mut links, (&mut aggregates, &mut vlans));
     let document = Document::paged(dice.text(), pages, devices, links)
         .unwrap()
         .with_aggregates(aggregates)
         .unwrap()
         .with_vlans(vlans)
         .unwrap()
+        .with_description(other.text())
+        .unwrap()
+        .with_ignored(other.ignored())
+        .unwrap()
+        .with_view(other.one(&VIEWS))
         .with_cabling(Cabling {
             shape: dice.one(&[CableShape::Straight, CableShape::Angled, CableShape::Curved]),
             combed: dice.is(),

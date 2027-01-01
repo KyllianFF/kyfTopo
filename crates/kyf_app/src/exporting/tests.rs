@@ -3,8 +3,9 @@ use crate::files::open;
 use crate::samples::{Template, bundles, generated, siege, template};
 use kyf_edit::Command;
 use kyf_model::{
-    Aggregate, Device, Document, End, Interface, LabelSettings, Link, Medium, ObjectId, PortVlans, Position,
-    Vlan, VlanId, VlanLabels,
+    Aggregate, Cited, Device, DeviceDetails, Document, End, Ignored, Interface, LabelSettings, Link,
+    LinkDetails, Medium, Member, ObjectId, PortDetails, PortVlans, Position, Property, Status, View, Vlan,
+    VlanDetails, VlanId, VlanLabels, noted,
 };
 use std::io::Read as _;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -81,6 +82,7 @@ fn telling() -> Document {
         number: VlanId::new(12).unwrap(),
         name: said(2),
         color: None,
+        details: None,
     };
     let labels = LabelSettings {
         ports: true,
@@ -206,6 +208,165 @@ fn une_valeur_masquee_n_est_nulle_part_dans_le_fichier() {
             let address = shown.address.as_deref();
             assert_eq!(address == Some(OWN_ADDRESSES[1]), !hidden.addresses, "{what}");
         }
+    }
+}
+
+/// Un schéma dont chaque détail, identifiants compris, répète un nom ou une adresse.
+fn told() -> Document {
+    let whole = telling();
+    let said = || {
+        "SW-Témoin par 10.77.12.1, hôte srv-fennec, pile tapir-nord, 0277.AA00.1122\nvers 10.88.2.1"
+            .to_owned()
+    };
+    let mut details = DeviceDetails {
+        status: Status::Planned,
+        tags: vec!["sw-témoin".to_owned()],
+        members: vec![Member {
+            name: "TAPIR-Nord".to_owned(),
+            model: said(),
+            serial: said(),
+        }],
+        properties: vec![Property {
+            name: "SW-Témoin".to_owned(),
+            value: said(),
+        }],
+        ..DeviceDetails::default()
+    };
+    for (_, _, text) in details.texts_mut() {
+        *text = said();
+    }
+    details.hostname = "SRV-Fennec.zorille.lan".to_owned();
+    (details.gateway, details.dns) = ("10.88.1.254".to_owned(), "10.88.1.53, 10.88.1.54".to_owned());
+    let mut devices = whole.devices().to_vec();
+    devices[0].details = noted(details);
+    for (rank, port) in devices[0].interfaces.iter_mut().enumerate() {
+        port.details = noted(PortDetails {
+            description: said(),
+            poe: "pour sw-témoin".to_owned(),
+            macs: vec!["02:77:AA:00:11:22".to_owned()],
+            more_addresses: vec!["2001:db8:88::1/64".to_owned()],
+            parent: Some(id(["port-10-77-12-1-1", "port quokka absent"][rank])),
+        });
+    }
+    let mut links = whole.links().to_vec();
+    let mut cable = LinkDetails {
+        length: Some(3.5),
+        ..LinkDetails::default()
+    };
+    for (_, _, text) in cable.texts_mut() {
+        *text = said();
+    }
+    links[0].details = noted(cable);
+    let mut vlans = whole.vlans().to_vec();
+    vlans[0].details = noted(VlanDetails {
+        usage: "pour SW-Témoin".to_owned(),
+        description: said(),
+        subnets: vec!["10.88.2.0/24".to_owned()],
+    });
+    let cited = |object: &str, port: Option<&str>| Cited {
+        object: id(object),
+        port: port.map(id),
+    };
+    let ignored = Ignored {
+        rule: "règle de SW-Témoin".to_owned(),
+        objects: vec![
+            cited("sw-témoin-0", Some("port-10-77-12-1-1")),
+            cited("sw-témoin-1", Some("port quokka absent")),
+            cited("câble pc_quokka 7 0", None),
+            cited("groupe 10.77.13.254", None),
+            cited("vlan r&d <zèbre>", None),
+            cited("zèbre absent", None),
+        ],
+    };
+    Document::new(whole.title(), devices, links)
+        .and_then(|made| made.with_aggregates(whole.aggregates().to_vec()))
+        .and_then(|made| made.with_vlans(vlans))
+        .and_then(|made| made.with_description(said()))
+        .and_then(|made| made.with_ignored(vec![ignored]))
+        .unwrap()
+        .with_view(View::Logical)
+        .with_labels(whole.labels())
+}
+
+/// Aucun détail n'échappe au masque : ni un texte, ni une adresse, ni ce qu'un point ignoré cite.
+#[test]
+fn les_details_se_masquent_dans_le_fichier() {
+    let names = ["témoin", "zèbre", "quokka", "fennec", "zorille", "tapir"];
+    let addresses = ["10.77", "10-77", "10.88", "db8", "0277.aa00", "02:77:aa"];
+    for hidden in [NOTHING, NAMES, ADDRESSES, BOTH] {
+        let made = made(told(), Format::Kyftopo, hidden);
+        for (values, is_hidden) in [(&names[..], hidden.names), (&addresses[..], hidden.addresses)] {
+            for value in values {
+                // Les identifiants, neufs dès que l'on masque, étaient seuls à dire « 10-77 ».
+                let is_gone = is_hidden || hidden.any() && *value == "10-77";
+                assert_eq!(!holds(&made.bytes, value), is_gone, "{hidden:?} : {value}");
+            }
+        }
+        let opened = kyf_format::read(&made.bytes).unwrap().document;
+        let own = opened.devices()[0].details.as_ref().unwrap();
+        assert_eq!((own.status, opened.view()), (Status::Planned, View::Logical));
+        assert_eq!(own.members[0].name == "Membre 1", hidden.names);
+        // Les lignes demeurent.
+        assert_eq!(own.notes.lines().count(), 2, "{}", own.notes);
+        let ports = &opened.devices()[0].interfaces;
+        let parent = |rank: usize| ports[rank].details.as_ref().unwrap().parent.clone().unwrap();
+        assert_eq!(parent(0), ports[1].id);
+        assert!(ports.iter().all(|port| port.id != parent(1)));
+        let cited = &opened.ignored()[0].objects;
+        let (devices, links) = (opened.devices(), opened.links());
+        assert_eq!(
+            (&cited[0].object, cited[0].port.as_ref()),
+            (&devices[0].id, Some(&ports[1].id))
+        );
+        assert_eq!(
+            (&cited[1].object, &cited[2].object),
+            (&devices[1].id, &links[0].id)
+        );
+        assert_eq!(
+            (&cited[3].object, &cited[4].object),
+            (&opened.aggregates()[0].id, &opened.vlans()[0].id)
+        );
+        assert!(
+            made.left.is_empty(),
+            "{:?}",
+            made.left
+                .iter()
+                .map(|one| (&one.text, &one.example))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+/// Un dessin ne porte pas les détails, et le dit ; le fichier de kyfTopo dit qu'ils se lisent encore.
+#[test]
+fn les_details_qui_manquent_ou_qui_restent_se_disent() {
+    let whole = told();
+    for format in drawings() {
+        let made = made(whole.clone(), format, BOTH);
+        let says = made.changes.iter().any(|line| line == texts::NO_DETAILS);
+        let is_ours = format == Format::Kyftopo;
+        assert_eq!(says, !is_ours, "{format:?}");
+        assert_eq!(
+            made.stays.contains("les numéros de série"),
+            is_ours,
+            "{}",
+            made.stays
+        );
+        // Le plan montre toutes les adresses d'équipement, mais pas une passerelle ni un sous-réseau.
+        let made = self::made(whole.clone(), format, NOTHING);
+        assert_eq!(
+            made.changes.iter().any(|line| line == texts::HIDDEN),
+            is_ours,
+            "{format:?}"
+        );
+        let bare = self::made(telling(), format, NOTHING);
+        assert!(
+            !bare
+                .changes
+                .iter()
+                .any(|line| line == texts::NO_DETAILS || line == texts::HIDDEN)
+        );
+        assert!(!is_ours || made.addresses > bare.addresses);
     }
 }
 
@@ -418,6 +579,7 @@ fn les_comptes_disent_ce_que_le_fichier_montre() {
         number: VlanId::new(10).unwrap(),
         name: "LAN 10.77.12.0/24".to_owned(),
         color: None,
+        details: None,
     };
     let device = Device::new(id("a"), "switch", "SW", Position::default());
     let own = Document::new("Plan", vec![device], Vec::new())

@@ -472,7 +472,7 @@ fn gap(a: Point, b: Point, area: &Rect) -> f64 {
 }
 
 /// Vrai si le segment touche le rectangle.
-fn crosses(a: Point, b: Point, area: &Rect) -> bool {
+pub fn crosses(a: Point, b: Point, area: &Rect) -> bool {
     let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
     for (start, step, low, high) in [
         (a.x, b.x - a.x, area.min.x, area.max.x),
