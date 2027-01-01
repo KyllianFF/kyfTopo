@@ -1182,6 +1182,8 @@ pub fn island<R>(
         .accessible_name(name)
         .role(Role::Group)
         .anchor(anchor, offset)
+        // La barre du bas change de largeur : egui la pousserait d'après l'ancienne.
+        .constrain(anchor != Align2::LEFT_BOTTOM)
         .fade_in(false)
         .show(ui.ctx(), |ui| {
             let inner = panel_frame(palette).show(ui, content).inner;
