@@ -165,9 +165,10 @@ impl Session {
         self.can_change().is_ok()
     }
 
-    /// Vrai si cette action se fait ici. Ce qui modifie se grise et se refuse quand le schéma se regarde seulement.
+    /// Vrai si cette action se fait ici. Ce qui modifie se grise et se refuse quand le schéma se regarde seulement, annuler et rétablir
+    /// compris.
     pub fn allows(&self, action: Action) -> bool {
-        !action.edits() || self.changes()
+        self.changes() || !(action.edits() || matches!(action, Action::Undo | Action::Redo))
     }
 
     /// Refuse si le schéma se regarde seulement.

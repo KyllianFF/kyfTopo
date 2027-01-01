@@ -1,4 +1,5 @@
 mod failure;
+mod texts;
 mod vlan;
 
 use super::*;
@@ -22,17 +23,34 @@ fn reviewed(devices: Vec<Device>, links: Vec<Link>) -> Vec<Finding> {
     checked(Document::new("Essai", devices, links).unwrap())
 }
 
-/// La revue, et ce qui est vrai de toutes.
 fn checked(document: Document) -> Vec<Finding> {
+    whole(document).findings
+}
+
+/// La revue, et ce qui est vrai de toutes.
+fn whole(document: Document) -> Review {
     let document = Arc::new(document);
-    let findings = review(&document);
-    assert_eq!(review(&document), findings, "deux fois la même");
+    let found = review(&document);
+    assert_eq!(review(&document), found, "deux fois la même");
+    let Review {
+        findings, outages, ..
+    } = &found;
+    let has_outage = findings.iter().any(|finding| finding.rule == Rule::SinglePoint);
+    assert!(!has_outage || *outages == Outages::Checked);
     let ids: HashSet<&str> = findings.iter().map(|finding| finding.id.as_str()).collect();
     assert_eq!(ids.len(), findings.len(), "un identifiant deux fois");
     let is_sorted = findings.is_sorted_by_key(|finding| (finding.rule.topic(), finding.rule));
     assert!(is_sorted);
-    for finding in &findings {
+    for finding in findings {
         assert!(!finding.devices.is_empty(), "{finding:?}");
+        let mut placed: Vec<&ObjectId> = finding.places.iter().map(|(device, _)| device).collect();
+        placed.dedup();
+        let is_address = finding.rule == Rule::SameAddress;
+        assert!(
+            placed.is_empty() != is_address && (!is_address || placed.into_iter().eq(&finding.devices)),
+            "{finding:?}"
+        );
+        assert!(finding.between.is_empty() || finding.rule == Rule::VlanMismatch);
         let ranks: Vec<_> = finding.devices.iter().map(|id| document.rank(id)).collect();
         assert!(
             ranks.iter().all(Option::is_some) && ranks.is_sorted_by(|a, b| a < b),
@@ -42,7 +60,7 @@ fn checked(document: Document) -> Vec<Finding> {
         assert!(finding.links.iter().all(|id| links.contains(id)), "{finding:?}");
         assert!(!finding.title.ends_with('.') && finding.reason.ends_with('.'));
     }
-    findings
+    found
 }
 
 fn titles(findings: &[Finding]) -> Vec<&str> {
@@ -78,9 +96,12 @@ fn planche() -> Document {
 fn la_revue_dit_ce_que_dit_la_planche() {
     let document = planche();
     let findings = checked(document.clone());
-    let said: Vec<[&str; 3]> = findings
+    let said: Vec<[&str; 4]> = findings
         .iter()
-        .map(|finding| [finding.rule.topic().name(), &*finding.title, &*finding.reason])
+        .map(|finding| {
+            let topic = finding.rule.topic().name();
+            [topic, &*finding.title, &*finding.between, &*finding.reason]
+        })
         .collect();
     assert_eq!(
         said,
@@ -88,17 +109,20 @@ fn la_revue_dit_ce_que_dit_la_planche() {
             [
                 "Sécurité",
                 "« SW-Core » est un point unique de panne",
-                "Sa panne coupe 9 équipements d'Internet. Un second cœur, relié aux mêmes voisins, l'évite.",
+                "",
+                "Sur ce schéma, sa panne coupe 9 équipements d'Internet. Pour l'éviter : un second cœur relié aux mêmes voisins, et la bascule réglée entre les deux.",
             ],
             [
                 "Cohérence",
-                "Lien « 1/5 ↔ 1/25 » : VLAN différents aux extrémités",
-                "Tagués 10,30,99 d'un côté, 10,99 de l'autre : le trafic du VLAN 30 se perd.",
+                "Câble « 1/5 — 1/25 » : VLAN différents aux extrémités",
+                "Entre SW-Core et SW-Etage2.",
+                "Tagués 10,30,99 d'un côté, 10,99 de l'autre : le VLAN 30 ne passe pas.",
             ],
             [
                 "Cohérence",
                 "Adresse 10.0.10.101 utilisée par PC-101 et PC-201",
-                "Deux équipements ne peuvent pas répondre à la même adresse.",
+                "",
+                "Deux équipements avec la même adresse se gênent, sauf si elle est partagée exprès (VRRP, cluster, anycast).",
             ],
         ]
     );
@@ -204,9 +228,34 @@ fn beaucoup_d_equipements_se_comptent() {
     assert_eq!(title, "Adresse 10.0.0.1 utilisée par Équipement sans nom et PC 2");
 }
 
+/// L'adresse de gestion ou un port, dans l'ordre du document : l'écran sait quoi ouvrir.
+#[test]
+fn une_adresse_en_double_dit_ou_elle_est_ecrite() {
+    let port = |own: &str, address: &str| Interface {
+        address: Some(address.to_owned()),
+        ..Interface::new(id(own), own)
+    };
+    let mut devices = ["A", "B", "C", "D"].map(|name| device("serveur", name));
+    devices[0].interfaces = vec![port("a1", "10.0.0.9"), port("a2", "10.0.0.1/24")];
+    devices[1].address = Some("10.0.0.1".to_owned());
+    devices[2].address = Some("10.0.0.1".to_owned());
+    devices[2].interfaces = vec![port("c1", "10.0.0.1")];
+    devices[3].address = Some("10.0.0.2".to_owned());
+    let found = reviewed(devices.into(), Vec::new());
+    assert_eq!(found.len(), 1, "{found:?}");
+    let places = [("A", Some("a2")), ("B", None), ("C", None), ("C", Some("c1"))];
+    assert_eq!(
+        found[0].places,
+        places.map(|(device, port)| (id(device), port.map(id)))
+    );
+    assert_eq!(found[0].devices, ["A", "B", "C"].map(id));
+}
+
 #[test]
 fn un_schema_vide_n_a_rien_a_revoir() {
-    assert!(reviewed(Vec::new(), Vec::new()).is_empty());
+    let found = whole(Document::new("Vide", Vec::new(), Vec::new()).unwrap());
+    assert!(found.findings.is_empty());
+    assert_eq!(found.outages, Outages::NoInternet);
     assert_eq!(
         Topic::ALL.map(Topic::name),
         ["Sécurité", "Cohérence", "Lisibilité"]
@@ -262,10 +311,10 @@ fn la_revue_est_rapide() {
         let clock = Instant::now();
         let cables = super::vlan::find(&document).len();
         let vlans = clock.elapsed();
-        let points = super::failure::find(&document).len();
+        let points = super::failure::find(&document).0.len();
         let failures = clock.elapsed() - vlans;
         let clock = Instant::now();
-        let all = review(&document).len();
+        let all = review(&document).findings.len();
         let whole = clock.elapsed();
         eprintln!(
             "{name} : tout {whole:?} pour {all} points ; adresses {read:?} + {compared:?} ({clashes}), VLAN {vlans:?} ({cables}), pannes {failures:?} ({points})"

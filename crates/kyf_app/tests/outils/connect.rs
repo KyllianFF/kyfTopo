@@ -1264,3 +1264,62 @@ fn en_lecture_seule_un_port_ne_se_change_pas() {
         assert!(bench.tools.asks().is_none() && bench.tools.swaps().is_none());
     }
 }
+
+/// « Connecter » propose un port d'un agrégat sans câble : le menu écrit l'agrégat sous ce port, et le message dit que le câble y entre.
+#[test]
+fn connecter_dit_l_agregat_ou_le_cable_entre() {
+    let named = |id: &str, device: &str, ports: &[usize], name: &str| {
+        let mut group = group(ports, name);
+        (group.id, group.device) = (ObjectId::new(id), ObjectId::new(device));
+        group
+    };
+    for (groups, state, spoken, way) in [
+        (vec![], "libre", "Port 1, libre", ""),
+        (
+            vec![named("g1", "sw", &[0, 1], "Po1")],
+            "Po1",
+            "Port 1, libre, fait partie de l'agrégat Po1",
+            " : il entre dans l'agrégat Po1",
+        ),
+        (
+            vec![named("g1", "sw", &[0, 1], " ")],
+            "agrégat",
+            "Port 1, libre, fait partie d'un agrégat",
+            " : il entre dans un agrégat",
+        ),
+        (
+            vec![named("g2", "pc", &[0], "bond0")],
+            "libre",
+            "Port 1, libre",
+            " : il entre dans l'agrégat bond0",
+        ),
+        (
+            vec![
+                named("g1", "sw", &[0, 1], "Po1"),
+                named("g2", "pc", &[0], "bond0"),
+            ],
+            "Po1",
+            "Port 1, libre, fait partie de l'agrégat Po1",
+            " : il entre dans l'agrégat Po1 et dans l'agrégat bond0",
+        ),
+        (
+            vec![named("g1", "sw", &[0, 1], "Po1"), named("g2", "pc", &[0], "Po1")],
+            "Po1",
+            "Port 1, libre, fait partie de l'agrégat Po1",
+            " : il entre dans l'agrégat Po1 aux deux bouts",
+        ),
+    ] {
+        let start = house().with_aggregates(groups).unwrap();
+        let mut bench = Bench::new(start.clone(), 1.0);
+        bench.tap(Mods::NONE, Key::Char('c'));
+        bench.click(0.0, 0.0);
+        let port = bench.tools.asks().unwrap().1.ports[0].clone();
+        assert_eq!(texts::port_state(&port), state, "{way}");
+        assert_eq!(texts::spoken_port(&port), spoken, "{way}");
+        assert_eq!(bench.accept().0, "1");
+        bench.click(400.0, 130.0);
+        assert_eq!(said(bench.accept().1), format!("Câble branché{way}."));
+        bench.act(Action::Undo);
+        assert_eq!(*bench.session.document(), start);
+    }
+}

@@ -7,7 +7,7 @@ use crate::focus::Target;
 use crate::session::{Refused, SEEN, Session};
 use crate::texts::{self, Notice};
 use kyf_edit::{Command, Plug, PlugPort, PortMenu, Refusal, Side};
-use kyf_model::{Link, Medium, ObjectId, PortKind};
+use kyf_model::{Document, End, Link, Medium, ObjectId, PortKind};
 use kyf_scene::label::Side as Beside;
 use kyf_scene::{Point, Rect};
 
@@ -354,10 +354,17 @@ impl Cable {
             medium: self.medium,
         };
         let arrival = asked.device.clone();
+        let joined = match &command {
+            Command::Connect { a, b, .. } => [a, b].map(|plug| bundle_at(session.document(), plug)),
+            _ => [None, None],
+        };
         session.play(&command)?;
         // Le câble neuf est choisi ; le clavier va à l'arrivée, d'où part souvent le suivant.
         session.move_keyboard(&arrival);
-        Ok((true, Some(texts::connected())))
+        Ok((
+            true,
+            Some(texts::connected(joined.each_ref().map(Option::as_deref))),
+        ))
     }
 
     /// Son trait : l'équipement d'où il part, et où il va. `at` : le pointeur, s'il est sur le plan. Sans lui, il va à
@@ -376,6 +383,18 @@ impl Cable {
         let tip = under.cloned().map(Tip::On);
         Some((start.cloned(), tip.or(at.map(Tip::At))?))
     }
+}
+
+/// Le nom de l'agrégat où entre un câble branché là.
+fn bundle_at(document: &Document, plug: &Plug) -> Option<String> {
+    let PlugPort::Existing(port) = &plug.port else {
+        return None;
+    };
+    let end = End {
+        device: plug.device.clone(),
+        interface: Some(port.clone()),
+    };
+    kyf_edit::bundle_of(document, &end).map(str::to_owned)
 }
 
 pub(super) fn other(side: Side) -> Side {
@@ -424,7 +443,8 @@ impl Grips {
     }
 
     /// Remet les poignées d'accord avec le survol, le choix et la vue. `at` : le pointeur, s'il est sur le plan.
-    pub fn look(&mut self, at: Option<Point>, session: &Session) {
+    /// `is_shown_only` : ce qui est choisi se montre, sans « + » pour en tirer un câble.
+    pub fn look(&mut self, at: Option<Point>, session: &Session, is_shown_only: bool) {
         // Un câble qui passe entre l'équipement et sa poignée ne la prend pas ; un autre équipement, si.
         let is_held = at.is_some_and(|at| self.holds(at, session) && !session.is_on_icon(at));
         if !is_held {
@@ -439,7 +459,7 @@ impl Grips {
         let mut all = Vec::new();
         if chosen.len() <= MOST_ENDS {
             // Un équipement seul : un câble ne part pas de plusieurs.
-            let is_alone = chosen.len() == 1;
+            let is_alone = chosen.len() == 1 && !is_shown_only;
             for id in chosen {
                 grips(id, is_alone, session, &mut all);
             }

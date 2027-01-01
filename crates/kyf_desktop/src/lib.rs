@@ -1,6 +1,7 @@
 //! La fenêtre de l'application. Seul crate à connaître la bibliothèque d'interface.
 
 pub mod app;
+mod arrange;
 mod asking;
 mod banner;
 mod bar;
@@ -32,8 +33,10 @@ mod properties;
 mod recovery;
 pub mod relief;
 mod rename;
+pub mod review;
 mod search;
 mod settings;
+mod sheet;
 mod slide;
 mod start;
 mod still;

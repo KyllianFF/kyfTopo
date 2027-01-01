@@ -252,14 +252,11 @@ pub enum Action {
 }
 
 impl Action {
-    /// Vrai pour ce qui modifie le schéma, ou ouvre de quoi le modifier. Un schéma que l'on regarde seulement le refuse : voir
-    /// [`Session::allows`](crate::session::Session::allows). Les flèches n'y sont pas : sans rien de choisi, elles déplacent la vue.
+    /// Vrai pour ce qui change le schéma, ou prend en main de quoi le changer. Annuler et rétablir n'en sont pas.
     pub fn edits(self) -> bool {
         matches!(
             self,
-            Self::Undo
-                | Self::Redo
-                | Self::Delete
+            Self::Delete
                 | Self::Add
                 | Self::Insert
                 | Self::AddSwitch
@@ -651,6 +648,20 @@ mod tests {
 
     fn action(mods: Mods, key: Key) -> Option<Action> {
         find(Chord::new(mods, key)).map(|line| line.action)
+    }
+
+    #[test]
+    fn annuler_et_enregistrer_ne_sont_pas_des_changements() {
+        for key in ['d', 'v'] {
+            assert!(
+                action(Mods::CTRL, Key::Char(key)).is_some_and(Action::edits),
+                "{key}"
+            );
+        }
+        for key in ['z', 'y', 's', 'c', 'f', 'a', '0', '1'] {
+            let action = action(Mods::CTRL, Key::Char(key)).unwrap();
+            assert!(!action.edits(), "{key}");
+        }
     }
 
     #[test]

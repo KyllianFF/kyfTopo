@@ -4,6 +4,7 @@
 //! rendu des noms à compter.
 
 mod add;
+mod arrange;
 mod attach;
 mod connect;
 mod delete;
@@ -19,6 +20,7 @@ mod shift;
 mod view;
 
 pub use add::{free_place, free_place_in};
+pub use arrange::{Arrange, side};
 pub use attach::{Junction, junction};
 pub use connect::{Plug, PlugPort, free_name};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
@@ -50,6 +52,14 @@ pub enum Command {
         objects: Vec<ObjectId>,
         /// Le décalage voulu. Au bord du plan, le groupe s'arrête d'un bloc : voir [`reach`].
         by: Position,
+    },
+    /// Aligne des équipements, ou les espace également. Un verrouillé ne bouge jamais, et rien ne se pose sur un autre : sinon, rien ne
+    /// change. Un câble plié à la main suit si ses deux bouts bougent d'autant.
+    Arrange {
+        /// Les objets choisis. Les câbles ne comptent pas.
+        objects: Vec<ObjectId>,
+        /// Comment.
+        how: Arrange,
     },
     /// Retire des équipements, avec leurs câbles et leurs agrégats, et des câbles. Un équipement verrouillé reste.
     Delete {
@@ -359,6 +369,28 @@ pub enum Refusal {
         /// À quel bout.
         side: Side,
     },
+    /// Trop peu d'équipements choisis pour les ranger.
+    TooFew {
+        /// Combien il en faut, au moins.
+        least: usize,
+    },
+    /// Deux équipements se toucheraient.
+    Touching {
+        /// Leurs noms.
+        devices: [String; 2],
+    },
+    /// Des équipements verrouillés ne sont pas sur la même ligne, ou la même colonne.
+    LockedApart {
+        /// L'alignement demandé.
+        how: Arrange,
+        /// Leurs noms.
+        devices: Vec<String>,
+    },
+    /// Des équipements verrouillés sont entre les deux du bout : ils ne peuvent pas s'écarter.
+    LockedBetween {
+        /// Leurs noms.
+        devices: Vec<String>,
+    },
 }
 
 impl Refusal {
@@ -389,6 +421,10 @@ impl Refusal {
             Self::EmptyPortName => "EDT-022",
             Self::PortNameTooLong => "EDT-023",
             Self::NoPort { .. } => "EDT-024",
+            Self::TooFew { .. } => "EDT-025",
+            Self::Touching { .. } => "EDT-026",
+            Self::LockedApart { .. } => "EDT-027",
+            Self::LockedBetween { .. } => "EDT-028",
         }
     }
 }
@@ -440,6 +476,10 @@ impl fmt::Display for Refusal {
                 )
             }
             Self::NoPort { .. } => write!(f, "{} : un bout du câble n'a pas de port", self.code()),
+            Self::TooFew { least } => write!(f, "{} : moins de {least} équipements choisis", self.code()),
+            Self::Touching { .. } => write!(f, "{} : deux équipements se toucheraient", self.code()),
+            Self::LockedApart { .. } => write!(f, "{} : équipements verrouillés désalignés", self.code()),
+            Self::LockedBetween { .. } => write!(f, "{} : équipements verrouillés au milieu", self.code()),
         }
     }
 }
@@ -453,6 +493,7 @@ impl std::error::Error for Refusal {}
 pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Transaction, Refusal> {
     match command {
         Command::Move { objects, by } => shift::plan(document, &chosen(document, objects)?, *by),
+        Command::Arrange { objects, how } => arrange::plan(document, &chosen(document, objects)?, *how),
         Command::Delete { objects } => Ok(delete::plan(document, &chosen(document, objects)?)),
         Command::Add { kind, at } => add::plan(document, kind, *at, ids),
         Command::Attach { kind, at, from } => attach::plan(document, kind, *at, from, ids),

@@ -223,7 +223,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let mut has_types = false;
     let (mut shot, mut warns) = (None, wish.format != Format::Kyftopo);
     let mut session = None;
-    let mut has_numbers = false;
+    let has_numbers;
     let (bytes, changes) = match wish.format {
         Format::Kyftopo => {
             let fields = original.devices().iter().map(|device| &device.address);
@@ -241,6 +241,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                 has_types |= place.is_none();
                 places.extend(place);
             }
+            has_numbers = mask::has_vlan_numbers(original);
             let bytes = if wish.hidden.any() {
                 masked(saving, &document)?
             } else {

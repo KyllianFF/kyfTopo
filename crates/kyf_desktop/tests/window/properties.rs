@@ -18,7 +18,7 @@ pub(crate) fn sized(size: [f32; 2], sample: Sample) -> Window {
 }
 
 /// Une fenêtre où un clic ouvre le tiroir.
-fn wide() -> Window {
+pub(crate) fn wide() -> Window {
     sized([1280.0, 800.0], Sample::Siege)
 }
 
@@ -71,7 +71,7 @@ pub(crate) fn enter(window: &mut Window, name: &str) {
 }
 
 /// Remplace tout ce qui est dans le champ.
-fn retype(window: &mut Window, text: &str) {
+pub(crate) fn retype(window: &mut Window, text: &str) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);
     window.step();
     window.key_press(Key::Backspace);
@@ -79,7 +79,7 @@ fn retype(window: &mut Window, text: &str) {
     letters(window, text);
 }
 
-fn device(window: &Window, name: &str) -> Device {
+pub(crate) fn device(window: &Window, name: &str) -> Device {
     let mut devices = window.state().session().document().devices().iter();
     devices.find(|device| device.name == name).unwrap().clone()
 }
@@ -88,7 +88,7 @@ pub(crate) fn address(window: &Window, name: &str) -> String {
     device(window, name).address.unwrap_or_default()
 }
 
-fn undo(window: &mut Window) {
+pub(crate) fn undo(window: &mut Window) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     window.run();
     settle(window);
@@ -489,6 +489,72 @@ fn ctrl_z_d_un_champ_intact_ne_touche_que_le_schema() {
     assert_eq!(value(&window, "Adresse de gestion"), "");
 }
 
+/// Le menu « Affichage » resté ouvert, le clavier revenu dans un champ : un Ctrl+Z défait la frappe seule, puis le schéma.
+#[test]
+fn ctrl_z_menu_affichage_ouvert_ne_defait_qu_une_chose() {
+    let mut window = wide();
+    show(&mut window, "PC-101");
+    window.get_by_role_and_label(Role::RadioButton, "Grand").click();
+    window.run();
+    let large = device(&window, "PC-101");
+    let eye = window.get_by_role_and_label(Role::Button, "Affichage").rect();
+    click(&mut window, eye.center(), Modifiers::NONE);
+    window.run();
+    window.get_by_role_and_label(Role::TextInput, "Nom").focus();
+    window.run();
+    let menu = "Affichage du plan";
+    assert!(is_shown(&window, menu));
+    window.key_press(Key::End);
+    window.run();
+    letters(&mut window, "Q");
+    assert_eq!(value(&window, "Nom"), "PC-101Q");
+    for _ in 0..3 {
+        if value(&window, "Nom") == "PC-101" {
+            break;
+        }
+        undo(&mut window);
+        assert_eq!(device(&window, "PC-101"), large);
+    }
+    assert_eq!(value(&window, "Nom"), "PC-101");
+    assert!(is_shown(&window, menu));
+    // Intact, le champ rend les deux raccourcis au schéma.
+    undo(&mut window);
+    assert_ne!(device(&window, "PC-101"), large);
+    window.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+    window.run();
+    assert_eq!(device(&window, "PC-101"), large);
+}
+
+/// Vrai si le lecteur d'écran dit ce nouveau nom ; celui de l'équipement choisi, le plan le dit aussi.
+fn renames(window: &Window, name: &str) -> bool {
+    let all = message(window);
+    let text = kyf_app::texts::renamed(name).text;
+    all.split(" | ").any(|one| one == text)
+}
+
+/// Ce que le lecteur d'écran dit d'une saisie s'efface avec le tiroir, sauf ce que sa fermeture vient d'écrire.
+#[test]
+fn la_phrase_de_la_saisie_s_efface_avec_le_tiroir() {
+    let mut window = wide();
+    show(&mut window, "PC-101");
+    enter(&mut window, "Nom");
+    retype(&mut window, "PC-Accueil");
+    key(&mut window, Key::Tab);
+    assert!(renames(&window, "PC-Accueil"), "{}", message(&window));
+    window.state_mut().session_mut().select(None);
+    window.run();
+    assert!(!is_open(&window));
+    assert!(!renames(&window, "PC-Accueil"), "{}", message(&window));
+    show(&mut window, "PC-Accueil");
+    enter(&mut window, "Nom");
+    retype(&mut window, "PC-Entree");
+    // Un lecteur d'écran ferme sans quitter le champ.
+    window.get_by_label(CLOSE).click_accesskit();
+    window.run();
+    assert!(!is_open(&window));
+    assert!(renames(&window, "PC-Entree"), "{}", message(&window));
+}
+
 /// Le nom : Entrée l'écrit et reste, tout choisi ; quitté vide, il reprend l'ancien ; vide avec Entrée, il est refusé et rattrapable.
 #[test]
 fn le_nom_s_ecrit_et_se_refuse() {
@@ -583,7 +649,7 @@ fn une_adresse_deja_ailleurs_se_dit_et_s_ecrit() {
     show(&mut window, "Borne-Etage1");
     let tabs = window.query_all_by_role(Role::Tab);
     let tabs: Vec<_> = tabs.filter_map(|tab| tab.accesskit_node().label()).collect();
-    assert!(tabs.contains(&"Réseau".to_owned()), "{tabs:?}");
+    assert!(tabs.contains(&"Réseau 1".to_owned()), "{tabs:?}");
     tab(&mut window, "Réseau");
     assert!(!said(&window, "Adresse de gestion").contains("Aussi sur"));
     // Entier à côté du tiroir.
@@ -621,7 +687,7 @@ fn retirer_garde_d_abord_la_saisie() {
     letters(&mut window, "10.0.10.77");
     window.get_by_label("Actions sur l'équipement").click();
     window.run();
-    window.get_by_label_contains("Retirer").click();
+    window.get_by_role_and_label(Role::MenuItem, "Retirer").click();
     window.run();
     settle(&mut window);
     assert!(!is_open(&window));
@@ -712,6 +778,20 @@ fn une_saisie_ne_passe_pas_a_l_autre_onglet() {
     window.run();
     settle(&mut window);
     assert!(!message(&window).contains("PC-Accueil"), "{}", message(&window));
+    // Même si rien n'y était plus choisi.
+    window.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab);
+    window.run();
+    enter(&mut window, "Nom");
+    retype(&mut window, "PC-Salle");
+    window.get_by_label(CLOSE).click_accesskit();
+    window.run();
+    assert!(renames(&window, "PC-Salle"), "{}", message(&window));
+    window.state_mut().session_mut().select(None);
+    window.run();
+    window.key_press_modifiers(Modifiers::COMMAND, Key::Tab);
+    window.run();
+    settle(&mut window);
+    assert!(!renames(&window, "PC-Salle"), "{}", message(&window));
 }
 
 /// Une touche, un clic et du texte arrivés à la même image ne perdent rien.
@@ -1116,7 +1196,7 @@ fn les_onglets_tiennent_avec_cent_vingt_huit_ports() {
 }
 
 /// Un équipement de cent vingt-huit ports, tiroir ouvert.
-fn many(window: &mut Window) {
+pub(crate) fn many(window: &mut Window) {
     let core = device(window, "SW-Core");
     let mut own = core.clone();
     let port = core.interfaces[0].clone();

@@ -7,7 +7,7 @@ use super::{Insets, MIN_TARGET, Session};
 use crate::focus::Target;
 use crate::texts;
 use kyf_model::{Device, ObjectId};
-use kyf_scene::{Item, Point, Rect, Shape};
+use kyf_scene::{Item, MIN_ZOOM, Point, Rect, Shape, View};
 
 /// Un objet que le clavier atteint.
 #[derive(Clone, Debug, PartialEq)]
@@ -153,6 +153,40 @@ impl Session {
             // Un câble peut être plus long que l'écran : en voir une partie suffit.
             let (from, to) = (place.center(), area.center());
             self.pan_by(to.x - from.x, to.y - from.y);
+        }
+    }
+
+    /// La vue qui montre tous ces objets entre les barres, avec ce qui s'écrit à côté : celle de maintenant s'ils s'y voient déjà, glissée
+    /// juste assez s'ils y tiennent, reculée sinon. Elle est seulement rendue : rien ne bouge.
+    pub fn view_of(&mut self, ids: &[ObjectId], insets: Insets) -> View {
+        /// Les textes ne rétrécissent pas autant que le plan : on recule en plusieurs fois.
+        const STEPS: usize = 12;
+        let before = self.view;
+        let width = (self.size.x - insets.left - insets.right).max(1.0);
+        let height = (self.size.y - insets.top - insets.bottom).max(1.0);
+        for _ in 0..STEPS {
+            let places = ids.iter().filter_map(|id| self.surrounds(id));
+            let Some(place) = places.reduce(|all, one| all.union(&one)) else {
+                break;
+            };
+            let share = (width / place.width()).min(height / place.height());
+            if share >= 1.0 || self.view.zoom <= MIN_ZOOM {
+                self.slide_to(&place, insets);
+                break;
+            }
+            let center = Point::new(insets.left + width / 2.0, insets.top + height / 2.0);
+            let middle = self.view.to_plan(place.center());
+            self.change_zoom(self.view.zoom * share.min(0.98));
+            self.look_at(middle, center);
+        }
+        let found = self.view;
+        self.set_view(before);
+        // L'arrondi d'un calcul n'est pas un mouvement.
+        let moves = (found.origin.x - before.origin.x).hypot(found.origin.y - before.origin.y) * before.zoom;
+        if found.zoom == before.zoom && moves < 0.01 {
+            before
+        } else {
+            found
         }
     }
 

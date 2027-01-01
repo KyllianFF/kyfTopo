@@ -223,6 +223,8 @@ pub struct Home {
     spots: Vec<Key>,
     /// La souris a servi en dernier, et non le clavier. Où elle était.
     is_mouse: bool,
+    /// Un clic est venu après la dernière touche : le cadre du clavier ne se montre plus.
+    is_clicked: bool,
     pointer: Option<Pos2>,
     /// Ce qui est sous la souris garde sa place : dans la liste ou l'aperçu, puis dans la page entière.
     holds: Holds,
@@ -695,9 +697,10 @@ impl Home {
         let events = ctx.input(|input| input.events.clone());
         for event in events {
             match event {
-                Event::Key { pressed: true, .. } => self.is_mouse = false,
+                Event::Key { pressed: true, .. } => (self.is_mouse, self.is_clicked) = (false, false),
                 Event::PointerMoved(at) => self.is_mouse |= self.pointer != Some(at),
-                Event::MouseWheel { .. } | Event::PointerButton { .. } => self.is_mouse = true,
+                Event::PointerButton { .. } => (self.is_mouse, self.is_clicked) = (true, true),
+                Event::MouseWheel { .. } => self.is_mouse = true,
                 _ => {}
             }
         }
@@ -1555,10 +1558,17 @@ impl Home {
         } else {
             Glyph::More.paint(&painter, place.center(), ink);
         }
-        focus_ring(ui, &response, rect.shrink(3.0), palette);
-        focus_ring(ui, &dots, place, palette);
+        self.ring(ui, &response, rect.shrink(3.0), palette);
+        self.ring(ui, &dots, place, palette);
         if self.menu.is_none() {
             dots.on_hover_text(name_of_dots());
+        }
+    }
+
+    /// Le cadre du clavier, tant que l'on ne clique pas.
+    fn ring(&self, ui: &Ui, response: &Response, rect: Rect, palette: &Palette) {
+        if !self.is_clicked {
+            focus_ring(ui, response, rect, palette);
         }
     }
 
@@ -1620,7 +1630,7 @@ impl Home {
         let below = name.size().y + 1.0;
         painter.galley(pos2(rect.left() + ICON, top), name, palette.second);
         painter.galley(pos2(rect.left() + ICON, top + below), under, palette.second);
-        focus_ring(ui, &response, rect.shrink(3.0), palette);
+        self.ring(ui, &response, rect.shrink(3.0), palette);
     }
 
     /// La ligne qui montre les autres schémas sans fichier.
@@ -1642,7 +1652,7 @@ impl Home {
         Glyph::Down.paint(painter, place, ink);
         let at = pos2(rect.left() + ICON, rect.center().y);
         painter.text(at, Align2::LEFT_CENTER, &text, regular(TEXT), ink);
-        focus_ring(ui, &response, rect.shrink(3.0), palette);
+        self.ring(ui, &response, rect.shrink(3.0), palette);
         if response.clicked() {
             self.shows_all = true;
             self.current = self.keys.get(DRAFTS - 1).copied();

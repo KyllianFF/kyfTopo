@@ -1,26 +1,29 @@
 //! Les barres posées sur le plan (planches 1A et 1H) : ce qui défait et la page en haut à gauche, les commandes en haut à droite, les
 //! outils en bas. Ce qui n'existe pas encore est à sa place, inactif. Le reste est dans la barre de titre.
 
+use crate::arrange;
 use crate::cables;
 use crate::display;
 use crate::strip::HEIGHT as TABS;
 use crate::theme::Palette;
 use crate::widgets::{
-    Button, Glyph, HEIGHT, ISLAND_PAD, Line, Look, island, menu_rule, menu_title, panel_frame, rule, strip,
+    Button, Glyph, HEIGHT, ISLAND_PAD, Line, Look, island, menu_rule, menu_state, panel_frame, rule, strip,
     strip_width,
 };
 use eframe::egui::{
     self, Align2, PointerButton, Popup, Response, Stroke, Theme, ThemePreference, Ui, accesskit::Role, vec2,
 };
-use kyf_app::ViewSetting;
+use kyf_app::arrange::NAME as ARRANGE;
 use kyf_app::details::READ_ONLY;
 use kyf_app::display::NAME as DISPLAY;
 use kyf_app::file_texts;
 use kyf_app::home_texts;
 use kyf_app::model::Medium;
+use kyf_app::review::texts::{CLOSE as CLOSE_REVIEW, NAME as REVIEW, TIP as REVIEW_TIP};
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::tools::Tool;
+use kyf_app::{Arrange, ViewSetting};
 
 /// Ouvre la fenêtre de l'export.
 const EXPORT: &str = "Exporter…";
@@ -77,6 +80,10 @@ pub enum Ask {
     Cables,
     /// Régler ce que montre le plan.
     View(ViewSetting),
+    /// Ouvrir la revue, ou la fermer.
+    Review,
+    /// Ranger les équipements choisis.
+    Arrange(Arrange),
     /// Montrer la légende, ou la retirer.
     Legend(bool),
 }
@@ -88,10 +95,13 @@ enum Does {
     Nothing,
     Do(Action),
     Export,
+    Review,
     /// Prendre un câble, dans le menu des câbles.
     Cables,
     /// Ce que montre le plan.
     View,
+    /// Ranger les équipements choisis.
+    Arrange,
     /// Les autres commandes.
     BottomMenu,
 }
@@ -122,6 +132,12 @@ pub struct State<'a> {
     pub adds: bool,
     /// Un câble est en main.
     pub links: bool,
+    /// La revue est ouverte.
+    pub reviews: bool,
+    /// Elle vient de se fermer : le clavier revient à son bouton.
+    pub leaves_review: bool,
+    /// Une saisie n'est pas encore écrite : le clic sur « Annuler » la garde, puis la défait.
+    pub types: bool,
     /// La légende se montre.
     pub legend: bool,
 }
@@ -186,10 +202,11 @@ fn steps(can_undo: bool, can_redo: bool) -> Vec<Slot<'static>> {
 }
 
 /// L'îlot du haut, à droite. `view` : la largeur de la liste des vues.
-fn commands(view: f32) -> Vec<Slot<'static>> {
+fn commands(view: f32, reviews: bool) -> Vec<Slot<'static>> {
+    let review = Button::text(REVIEW, Look::Bare).tip(REVIEW_TIP).held(reviews);
     vec![
         soon(soon_list("Vue : Physique").shows("Physique").width(view)),
-        soon(Button::text("Revue", Look::Bare)),
+        Some((review, Does::Review)),
         soon(Button::text("Présenter", Look::Bare)),
         Some((Button::text(EXPORT, Look::Bare), Does::Export)),
     ]
@@ -212,7 +229,7 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
     let connect = Button::text(name, Look::Bare).opens_list().tip(tip).held(links);
     let connect = Some((connect, Does::Cables));
     let list = |name| soon(soon_list(name));
-    let arrange = soon(Button::glyph("Réorganiser", Glyph::Arrange).opens_list());
+    let arrange = Some((Button::glyph(ARRANGE, Glyph::Arrange).opens_list(), Does::Arrange));
     let view = Some((Button::glyph(DISPLAY, Glyph::Eye).opens_list(), Does::View));
     let (name, percent) = zoom;
     let percent = Button::text(name, Look::Bare)
@@ -291,7 +308,7 @@ impl Bars {
             all.into_iter().filter(move |tier| *tier <= widest)
         };
         let left = width(ui, &steps(true, true));
-        let fits_beside = |view: &f32| left + BETWEEN + width(ui, &commands(*view)) <= room;
+        let fits_beside = |view: &f32| left + BETWEEN + width(ui, &commands(*view, false)) <= room;
         let views = [(VIEW.1, Tier::Large), (VIEW.0, Tier::Narrow)];
         let views = views.into_iter().filter(|(_, least)| widest >= *least);
         let view = views.map(|(view, _)| view).find(fits_beside);
@@ -401,7 +418,7 @@ impl Bars {
     pub fn show(&self, ui: &Ui, palette: &Palette, state: &State<'_>) -> Vec<Ask> {
         let mut asks = Vec::new();
         let session = state.session;
-        let left = steps(session.can_undo(), session.can_redo());
+        let left = steps(session.can_undo() || state.types, session.can_redo());
         let anchor = Align2::LEFT_TOP;
         self.island(
             ui,
@@ -414,7 +431,7 @@ impl Bars {
             &mut asks,
         );
         if let Some(view) = self.view {
-            let (anchor, right) = (Align2::RIGHT_TOP, commands(view));
+            let (anchor, right) = (Align2::RIGHT_TOP, commands(view, state.reviews));
             self.island(ui, palette, "Commandes", anchor, -EDGE, right, state, &mut asks);
         }
         if self.below > 0.0 {
@@ -458,17 +475,23 @@ impl Bars {
                         rule(ui, palette);
                         continue;
                     };
-                    let button = match does {
-                        Does::View => {
-                            let is_open = display::is_open(ui.ctx());
-                            let button = button.open(is_open).expands(is_open);
-                            if is_open { button.framed() } else { button }
-                        }
-                        Does::Do(action) if !state.session.allows(action) => button.because(ui, READ_ONLY),
-                        Does::Cables if !state.session.allows(Action::Connect) => {
-                            button.because(ui, READ_ONLY)
-                        }
-                        _ => button,
+                    let is_open = match does {
+                        Does::View => Some(display::is_open(ui.ctx())),
+                        Does::Arrange => Some(arrange::is_open(ui.ctx())),
+                        _ => None,
+                    };
+                    let button = match is_open {
+                        Some(true) => button.open(true).expands(true).framed(),
+                        Some(false) => button.open(false).expands(false),
+                        None => match does {
+                            Does::Do(action) if !state.session.allows(action) => {
+                                button.because(ui, READ_ONLY)
+                            }
+                            Does::Cables if !state.session.allows(Action::Connect) => {
+                                button.because(ui, READ_ONLY)
+                            }
+                            _ => button,
+                        },
                     };
                     let response = button.show(ui, palette);
                     match does {
@@ -483,6 +506,14 @@ impl Bars {
                                 asks.push(Ask::Export);
                             }
                         }
+                        Does::Review => {
+                            if response.clicked() {
+                                asks.push(Ask::Review);
+                            }
+                            if state.leaves_review {
+                                response.request_focus();
+                            }
+                        }
                         Does::Cables => {
                             if response.clicked() {
                                 asks.push(Ask::Cables);
@@ -492,11 +523,19 @@ impl Bars {
                         Does::View => {
                             asks.extend(display::menu(&response, palette, state));
                         }
+                        Does::Arrange => {
+                            asks.extend(arrange::menu(&response, palette, state.session).map(Ask::Arrange));
+                        }
                         Does::BottomMenu => {
                             let mut opens = None;
                             let menu = |ui: &mut Ui| opens = bottom_menu(ui, palette, asks);
                             drop_down(&response, palette, "Autres commandes du plan", menu);
-                            asks.extend(display::low(ui, &response, palette, state, opens));
+                            // Un des deux, ou aucun : celui que l'on vient de demander, et si c'est au clavier.
+                            let asked = |low| opens.filter(|(own, _)| *own == low).map(|(_, by_key)| by_key);
+                            let picked =
+                                arrange::low(ui, &response, palette, state.session, asked(Low::Arrange));
+                            asks.extend(picked.map(Ask::Arrange));
+                            asks.extend(display::low(ui, &response, palette, state, asked(Low::View)));
                         }
                     }
                 }
@@ -505,14 +544,28 @@ impl Bars {
     }
 }
 
-/// Les lignes de « ··· » dans la barre de titre, quand un schéma se voit. `is_tight` : les commandes du haut y sont aussi.
-pub fn top_menu(ui: &mut Ui, palette: &Palette, state: &FileState, is_tight: bool, asks: &mut Vec<Ask>) {
+/// Les lignes de « ··· » dans la barre de titre, quand un schéma se voit. `is_tight` : les commandes du haut y sont aussi. `reviews` : la
+/// revue est ouverte.
+pub fn top_menu(
+    ui: &mut Ui,
+    palette: &Palette,
+    state: &FileState,
+    (is_tight, reviews): (bool, bool),
+    asks: &mut Vec<Ask>,
+) {
     files(ui, palette, state, asks);
     if is_tight {
         menu_rule(ui, palette, MENU);
-        for name in ["Vue physique", "Revue", "Présenter"] {
-            Line::new(Role::MenuItem, name, MENU).soon().show(ui, palette);
+        Line::new(Role::MenuItem, "Vue physique", MENU)
+            .soon()
+            .show(ui, palette);
+        let name = if reviews { CLOSE_REVIEW } else { REVIEW };
+        if Line::new(Role::MenuItem, name, MENU).show(ui, palette).clicked() {
+            asks.push(Ask::Review);
         }
+        Line::new(Role::MenuItem, "Présenter", MENU)
+            .soon()
+            .show(ui, palette);
         let export = Line::new(Role::MenuItem, EXPORT, MENU);
         if export.show(ui, palette).clicked() {
             asks.push(Ask::Export);
@@ -542,7 +595,7 @@ pub fn dress(ui: &mut Ui, palette: &Palette, width: f32) {
 
 /// Le groupe « Fichier » (planche 1F) : où en est le fichier, puis ce qu'on peut en faire.
 fn files(ui: &mut Ui, palette: &Palette, state: &FileState, asks: &mut Vec<Ask>) {
-    menu_title(ui, palette, &state.file, MENU);
+    menu_state(ui, palette, &state.file, MENU);
     entry(ui, palette, Action::Open, asks);
     let import = Line::new(Role::MenuItem, home_texts::IMPORT, MENU);
     if import.show(ui, palette).clicked() {
@@ -576,18 +629,27 @@ fn entry(ui: &mut Ui, palette: &Palette, action: Action, asks: &mut Vec<Ask>) {
     }
 }
 
-/// Ce que la barre du bas n'a pas la place de montrer. Rend si « Affichage » est demandé, et si c'est au clavier.
-fn bottom_menu(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) -> Option<bool> {
+/// Un menu de la barre du bas qui s'ouvre par « ··· ».
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Low {
+    Arrange,
+    View,
+}
+
+/// Ce que la barre du bas n'a pas la place de montrer. Rend le menu demandé, et si c'est au clavier.
+fn bottom_menu(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) -> Option<(Low, bool)> {
     entry(ui, palette, Action::PickHand, asks);
-    for name in ["Relation", "Réorganiser"] {
-        Line::new(Role::MenuItem, name, MENU).soon().show(ui, palette);
-    }
-    let view = Line::new(Role::MenuItem, DISPLAY, MENU).show(ui, palette);
+    Line::new(Role::MenuItem, "Relation", MENU)
+        .soon()
+        .show(ui, palette);
+    let lows = [(Low::Arrange, ARRANGE), (Low::View, DISPLAY)];
+    let lows = lows.map(|(low, name)| (low, Line::new(Role::MenuItem, name, MENU).show(ui, palette)));
     menu_rule(ui, palette, MENU);
     for action in [Action::ZoomIn, Action::ZoomOut, Action::ZoomReset] {
         entry(ui, palette, action, asks);
     }
-    view.clicked().then(|| !view.clicked_by(PointerButton::Primary))
+    let asked = lows.iter().find(|(_, line)| line.clicked());
+    asked.map(|(low, line)| (*low, !line.clicked_by(PointerButton::Primary)))
 }
 
 pub fn drop_down(button: &Response, palette: &Palette, name: &str, content: impl FnOnce(&mut Ui)) {
