@@ -134,7 +134,6 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - En présentant, les listes de VLAN et de ports ne sont plus effacées à tort.
 - Un numéro de série de quatre chiffres ne remplace plus un débit ; l'export signale qu'il reste lisible.
 - Une adresse MAC coupée par un retour à la ligne, ou aux séparateurs mêlés, se masque aussi. Un morceau resté lisible s'annonce.
-- En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
 - Importer un fichier de plusieurs pages donne un seul schéma avec toutes ses pages, depuis kyfRev, draw.io ou Visio. On choisit celles que l'on garde.
 - Un schéma repris de kyfRev garde les équipements présents sur plusieurs pages, les câbles d'une page à une autre, ses zones, ses notes et son inventaire. Les zones et les notes ne se voient pas encore.
 - Une page illisible n'arrête plus l'import : le compte rendu la nomme, et les autres arrivent.
