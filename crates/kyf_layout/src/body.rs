@@ -1,6 +1,7 @@
 //! La place d'un équipement : son côté, et ce que son dessin occupe vraiment. Un câble s'arrête à ce bord.
 
-use kyf_model::{Device, DeviceSize};
+use kyf_model::{Device, DeviceSize, Status};
+use kyf_scene::sign::{Mark, Sign};
 use kyf_scene::{Point, Rect};
 
 /// Côté d'un équipement de taille normale, dans l'unité du plan.
@@ -49,6 +50,30 @@ impl Body {
     pub fn edge(&self) -> Rect {
         self.extent.expand(GAP)
     }
+}
+
+/// Le signe de son statut. En service, il n'en a pas.
+pub fn mark(device: &Device) -> Option<Mark> {
+    let sign = match device.details.as_ref()?.status {
+        Status::Active => return None,
+        Status::Planned => Sign::Planned,
+        Status::Maintenance => Sign::Maintenance,
+        Status::Down => Sign::Down,
+    };
+    Some(Mark {
+        sign,
+        body: Body::new(device).extent,
+    })
+}
+
+/// Ce qu'il occupe avec son signe, et ce que le signe prend encore au-dessus : aucun nom n'y va. Les câbles, eux, vont jusqu'au dessin.
+pub fn signed(device: &Device) -> (Rect, f64) {
+    let extent = Body::new(device).extent;
+    let square = Rect::square(
+        Point::new(device.position.x, device.position.y),
+        side(device.size),
+    );
+    mark(device).map_or((extent, 0.0), |mark| (mark.room(&square), mark.above()))
 }
 
 /// Où le segment de `from` à `to` sort du rectangle ; `from` s'il n'y est pas.

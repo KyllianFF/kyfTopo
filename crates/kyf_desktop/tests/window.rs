@@ -55,6 +55,12 @@ mod files;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/inventory.rs"]
+mod inventory;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/legend.rs"]
 mod legend;
 #[path = "window/link.rs"]

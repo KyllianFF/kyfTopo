@@ -4,6 +4,7 @@
 //! page à cette taille, jamais agrandi. Rien n'est repeint tant que rien ne bouge.
 
 pub mod miniature;
+pub mod signs;
 pub mod viewer;
 
 use crate::drawings::{Drawings, WHITE, push_quad};
@@ -20,18 +21,19 @@ use eframe::egui::{
 };
 use kyf_app::catalog::DeviceKind;
 use kyf_app::clipboard::Clipboard;
-use kyf_app::device_side;
 use kyf_app::focus::{Focus, Mark, Target};
 use kyf_app::model::{DeviceSize, ObjectId};
 use kyf_app::session::{Insets, Session, Shown};
 use kyf_app::shortcuts::{self, Action, Chord, Key, Mods};
 use kyf_app::texts;
 use kyf_app::tools::{Cursor, Effect, Grip, Input, Tools};
+use kyf_app::{device_mark, device_side};
 use kyf_scene::font::Face;
 use kyf_scene::label::{
     Align, FRAME_CORNER, FRAME_LINE as LABEL_LINE, Label, NAME_SIZE, Side, TEXT_SIZE, text_size,
 };
 use kyf_scene::path::{Ellipse, Pen, Step};
+use kyf_scene::sign::Mark as Badge;
 use kyf_scene::{Item, NAMES_FROM, Point, SIMPLE_BELOW, Token, View};
 
 /// Ce qui touche presque l'écran est peint aussi : les places sont arrondies au pixel, et un carré simplifié peut
@@ -746,6 +748,7 @@ impl Canvas {
             moving,
             still,
             shapes: Vec::new(),
+            signs: Vec::new(),
             quads: Mesh::default(),
             points: Vec::new(),
             steps: Vec::new(),
@@ -823,7 +826,8 @@ impl Canvas {
             let place = kyf_scene::Rect::square(center, device_side(device.size));
             let raised = session.is_selected(&device.id).then_some(CHOSEN);
             painted += 1;
-            brush.drawing(&device.kind, &place, raised, 0.0);
+            let badge = device_mark(device);
+            brush.drawing(&device.kind, &place, badge.as_ref(), raised, 0.0);
         }
         // Par-dessus tout : ce que le survol révèle.
         for (item, target) in session.revealed() {
@@ -835,7 +839,7 @@ impl Canvas {
         }
         brush.flush();
         painter.extend(brush.shapes);
-        let (screen, colors) = (brush.screen, brush.colors);
+        let (screen, colors, signs) = (brush.screen, brush.colors, brush.signs);
         if let Some((place, text)) = entire {
             let place = screen.place(&view, &place);
             bubble_over(&painter, rect, place, text, self.relief.bubble());
@@ -850,6 +854,7 @@ impl Canvas {
             None => {}
         }
         selection(ui, rect, session, drawings, &screen, colors);
+        painter.extend(signs);
     }
 }
 
@@ -890,6 +895,9 @@ fn local(rect: Rect, pos: Pos2) -> Point {
     Point::new(f64::from(pos.x - rect.left()), f64::from(pos.y - rect.top()))
 }
 
+/// Ce qu'un signe dépasse de son équipement, au plus, à tous les zooms.
+const MARKED: f32 = 32.0;
+
 /// De quoi peindre une image du plan.
 struct Brush<'a> {
     ctx: &'a egui::Context,
@@ -905,6 +913,8 @@ struct Brush<'a> {
     /// Aucune animation : les icônes ne se soulèvent pas.
     still: bool,
     shapes: Vec<Shape>,
+    /// Les signes de ce qui ressort, à repeindre par-dessus le cadre de ce qui est choisi : il les couperait.
+    signs: Vec<Shape>,
     quads: Mesh,
     /// Les points et les étapes du câble en cours : les mêmes listes servent à tous.
     points: Vec<Pos2>,
@@ -1019,7 +1029,7 @@ impl Brush<'_> {
                 let outline = self.screen.outline(ellipse, &pen);
                 self.shapes.push(Shape::closed_line(outline, line));
             }
-            kyf_scene::Shape::Icon { kind, rect } => self.icon(kind, rect, target),
+            kyf_scene::Shape::Icon { kind, rect, mark } => self.icon(kind, rect, mark.as_ref(), target),
             kyf_scene::Shape::Label(label) => self.label(label, target, share, Point::default()),
         }
     }
@@ -1056,17 +1066,17 @@ impl Brush<'_> {
         }
     }
 
-    fn icon(&mut self, kind: &str, rect: &kyf_scene::Rect, target: Option<Target>) {
+    fn icon(&mut self, kind: &str, rect: &kyf_scene::Rect, badge: Option<&Badge>, target: Option<Target>) {
         let raised = self.relief.raised(target);
         let paleness = self.relief.paleness(target);
-        self.drawing(kind, rect, raised, paleness);
+        self.drawing(kind, rect, badge, raised, paleness);
     }
 
     /// L'équipement en main, là où il tomberait, avec le nom de sa tuile.
     fn preview(&mut self, kind: &DeviceKind, at: Point) {
         self.drawings.learn([kind.key]);
         let rect = kyf_scene::Rect::square(at, device_side(DeviceSize::Normal));
-        self.drawing(kind.key, &rect, Some(CHOSEN), 0.0);
+        self.drawing(kind.key, &rect, None, Some(CHOSEN), 0.0);
         self.flush();
         let is_small = self.view.square_side(rect.width()).is_some();
         let place = self.screen.drawing(&rect, true);
@@ -1099,13 +1109,50 @@ impl Brush<'_> {
         self.shapes.push(Shape::galley(corner, galley, text));
     }
 
-    /// Peint un équipement. `paleness` : de 0 à 1.
-    fn drawing(&mut self, kind: &str, rect: &kyf_scene::Rect, raised: Option<Raised>, paleness: f32) {
+    /// Peint un équipement et le signe de son statut. `paleness` : de 0 à 1.
+    fn drawing(
+        &mut self,
+        kind: &str,
+        rect: &kyf_scene::Rect,
+        badge: Option<&Badge>,
+        raised: Option<Raised>,
+        paleness: f32,
+    ) {
+        let drawn = badge.and_then(|badge| self.view.mark(badge, rect));
+        let keeps = self.view.kept(badge.map(|badge| badge.sign), self.colors) as f32;
+        let Some(place) = self.picture(kind, rect, raised, paleness, (keeps, drawn.is_some())) else {
+            return;
+        };
+        if let Some(drawn) = drawn {
+            self.flush();
+            // Il suit son dessin au pixel près, même soulevé.
+            let center = self.view.to_screen(rect.center());
+            let shift = place.center() - pos2(center.x as f32, center.y as f32);
+            let ink = |token| self.pale(self.color(token), paleness, kept::DRAWING);
+            let shapes = signs::shapes(&drawn, shift, ink);
+            if raised.is_some() {
+                self.signs.extend(shapes.iter().cloned());
+            }
+            self.shapes.extend(shapes);
+        }
+    }
+
+    /// Peint le dessin seul, et rend sa place. `None` s'il ne se voit pas. `keeps` : ce que son statut lui laisse de ses couleurs ;
+    /// `is_marked` : il a un signe, qui dépasse de lui.
+    fn picture(
+        &mut self,
+        kind: &str,
+        rect: &kyf_scene::Rect,
+        raised: Option<Raised>,
+        paleness: f32,
+        (keeps, is_marked): (f32, bool),
+    ) -> Option<Rect> {
         let place = self.screen.drawing(rect, !self.moving);
         // Un relief dépasse de son dessin.
         let reach = if raised.is_some() { RELIEF } else { 0.0 };
+        let reach = if is_marked { f32::max(reach, MARKED) } else { reach };
         if !place.expand(reach).intersects(self.rect) {
-            return;
+            return None;
         }
         // Trop petit, ou illisible : un carré de sa couleur.
         let small = self.view.square_side(rect.width());
@@ -1119,7 +1166,8 @@ impl Brush<'_> {
             let side = small.map_or(rect.width(), |side| side / self.view.zoom);
             let square = kyf_scene::Rect::square(rect.center(), side);
             let square = self.screen.drawing(&square, true);
-            let color = self.pale(self.drawings.color(kind), paleness, kept::SQUARE);
+            let away = (paleness * (1.0 - kept::SQUARE)).max(1.0 - keeps);
+            let color = self.pale(self.drawings.color(kind), away, 0.0);
             self.quad(TextureId::default(), square, WHITE, color);
             // Trop petit pour un relief : un cadre. Celui de ce qui est choisi se dessine par-dessus tout.
             for mark in [Mark::Hovered, Mark::Plugged] {
@@ -1134,13 +1182,13 @@ impl Brush<'_> {
                 let frame = Shape::rect_stroke(square.expand(away), 0, line, StrokeKind::Middle);
                 self.shapes.push(frame);
             }
-            return;
+            return Some(square);
         };
         let place = match raised {
             Some(raised) => self.relief(kind, place, side, raised),
             None => place,
         };
-        let share = 1.0 - paleness * (1.0 - kept::DRAWING);
+        let share = (1.0 - paleness * (1.0 - kept::DRAWING)).min(keeps);
         if share < 1.0 {
             // Un fond de la couleur du plan et de la même forme : rien ne se voit au travers d'une icône pâlie.
             self.quad(sprite.texture, place, sprite.shade, self.color(Token::Plan));
@@ -1151,6 +1199,7 @@ impl Brush<'_> {
             sprite.uv,
             Color32::WHITE.gamma_multiply(share),
         );
+        Some(place)
     }
 
     /// En contraste élevé, quatre coins remplacent le relief de ce que l'on branche : voir [`plug::corners`].

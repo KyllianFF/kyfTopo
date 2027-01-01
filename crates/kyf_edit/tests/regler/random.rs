@@ -1,8 +1,9 @@
 //! Des suites de réglages au hasard, à graine fixe, mêlés à des suppressions et des copies.
 
+use crate::details::TEXTS;
 use crate::{id, list, office, speed, vlan};
-use kyf_edit::{Command, DeviceSetting, History, Ids, LinkSetting, PortSetting, VlanSetting, plan};
-use kyf_model::{CableShape, DeviceSize, Document, ObjectId, PortMode};
+use kyf_edit::{Command, Detail, DeviceSetting, History, Ids, LinkSetting, PortSetting, VlanSetting, plan};
+use kyf_model::{CableShape, Criticality, DeviceSize, Document, ObjectId, PortMode, Status};
 
 /// Un tirage simple, toujours le même pour une même graine.
 pub(crate) struct Dice(pub(crate) u64);
@@ -57,7 +58,7 @@ impl Dice {
         let texts = ["", "10.0.0.1/24", " DHCP ", "\u{202e}", "é", &"n".repeat(81)];
         let text = self.one(&texts).to_owned();
         let holder = |dice: &mut Self| (dice.roll(3) > 0).then(|| dice.port());
-        match self.roll(19) {
+        match self.roll(22) {
             0 | 1 => Command::SetDevice {
                 objects,
                 setting: match self.roll(3) {
@@ -111,6 +112,17 @@ impl Dice {
                 number: self.one(&[1, 10, 30].map(|number| vlan(number).unwrap())),
                 name: text,
                 color: None,
+            },
+            18..=20 => Command::SetDetail {
+                objects,
+                detail: match self.roll(5) {
+                    0 => Detail::Status(self.one(&[Status::Active, Status::Planned, Status::Down])),
+                    1 => Detail::Criticality(self.one(&[None, Some(Criticality::Critical)])),
+                    _ => Detail::Text(
+                        self.one(&TEXTS),
+                        if self.roll(9) == 0 { text.repeat(51) } else { text },
+                    ),
+                },
             },
             _ if self.roll(4) == 0 => Command::Delete { objects },
             _ => Command::Rename { device, name: text },

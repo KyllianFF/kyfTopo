@@ -5,6 +5,7 @@
 
 mod addresses;
 mod front;
+mod inventory;
 pub mod panel;
 mod pieces;
 mod port_fields;
@@ -13,7 +14,7 @@ mod ports;
 use crate::bar::Bars;
 use crate::drawer::{self, Room};
 use crate::drawings::Drawings;
-use crate::widgets::catch_up;
+use crate::widgets::catch_up_in;
 use eframe::egui::{Context, Event, Id, Key, Pos2, Rect, Ui, Vec2, vec2};
 use kyf_app::Command;
 use kyf_app::details::{ACCESS_FOR, Field as Entry, TRUNK_FOR};
@@ -62,7 +63,7 @@ impl Tab {
 
     /// Faux pour un onglet d'un lot à venir.
     fn is_ready(self) -> bool {
-        matches!(self, Self::General | Self::Ports | Self::Network)
+        !matches!(self, Self::Configuration)
     }
 
     /// Le suivant que l'on peut montrer, ou le précédent. Lui-même s'il n'y en a pas.
@@ -93,6 +94,14 @@ pub struct Typed {
     pub device: ObjectId,
     pub field: Entry,
     pub text: String,
+}
+
+impl Typed {
+    /// Les équipements où elle s'écrira.
+    fn devices(&self) -> &[ObjectId] {
+        let one = || std::slice::from_ref(&self.device);
+        self.field.devices().unwrap_or_else(one)
+    }
 }
 
 /// Le champ qui a le clavier.
@@ -219,6 +228,7 @@ pub struct Properties {
     opened: Option<f64>,
     network: addresses::Network,
     ports: ports::Ports,
+    inventory: inventory::Inventory,
     picture: Option<(String, Drawings)>,
     /// Ses boutons, ses onglets et ses champs, à la dernière image.
     own: Vec<Id>,
@@ -355,6 +365,9 @@ impl Properties {
     /// Échap : la saisie revient à l'ancienne valeur, et la rangée vide d'un port s'en va. Dans l'onglet Ports, ce qui est ouvert sous le
     /// clavier se referme, et le filtre se vide. Faux s'il n'y a rien de tout cela.
     pub fn revert(&mut self) -> bool {
+        if self.inventory.close() {
+            return true;
+        }
         let is_bare = |active: &mut Active| {
             matches!(active.typed.field, Entry::PortAddress(_))
                 && active.value.is_empty()
@@ -428,7 +441,9 @@ impl Properties {
     }
 
     fn room_for(&self, ui: &Ui, bars: &Bars, low: Option<f32>) -> Room {
-        let width = if self.tab == Tab::Ports && low.is_none() {
+        // Les ports ne se montrent que pour un seul.
+        let is_one = self.target.as_ref().is_none_or(|target| target.devices.len() < 2);
+        let width = if self.tab == Tab::Ports && low.is_none() && is_one {
             drawer::wide(ui.max_rect().width())
         } else {
             drawer::WIDTH
@@ -470,10 +485,7 @@ impl Properties {
             // Le clavier allait à un champ de l'autre schéma.
             self.enters.take_if(|enters| *enters != Enter::First);
         }
-        let is_short = self
-            .target
-            .as_ref()
-            .is_some_and(|target| target.devices.len() + target.cables > 1);
+        let is_short = self.target.as_ref().is_some_and(|target| target.cables > 0);
         let room = self.room_for(ui, bars, is_short.then_some(SHORT));
         // Étroite, la fenêtre serait à moitié couverte à chaque clic : sans rien de choisi, il se ferme.
         let is_idle = !hands.is_busy && !hands.carries && !self.is_aside;
@@ -490,16 +502,16 @@ impl Properties {
             (self.slides, self.is_new) = (true, was != self.room);
             self.resets |= before != self.target;
         }
-        let is_gone = |work: Work, device: &ObjectId| {
+        let is_gone = |work: Work, devices: &[ObjectId]| {
             let own = self.target.as_ref().filter(|_| is_shown);
-            own.is_none_or(|own| own.work != work || own.devices != [device.clone()])
+            own.is_none_or(|own| own.work != work || own.devices != devices)
         };
         let active = self.active.as_ref().map(|active| &active.typed);
-        let goes = active.is_some_and(|typed| is_gone(typed.work, &typed.device))
+        let goes = active.is_some_and(|typed| is_gone(typed.work, typed.devices()))
             || self
                 .ports
                 .naming()
-                .is_some_and(|(work, device)| is_gone(*work, device));
+                .is_some_and(|(work, device)| is_gone(*work, std::slice::from_ref(device)));
         if goes { self.leave(ui.ctx(), 0) } else { None }
     }
 
@@ -596,6 +608,7 @@ impl Properties {
 
     fn take(&mut self, ctx: &Context, count: usize) -> Option<Active> {
         let mut active = self.active.take()?;
+        self.inventory.list = None;
         let id = active.id();
         if count > 0 && ctx.memory(|memory| memory.has_focus(id)) {
             // Le champ reste à l'écran : il ne doit pas les voir une seconde fois.
@@ -610,8 +623,8 @@ impl Properties {
                     !takes
                 });
             });
-            let most = active.typed.field.most();
-            catch_up(ctx, id, &mut active.typed.text, None, most, &typed);
+            let (most, is_long) = (active.typed.field.most(), active.typed.field.is_long());
+            catch_up_in(ctx, (id, is_long), &mut active.typed.text, None, most, &typed);
         }
         self.had_typed = !active.is_intact();
         if self.had_typed {
@@ -628,6 +641,10 @@ impl Properties {
         let active = self.active.as_mut();
         let active = active.filter(|active| active.id() == focused);
         let (is_field, rect) = (active.is_some(), active.as_ref().map(|active| active.rect));
+        let own = active.map(|active| active.typed.field.clone());
+        let is_long = own.as_ref().is_some_and(Entry::is_long);
+        // Ce qu'il propose est à lui : un clic dedans ne le quitte pas.
+        let list = self.inventory.place();
         if !is_field && !self.holds(focused) {
             return None;
         }
@@ -635,7 +652,9 @@ impl Properties {
             for event in input.events.iter_mut().filter(|_| is_field) {
                 if let Event::Paste(text) = event {
                     // Un texte collé perd ses lignes et ses signes cachés avant d'être coupé.
-                    *text = one_line(text);
+                    *text = own
+                        .as_ref()
+                        .map_or_else(|| one_line(text), |own| own.pasted(text));
                 }
             }
         });
@@ -651,7 +670,7 @@ impl Properties {
                 pressed: true,
                 modifiers,
                 ..
-            } if is_field && !modifiers.any() => Some(Then::Stay),
+            } if is_field && !is_long && !modifiers.any() => Some(Then::Stay),
             Event::Key {
                 key: Key::Tab,
                 pressed: true,
@@ -660,7 +679,9 @@ impl Properties {
             } if is_field && !modifiers.command && !modifiers.alt => Some(Then::Leave),
             Event::PointerButton {
                 pos, pressed: true, ..
-            } if rect.is_some_and(|rect| !rect.contains(*pos)) => Some(Then::Leave),
+            } if [rect, list].iter().flatten().all(|rect| !rect.contains(*pos)) && is_field => {
+                Some(Then::Leave)
+            }
             _ => None,
         };
         let found = ctx.input(|input| {

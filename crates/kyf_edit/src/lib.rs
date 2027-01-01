@@ -8,6 +8,7 @@ mod arrange;
 mod attach;
 mod connect;
 mod delete;
+mod detail;
 mod device;
 mod history;
 mod ids;
@@ -34,8 +35,8 @@ pub use ports::{
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Color, Device, DeviceSize, Document, LabelSettings, MAX_NAME, MAX_SHORT_TEXT, Medium,
-    ObjectId, Patch, PortMode, Position, Speed, VlanId, VlanList,
+    CableShape, Color, Criticality, Device, DeviceSize, Document, LabelSettings, MAX_NAME, MAX_SHORT_TEXT,
+    Medium, ObjectId, Patch, PortMode, Position, Speed, Status, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -143,6 +144,13 @@ pub enum Command {
         /// Le réglage.
         setting: DeviceSetting,
     },
+    /// Écrit ce que l'on note d'équipements, même verrouillés : la même chose pour tous, d'un seul pas.
+    SetDetail {
+        /// Les objets choisis. Les câbles ne changent pas.
+        objects: Vec<ObjectId>,
+        /// Ce qui s'écrit.
+        detail: Detail,
+    },
     /// Écrit une adresse : l'ajoute, la change ou la retire. Son VLAN est celui de son port : voir [`Command::SetPorts`].
     SetAddress {
         /// L'équipement.
@@ -228,6 +236,42 @@ pub enum DeviceSetting {
     Size(DeviceSize),
     /// Vrai : il ne se déplace ni ne se supprime plus.
     Locked(bool),
+}
+
+/// Ce qui s'écrit d'un équipement, sans rien changer à son réseau.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Detail {
+    /// Son état.
+    Status(Status),
+    /// Son importance ; `None` : elle n'est plus dite.
+    Criticality(Option<Criticality>),
+    /// Un texte ; vide, il s'en va.
+    Text(DeviceText, String),
+}
+
+/// Un texte que l'on note d'un équipement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceText {
+    /// Ce qu'il est, sur plusieurs lignes.
+    Description,
+    /// Son constructeur.
+    Vendor,
+    /// Son modèle.
+    Model,
+    /// Son numéro de série.
+    Serial,
+    /// Son numéro d'inventaire.
+    AssetTag,
+    /// Son site.
+    Site,
+    /// Sa salle.
+    Room,
+    /// Sa baie.
+    Rack,
+    /// Sa place dans la baie.
+    RackUnit,
+    /// La fin de sa garantie.
+    Warranty,
 }
 
 /// Un réglage d'un port.
@@ -407,6 +451,11 @@ pub enum Refusal {
     },
     /// Le nom d'un VLAN dépasse [`MAX_SHORT_TEXT`] caractères.
     VlanNameTooLong,
+    /// Un texte noté d'un équipement dépasse sa borne.
+    DetailTooLong {
+        /// Ses caractères, au plus.
+        most: usize,
+    },
     /// Un bout du câble ne dit pas son port, ou l'a perdu : ses VLAN n'ont pas où s'écrire.
     NoPort {
         /// À quel bout.
@@ -470,6 +519,8 @@ impl Refusal {
             Self::LockedBetween { .. } => "EDT-028",
             Self::PortInUse { .. } => "EDT-029",
             Self::VlanNameTooLong => "EDT-030",
+            // De 31 à 39 : gardés pour les réglages d'un câble.
+            Self::DetailTooLong { .. } => "EDT-040",
         }
     }
 }
@@ -533,6 +584,7 @@ impl fmt::Display for Refusal {
                 };
                 write!(f, "{} : port {port}, retenu par {why}", self.code())
             }
+            Self::DetailTooLong { most } => write!(f, "{} : texte de plus de {most} caractères", self.code()),
             Self::VlanNameTooLong => {
                 write!(
                     f,
@@ -578,6 +630,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::SetDevice { objects, setting } => {
             Ok(device::plan(document, &chosen(document, objects)?, *setting))
         }
+        Command::SetDetail { objects, detail } => detail::plan(document, &chosen(document, objects)?, detail),
         Command::SetView(setting) => Ok(view::plan(document, *setting)),
         Command::SetAddress {
             device,

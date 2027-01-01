@@ -905,6 +905,14 @@ impl Relief {
         self.pieces(own, 0..own.signs.len(), false);
     }
 
+    /// Les longs nombres de ce nom : ils ne se remplacent pas, mais se disent s'ils restent.
+    fn numbers_of(&mut self, name: &str) {
+        let numbers = name.split(|sign: char| !sign.is_ascii_digit());
+        let codes = numbers.filter(|number| number.len() >= CODE);
+        self.codes
+            .extend(codes.map(|number| number.chars().collect::<Vec<char>>()));
+    }
+
     /// Un nom écrit dans un champ d'adresse. « dhcp » n'est celui de personne.
     fn field(&mut self, own: &Plain, stand: Stand) {
         if !self.common.contains(&own.text()) {

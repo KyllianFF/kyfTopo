@@ -45,6 +45,10 @@ pub const PART: &str = "Une partie du plan, à faire glisser";
 pub const NOTHING: &str = "Ni adresse, ni nom d'équipement.";
 /// Dans un dessin d'un autre programme, quand des objets ont des détails.
 pub const NO_DETAILS: &str = "les descriptions, les numéros de série et les autres détails n'y sont pas";
+/// La même chose, pour les ports qui portent la voix.
+pub const NO_VOICE: &str = "les VLAN voix des ports n'y sont pas";
+/// Et pour les agrégats qui se négocient.
+pub const NO_LACP: &str = "la négociation LACP des agrégats n'y est pas";
 /// Un autre nom.
 const OTHER_NAME: Button = Button::SaveAs("Choisir un autre nom…");
 /// Les noms que l'on cite, au plus : les autres se comptent.
@@ -315,11 +319,11 @@ pub fn left_aloud(all: &[Left]) -> String {
 }
 
 /// Sous les cases, dès que l'une est cochée : ce qui n'est pas masqué. `names` : de quoi des noms restent, « de ports ».
-/// `has_notes` et `has_details` : il a des notes ou des détails, dont le texte se lit encore, valeurs masquées à part.
+/// `has_notes` et `details` : il a des notes, et ces sortes de détails, dont le texte se lit encore, valeurs masquées à part.
 pub(super) fn stays(
     title: &str,
     names: &[&str],
-    (has_notes, has_details): (bool, bool),
+    (has_notes, details): (bool, &[String]),
     has_numbers: bool,
     has_addresses: bool,
 ) -> String {
@@ -335,10 +339,7 @@ pub(super) fn stays(
     if has_notes {
         all.push("les textes des notes".to_owned());
     }
-    if has_details {
-        let details = ["les descriptions", "les numéros de série", "les autres détails"];
-        all.extend(details.map(str::to_owned));
-    }
+    all.extend_from_slice(details);
     if has_numbers {
         all.push("les numéros de VLAN".to_owned());
     }

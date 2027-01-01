@@ -3,16 +3,21 @@
 //! Il s'ouvre partout : aucun script, aucun lien vers le dehors, et des formes simples. Il ne contient que ce qui se voit : ni titre, ni
 //! commentaire, ni identifiant du schéma.
 
+use crate::mark;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
 use kyf_scene::font::Face;
 use kyf_scene::label::{Align, FRAME_CORNER, FRAME_LINE, Label, Placed};
 use kyf_scene::path::{Ellipse, Path, Step};
+use kyf_scene::sign::Sign;
 use kyf_scene::theme::{Rgb, Theme};
 use kyf_scene::{Point, Rect, Scene, Shape, Stroke, Token, View};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
+
+/// Ce qui suit le nom d'un dessin pâle.
+const PALE: &str = "-pale";
 
 /// Comment le SVG s'écrit.
 #[derive(Clone, Copy)]
@@ -40,25 +45,31 @@ impl Look {
 pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look) -> String {
     let theme = look.theme;
     let mut body = String::new();
-    let mut icons: BTreeMap<&'static str, &'static DeviceKind> = BTreeMap::new();
+    let mut icons: BTreeMap<(&'static str, bool), &'static DeviceKind> = BTreeMap::new();
     let mut faces: BTreeSet<Face> = BTreeSet::new();
     let screen = Rect::from_points(Point::default(), Point::new(f64::from(size.0), f64::from(size.1)));
     for item in &scene.items {
-        let Some(place) = item.on_screen(view).filter(|place| place.intersects(&screen)) else {
+        let is_near = item.painted(view).is_some_and(|place| place.intersects(&screen));
+        let Some(place) = item.on_screen(view).filter(|_| is_near) else {
             continue;
         };
         // Écrire dans une chaîne n'échoue jamais.
         let _ = match &item.shape {
             Shape::Path { path, stroke } => write_path(&mut body, view, &screen, path, stroke, theme),
             Shape::Ring { ellipse, stroke } => write_ring(&mut body, view, ellipse, stroke, theme),
-            Shape::Icon { kind, rect } => {
+            Shape::Icon { kind, rect, mark } => {
                 let device = kyf_catalog::find_or_generic(kind);
                 if let Some(side) = view.square_side(rect.width()) {
                     write_square(&mut body, &Rect::square(place.center(), side), device.color)
                 } else {
-                    icons.insert(device.key, device);
-                    write_icon(&mut body, device.key, &place)
+                    let is_pale = view.kept(mark.map(|mark| mark.sign), theme) < 1.0;
+                    icons.insert((device.key, is_pale), device);
+                    write_icon(&mut body, device.key, is_pale, &place)
                 }
+                .and_then(|()| {
+                    let drawn = mark.and_then(|mark| view.mark(&mark, rect));
+                    drawn.map_or(Ok(()), |drawn| mark::write(&mut body, &drawn, theme))
+                })
             }
             Shape::Label(label) => {
                 let Some(placed) = view.label(label) else {
@@ -91,8 +102,14 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look) -> String
         svg.push_str("</style>\n");
     }
     svg.push_str("<defs>\n");
-    for device in icons.values() {
-        let _ = writeln!(svg, "<g id=\"{}\">{}</g>", device.key, drawing(device));
+    for ((key, is_pale), device) in &icons {
+        let _ = if *is_pale {
+            let id = format!("{key}{PALE}");
+            let drawing = mark::pale(&drawing(device, &id), theme, view.kept(Some(Sign::Down), theme));
+            writeln!(svg, "<g id=\"{id}\">{drawing}</g>")
+        } else {
+            writeln!(svg, "<g id=\"{key}\">{}</g>", drawing(device, key))
+        };
     }
     svg.push_str("</defs>\n");
     if look.has_ground {
@@ -198,10 +215,11 @@ fn write_square(out: &mut String, place: &Rect, color: Rgb) -> fmt::Result {
 }
 
 /// `xlink:href` plutôt que `href` : des programmes plus anciens ne connaissent que lui, et les autres le lisent encore.
-fn write_icon(out: &mut String, key: &str, place: &Rect) -> fmt::Result {
+fn write_icon(out: &mut String, key: &str, is_pale: bool, place: &Rect) -> fmt::Result {
+    let pale = if is_pale { PALE } else { "" };
     writeln!(
         out,
-        "<use xlink:href=\"#{key}\" transform=\"translate({} {}) scale({} {})\"/>",
+        "<use xlink:href=\"#{key}{pale}\" transform=\"translate({} {}) scale({} {})\"/>",
         Number(place.min.x),
         Number(place.min.y),
         place.width() / 64.0,
@@ -271,20 +289,20 @@ fn write_label(out: &mut String, placed: &Placed, label: &Label, look: Look) -> 
 }
 
 /// Le contenu d'un dessin du catalogue, avec un nom de dégradé qui lui est propre.
-fn drawing(device: &DeviceKind) -> String {
+fn drawing(device: &DeviceKind, id: &str) -> String {
     let svg = device.svg;
     let start = svg.find('>').map_or(0, |end| end + 1);
     let end = svg.rfind("</svg>").unwrap_or(svg.len());
     svg.get(start..end)
         .unwrap_or_default()
         .trim()
-        .replace("id=\"", &format!("id=\"{}-", device.key))
-        .replace("url(#", &format!("url(#{}-", device.key))
+        .replace("id=\"", &format!("id=\"{id}-"))
+        .replace("url(#", &format!("url(#{id}-"))
 }
 
 /// Un nombre au centième : assez fin pour l'œil, et court.
 #[derive(Clone, Copy)]
-struct Number(f64);
+pub struct Number(pub f64);
 
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -293,7 +311,7 @@ impl fmt::Display for Number {
 }
 
 /// Un point, ses deux nombres séparés par une virgule.
-struct Pair(Point);
+pub struct Pair(pub Point);
 
 impl fmt::Display for Pair {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -301,7 +319,7 @@ impl fmt::Display for Pair {
     }
 }
 
-struct Color(Rgb);
+pub struct Color(pub Rgb);
 
 impl fmt::Display for Color {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

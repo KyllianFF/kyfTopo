@@ -1,3 +1,5 @@
+mod signs;
+
 use super::*;
 use crate::body::Body;
 use crate::tests::{Dice, any_document, device, link};

@@ -6,6 +6,7 @@
 pub mod mask;
 mod picture;
 pub mod texts;
+mod told;
 
 use crate::files::{self, Folders, Saving, Unfinished, Version};
 use crate::session::Session;
@@ -148,6 +149,8 @@ pub struct Made {
     pub left: Vec<Left>,
     /// Ce que l'on ne masque pas, en une phrase. À ne montrer que si l'on masque quelque chose.
     pub stays: String,
+    /// La même, sans rien abréger : pour le survol et le lecteur d'écran.
+    pub stays_whole: String,
 }
 
 /// Un export en préparation, sur son fil.
@@ -282,7 +285,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             names = report.shown.devices;
             has_numbers = report.shown.numbers > 0;
             let mut changes = texts::changes(&report);
-            changes.extend(has_details(original).then(|| texts::NO_DETAILS.to_owned()));
+            changes.extend(told::missing(original));
             (bytes, changes)
         }
         Format::Svg | Format::Png => {
@@ -333,14 +336,17 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         document.title()
     };
     let has_notes = places.contains(&Place::NoteText);
-    let has_details = places.contains(&Place::Details);
-    let stays = texts::stays(
-        title,
-        &names_left,
-        (has_notes, has_details),
-        has_numbers,
-        has_addresses,
-    );
+    let details = if places.contains(&Place::Details) {
+        told::readable(original)
+    } else {
+        Vec::new()
+    };
+    let say = |details: &[String]| {
+        let notes = (has_notes, details);
+        texts::stays(title, &names_left, notes, has_numbers, has_addresses)
+    };
+    let stays = say(&told::shortened(&details));
+    let stays_whole = say(&details.into_iter().map(str::to_owned).collect::<Vec<_>>());
     let session = session
         .unwrap_or_else(|| Session::reopened(document, &saving.memory, Kept::default(), Access::Write));
     Ok(Made {
@@ -355,17 +361,8 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         shot,
         left,
         stays,
+        stays_whole,
     })
-}
-
-/// Vrai si le schéma dit d'un objet ce qu'aucun dessin ne porte.
-fn has_details(document: &kyf_model::Document) -> bool {
-    let has_ports = |device: &kyf_model::Device| device.interfaces.iter().any(|port| port.details.is_some());
-    let mut devices = document.devices().iter();
-    devices.any(|device| device.details.is_some() || has_ports(device))
-        || document.links().iter().any(|link| link.details.is_some())
-        || document.vlans().iter().any(|vlan| vlan.details.is_some())
-        || !document.description().is_empty()
 }
 
 fn unmade(error: FormatError) -> Unmade {

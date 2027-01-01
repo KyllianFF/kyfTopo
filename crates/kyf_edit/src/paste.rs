@@ -4,8 +4,8 @@ use crate::add::{ROOM, STEP};
 use crate::shift::{self, Carried};
 use crate::{Counted, Ids, Refusal, Transaction, add};
 use kyf_model::{
-    Aggregate, Device, Document, End, Interface, Link, MAX_NAME, ObjectId, PortDetails, Position, noted,
-    one_line, shorten,
+    Aggregate, Device, DeviceDetails, Document, End, Interface, Link, MAX_NAME, ObjectId, PortDetails,
+    Position, noted, one_line, shorten,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -32,7 +32,8 @@ impl Clip {
     /// Copie les équipements choisis, les câbles dont les deux bouts le sont, et tous leurs agrégats. `None` sans équipement : la
     /// copie d'avant est à garder.
     ///
-    /// Les adresses, le verrou et le groupe n'y sont pas : deux équipements à la même adresse seraient une erreur de réseau. Un port
+    /// Les adresses, le verrou et le groupe n'y sont pas : deux équipements à la même adresse seraient une erreur de réseau. Ni les
+    /// numéros de série et d'inventaire, ni le nom d'hôte : la copie est une autre machine, du même modèle. Un port
     /// câblé sur une autre page y est libre : ce câble n'est pas copié. Les pages non plus : tout se colle sur la première, à la place
     /// et avec le tracé que chacun a sur la sienne. Pour copier une page, donner celle que rend [`Document::on_page`].
     ///
@@ -49,6 +50,7 @@ impl Clip {
                 group: None,
                 page: None,
                 elsewhere: Vec::new(),
+                details: device.details.as_ref().and_then(nameless),
                 interfaces: device
                     .interfaces
                     .iter()
@@ -323,6 +325,21 @@ pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Re
     });
     let aggregates = aggregates.collect();
     Ok(add::arrive(document, devices, links, aggregates))
+}
+
+/// Ce que la copie garde de ce que l'on note d'un équipement : tout, sauf ce qui n'est qu'à cette machine.
+fn nameless(own: &Arc<DeviceDetails>) -> Option<Arc<DeviceDetails>> {
+    let mut after = DeviceDetails::clone(own);
+    for text in [&mut after.serial, &mut after.asset_tag, &mut after.hostname] {
+        text.clear();
+    }
+    for member in &mut after.members {
+        member.serial.clear();
+    }
+    if after == **own {
+        return Some(Arc::clone(own));
+    }
+    noted(after)
 }
 
 /// Ce que la copie garde d'une interface : ni ses autres adresses, ni une interface absente dont elle serait une part.

@@ -591,7 +591,21 @@ impl Exporting {
         let from = pos2(above.left(), rows.clamp(above.top(), above.bottom()) + STAYS);
         let under = Rect::from_min_size(from, vec2(above.width(), self.place.foot));
         let mut own = ui.new_child(egui::UiBuilder::new().max_rect(under));
-        say(&mut own, &made.stays, regular(SMALL), palette.ink);
+        let short = made.stays.clone();
+        let galley = own
+            .painter()
+            .layout(short, regular(SMALL), palette.ink, under.width());
+        let (place, node) = own.allocate_exact_size(galley.size(), Sense::hover());
+        // Courte à l'écran ; entière au survol et pour le lecteur d'écran.
+        node.widget_info(|| WidgetInfo::labeled(Role::Label, true, &made.stays_whole));
+        own.painter().galley(place.min, galley, palette.ink);
+        if made.stays != made.stays_whole {
+            // Jamais plus large que la phrase courte : à 470, elle sortirait de la fenêtre.
+            node.on_hover_ui(|ui| {
+                ui.set_max_width(under.width().min(ui.spacing().tooltip_width));
+                ui.label(&made.stays_whole);
+            });
+        }
     }
 
     /// L'avis sur les noms qui restent, toujours en vue, puis le reste, qui défile dessous. `before` : ce qui vient avant le reste.

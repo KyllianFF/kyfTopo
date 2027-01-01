@@ -35,7 +35,7 @@ const TAB_PAD: (f32, f32) = (6.0, 4.0);
 const COUNT: f32 = 4.0;
 /// Marges du corps, puis entre deux rangées, et entre un libellé et son champ.
 pub(super) const BODY_PAD: Vec2 = vec2(12.0, 11.0);
-const ROWS: f32 = 9.0;
+pub(super) const ROWS: f32 = 9.0;
 pub(super) const UNDER_LABEL: f32 = 3.0;
 /// Un équipement dont la place ne bouge pas.
 const LOCKED: &str = "Verrouillé";
@@ -130,6 +130,13 @@ impl Properties {
                         let body = rect.with_min_y(tabs.bottom());
                         self.body(ui, see, body, (device, own), &mut asks);
                     }
+                    None if target.cables == 0 => {
+                        self.head(ui, see, head, (title.as_str(), None), &mut asks);
+                        let body = rect.with_min_y(head.bottom());
+                        self.scrolled(ui, see, (body, &title), |own, ui| {
+                            own.together(ui, see, &target.devices, &mut asks);
+                        });
+                    }
                     None => {
                         self.head(ui, see, head, (title.as_str(), None), &mut asks);
                         let body = rect.with_min_y(head.bottom()).shrink2(BODY_PAD);
@@ -222,7 +229,7 @@ impl Properties {
         }
         let line = Stroke::new(1.0, palette.rule);
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, line);
-        // Plusieurs objets ne se règlent pas : leurs commandes sont au clic droit.
+        // Les commandes de plusieurs objets sont au clic droit.
         let Some(own) = single else { return };
         let mut child = ui.new_child(UiBuilder::new().max_rect(more));
         let button = Button::glyph(MORE, Glyph::More).height(SQUARE).width(SQUARE);
@@ -386,11 +393,27 @@ impl Properties {
         (device, own): (&ObjectId, &DeviceDetails<'_>),
         asks: &mut Vec<Ask>,
     ) {
+        self.scrolled(ui, see, (rect, self.tab.name()), |this, ui| match this.tab {
+            Tab::Network => this.network(ui, see, (device, own), asks),
+            Tab::Ports => this.ports(ui, see, device, asks),
+            Tab::Inventory => this.inventory(ui, see, device, asks),
+            Tab::General | Tab::Configuration => this.general(ui, see, (device, own), asks),
+        });
+    }
+
+    /// Ce qui est sous l'en-tête, et qui défile. `name` : ce que dit le lecteur d'écran.
+    fn scrolled(
+        &mut self,
+        ui: &mut Ui,
+        see: &See<'_>,
+        (rect, name): (Rect, &str),
+        content: impl FnOnce(&mut Self, &mut Ui),
+    ) {
         let builder = UiBuilder::new()
             .max_rect(rect.shrink2(vec2(1.0, 1.0)))
             .scope_id(Id::unique("Corps des propriétés"))
             .accessibility_role(Role::TabPanel)
-            .accessibility_label(self.tab.name());
+            .accessibility_label(name);
         let mut child = ui.new_child(builder);
         bound_to(&child, rect);
         scroll_style(&mut child, see.palette, 6.0);
@@ -410,11 +433,7 @@ impl Properties {
                     Note::new(Tone::Locked, details::READ_ONLY.to_owned()).show(ui, see.palette);
                     ui.add_space(ROWS);
                 }
-                match self.tab {
-                    Tab::Network => self.network(ui, see, (device, own), asks),
-                    Tab::Ports => self.ports(ui, see, device, asks),
-                    _ => self.general(ui, see, (device, own), asks),
-                }
+                content(self, ui);
             });
         });
         self.offset = out.state.clamped_offset().y;
@@ -442,6 +461,8 @@ impl Properties {
             font: regular(TEXT),
         };
         self.entry(ui, see, row, Vec::new(), asks);
+        ui.add_space(ROWS);
+        self.noted(ui, see, device, asks);
         ui.add_space(ROWS);
         label(ui, see.palette, details::SIZE);
         ui.add_space(UNDER_LABEL);
@@ -492,6 +513,7 @@ impl Properties {
             Some(Enter::Add | Enter::Press(_) | Enter::At(_)) | None => false,
         };
         let enters = enters && !ui.is_sizing_pass();
+        let field = field.long(row.field.is_long());
         if enters {
             self.enters = None;
         }
@@ -619,7 +641,9 @@ impl Properties {
                 _ => None,
             })
         });
-        let response = field.arrives(enters).show(ui, see.palette, rect, &mut text);
+        // Cliquer ce qu'il propose ne lui retire pas le clavier.
+        let stays = enters || self.inventory.is_under(ui);
+        let response = field.arrives(stays).show(ui, see.palette, rect, &mut text);
         if response.changed() {
             let active = active.get_or_insert_with(fresh);
             active.is_cut = pasted.is_some_and(|pasted| !text.contains(&pasted));
