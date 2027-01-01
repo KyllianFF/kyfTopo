@@ -29,28 +29,40 @@ pub enum Refusal {
     Occupied,
     /// Un autre compte du poste pourrait y changer le programme.
     Exposed,
+    /// Le dossier des programmes de ce compte est ouvert à d'autres, ou n'est pas sur ce poste : le désinstallateur ne pourrait pas y
+    /// travailler, et kyfTopo ne se retirerait plus.
+    Programs,
     /// Windows ne dit pas où sont les dossiers de ce compte.
     Lost,
 }
 
 /// Un dossier d'installation, vu une fois.
-pub(crate) struct Site {
+pub(crate) struct Site<A> {
     /// Son vrai chemin, sans lien.
     pub folder: PathBuf,
     /// Le premier dossier qui existe : lui, ou un de ceux qui le contiennent.
     pub ground: PathBuf,
+    /// Tant qu'il est tenu, ce premier dossier reste où il est.
+    pub anchor: Option<A>,
     /// Ce qu'il contient.
     pub entries: Vec<Entry>,
     /// Notre inventaire, et ses octets.
     pub inventory: Option<(Inventory, Vec<u8>)>,
 }
 
-impl Site {
+impl<A> Site<A> {
     /// Vrai si une ligne de ce dossier porte ce nom, comme Windows le lit.
     pub fn has(&self, name: &str) -> Option<&Entry> {
         self.entries
             .iter()
             .find(|entry| entry.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Rien, ou seulement les temporaires d'une installation arrêtée.
+    pub fn is_bare(&self) -> bool {
+        self.entries
+            .iter()
+            .all(|entry| entry.kind == Kind::File && is_temporary(&entry.name))
     }
 
     pub fn exists(&self) -> bool {
@@ -135,12 +147,9 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
     }
 
     /// Le dossier où s'installer, à partir de celui que l'on demande.
-    pub(crate) fn settle(&self, text: &str, places: &Places) -> Result<Site, Stop> {
+    pub(crate) fn settle(&self, text: &str, places: &Places) -> Result<Site<M::Anchor>, Stop> {
         let site = self.site(text, places)?;
-        let is_free = |site: &Site| {
-            let ours = |entry: &Entry| entry.kind == Kind::File && is_temporary(&entry.name);
-            site.inventory.is_some() || site.entries.iter().all(ours)
-        };
+        let is_free = |site: &Site<_>| site.inventory.is_some() || site.is_bare();
         let site = if is_free(&site) {
             site
         } else if site
@@ -160,8 +169,8 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         Ok(site)
     }
 
-    /// Regarde un dossier, tel quel.
-    pub(crate) fn site(&self, text: &str, places: &Places) -> Result<Site, Stop> {
+    /// Regarde un dossier, tel quel, et le tient.
+    pub(crate) fn site(&self, text: &str, places: &Places) -> Result<Site<M::Anchor>, Stop> {
         let asked = whole(text).map_err(Stop::Refused)?;
         // Le vrai chemin du premier dossier qui existe : un lien ou un nom court y mènerait ailleurs.
         let mut above = asked.ancestors().filter(|above| !above.as_os_str().is_empty());
@@ -199,9 +208,11 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         // Un absent, ou hors d'atteinte, n'a que son nom.
         let real = |place: &Path| self.disk.resolve(place).unwrap_or_else(|_| place.to_owned());
         forbidden(&folder, places, real).map_err(Stop::Refused)?;
+        let anchor = self.keep(&ground).map_err(|fault| unreadable(fault, Act::Lock))?;
         let mut site = Site {
             folder,
             ground,
+            anchor: Some(anchor),
             entries: Vec::new(),
             inventory: None,
         };
@@ -213,8 +224,36 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         Ok(site)
     }
 
+    /// Tient un dossier, puis s'assure que c'est toujours celui-là : il a pu changer juste avant.
+    pub(crate) fn keep(&self, folder: &Path) -> Result<M::Anchor, Fault> {
+        let anchor = self.patiently(|| self.machine.keep_folder(folder))?;
+        self.is_in_place(folder)?;
+        Ok(anchor)
+    }
+
+    /// Ce chemin mène encore à ce dossier, sans lien.
+    pub(crate) fn is_in_place(&self, folder: &Path) -> Result<(), Fault> {
+        if same(&self.disk.resolve(folder)?, folder) {
+            Ok(())
+        } else {
+            Err(Fault::new(Cause::Unreachable))
+        }
+    }
+
+    /// Le dossier où le désinstallateur posera sa copie, tenu. Derrière un lien, c'est le vrai qui compte.
+    ///
+    /// Pour un compte seul : « Pour tous » n'aura pas de copie.
+    pub(crate) fn relay_site(&self, places: &Places) -> Result<Site<M::Anchor>, Stop> {
+        let site = self.site(&places.programs().to_string_lossy(), places);
+        let site = site.and_then(|site| self.is_ours_alone(&site).map(|()| site));
+        site.map_err(|stop| match stop {
+            Stop::Refused(_) => Stop::Refused(Refusal::Programs),
+            stop => stop,
+        })
+    }
+
     /// Notre inventaire, s'il est là et se lit.
-    fn inventory(&self, site: &Site) -> Option<(Inventory, Vec<u8>)> {
+    fn inventory(&self, site: &Site<M::Anchor>) -> Option<(Inventory, Vec<u8>)> {
         let entry = site.has(INVENTORY)?;
         if entry.kind != Kind::File || entry.look.size > LARGEST {
             return None;
@@ -225,7 +264,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
     }
 
     /// Aucun autre compte ne peut changer ce dossier, ni le remplacer par un autre en renommant l'un de ceux qui le contiennent.
-    fn is_ours_alone(&self, site: &Site) -> Result<(), Stop> {
+    fn is_ours_alone(&self, site: &Site<M::Anchor>) -> Result<(), Stop> {
         let others = |folder: &Path| {
             let others = self.machine.others(folder);
             others.map_err(|fault| unreadable(fault, Act::Locate))

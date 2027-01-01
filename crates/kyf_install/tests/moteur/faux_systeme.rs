@@ -200,6 +200,7 @@ impl FakeMachine {
 
 impl Machine for FakeMachine {
     type Hold = ();
+    type Anchor = ();
     type Turn = ();
 
     fn places(&self) -> Option<Places> {
@@ -226,9 +227,16 @@ impl Machine for FakeMachine {
         self.disk.make_folder(folder)
     }
 
+    fn keep_folder(&self, _folder: &Path) -> Result<(), Fault> {
+        self.act("keep_folder")
+    }
+
     fn hold(&self, program: &Path) -> Result<Option<()>, Fault> {
         self.act("hold")?;
         self.disk.look(program)?;
+        if self.disk.dress(program.to_str().unwrap()).read_only {
+            return Err(Fault::windows(5));
+        }
         Ok((!self.state.borrow().is_open).then_some(()))
     }
 

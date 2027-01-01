@@ -65,7 +65,7 @@ fn une_panne_a_chaque_operation_remet_tout() {
             let operation = world.disk.trace()[at].clone();
             match done {
                 // Une copie de l'ancienne version résiste : l'installation suivante, ou le retrait, l'emporte.
-                Ok(_) if operation.0 == "remove" => {
+                Ok(_) if ["remove", "erase"].contains(&operation.0) => {
                     install(&world, package, &everything()).unwrap();
                     assert_eq!(sorted(&world), good, "{at}");
                 }

@@ -3,9 +3,9 @@
 //! L'ordre compte : l'inventaire, le désinstallateur, l'entrée de Windows, le programme, puis les raccourcis et les associations. Arrêté
 //! n'importe où, l'installateur relancé répare, et le désinstallateur nettoie.
 
-use crate::entries::{DISPLAY_VERSION, Entry, KEYS, LOCATION, Rule, UNINSTALL, entries};
+use crate::entries::{DISPLAY_VERSION, Entry, KEYS, LOCATION, Rule, UNINSTALL, entries, is_named};
 use crate::inventory::{INVENTORY, Inventory};
-use crate::journal::Undo;
+use crate::journal::{Before, Known, Undo};
 use crate::place::{Site, same};
 use crate::remove::is_relay;
 use crate::{
@@ -131,7 +131,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         let places = self.places()?;
         let _turn = self.turn()?;
         // Tout est relu ici : ce que la fenêtre a montré a pu changer.
-        let (site, situation) = self.locate(package, order, &places)?;
+        let (mut site, situation) = self.locate(package, order, &places)?;
         if self.is_held(&site)? {
             return Err(Stop::Open);
         }
@@ -144,6 +144,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
             package,
             places: &places,
             site: &site,
+            anchor: None,
             watch,
             journal: Vec::new(),
             kept: Vec::new(),
@@ -153,13 +154,17 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         };
         let done = job.run(order.choices);
         let Job {
-            journal, kept, step, ..
+            anchor,
+            journal,
+            kept,
+            step,
+            ..
         } = job;
         match done {
             Ok(copies) => {
                 // Tout est en place. Ce qui résiste ici sera repris la prochaine fois.
-                for copy in copies {
-                    let _ = self.clear(&copy);
+                for (copy, known) in copies {
+                    let _ = self.erase(&copy, known);
                 }
                 self.sweep_relays(&places);
                 self.machine.announce();
@@ -170,7 +175,11 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 })
             }
             Err(halt) => {
-                let is_restored = self.undo(journal);
+                // Le dossier est tenu jusque-là : tout ce qui se défait est bien au même endroit.
+                let is_restored = self.undo(&journal);
+                drop(anchor);
+                site.anchor = None;
+                let is_restored = self.undo_folders(&journal, is_restored) && is_restored;
                 self.machine.announce();
                 let lost = |object, error| Failure {
                     step,
@@ -206,12 +215,23 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         package: &Package<'_>,
         order: &Order,
         places: &Places,
-    ) -> Result<(Site, Situation), Stop> {
+    ) -> Result<(Site<M::Anchor>, Situation), Stop> {
         if order.scope == Scope::Everyone {
             return Err(Stop::NotYet);
         }
+        // Ne jamais installer ce qui ne se retirerait pas.
+        self.relay_site(places)?;
         let known = self.location().and_then(|folder| self.site(&folder, places).ok());
-        let site = match known.filter(|site| site.inventory.is_some()) {
+        let mut names = Item::ALL.into_iter().map(Item::name).chain([INVENTORY]);
+        if let Some(site) = &known
+            && site.inventory.is_none()
+            && names.any(|name| site.has(name).is_some())
+        {
+            return Err(Stop::Damaged);
+        }
+        // Sans inventaire, mais à peine commencée : elle reprend au même endroit.
+        let is_begun = |site: &Site<_>| site.inventory.is_some() || (site.exists() && site.is_bare());
+        let site = match known.filter(is_begun) {
             // Relu par la porte commune : ses droits comptent autant.
             Some(site) => self.settle(&site.folder.to_string_lossy(), places)?,
             None => {
@@ -251,7 +271,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         self.machine.value(scope, UNINSTALL, name).ok()??.as_text()
     }
 
-    fn free(&self, site: &Site) -> Result<u64, Stop> {
+    fn free(&self, site: &Site<M::Anchor>) -> Result<u64, Stop> {
         self.machine.free_space(&site.ground).map_err(|fault| {
             Stop::Failed(Failure {
                 step: Step::Room,
@@ -263,7 +283,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
     }
 
     /// Vrai si le programme tourne. Un antivirus le tient parfois un instant : plusieurs regards.
-    pub(crate) fn is_held(&self, site: &Site) -> Result<bool, Stop> {
+    pub(crate) fn is_held(&self, site: &Site<M::Anchor>) -> Result<bool, Stop> {
         if site.has(Item::Program.name()).is_none() {
             return Ok(false);
         }
@@ -287,7 +307,16 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         match held {
             Ok(held) => Ok(Some(held)),
             Err(fault) if fault.cause == Cause::Held => Ok(None),
-            Err(fault) => Err(fault),
+            Err(fault) => {
+                // « Accès refusé » ne dirait pas quoi faire.
+                let dress = self.disk.dress_of(&program);
+                let is_locked = dress.is_ok_and(|dress| self.disk.obstacle(&dress) == Some(Cause::ReadOnly));
+                Err(if is_locked {
+                    Fault::new(Cause::ReadOnly)
+                } else {
+                    fault
+                })
+            }
         }
     }
 
@@ -304,26 +333,41 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
 }
 
 /// Les fichiers neufs, et une copie des anciens le temps de réussir.
-fn needed(package: &Package<'_>, site: &Site) -> u64 {
+fn needed<A>(package: &Package<'_>, site: &Site<A>) -> u64 {
     let old = Item::ALL.into_iter().filter_map(|item| site.has(item.name()));
     package.size() + old.map(|entry| entry.look.size).sum::<u64>() + MARGIN
 }
 
-/// Écrit un fichier neuf, le vide sur le disque, et le relit : c'est son empreinte qui compte.
+/// Écrit un fichier neuf, à un nom tiré au sort. En cas d'échec, il n'en reste rien.
 pub(crate) fn write_new<D: Disk, M: Machine>(
     engine: &Engine<'_, D, M>,
     path: &Path,
     bytes: &[u8],
-) -> Result<(), Fault> {
+) -> Result<Known, Fault> {
+    let file = engine.patiently(|| engine.disk.create(path, Secrecy::Ordinary))?;
+    let done = fill(engine, file, path, bytes);
+    if done.is_err() {
+        let _ = engine.clear(path);
+    }
+    done
+}
+
+/// Écrit dans un fichier que l'on vient de créer, le vide sur le disque, et le relit : c'est son empreinte qui compte.
+fn fill<D: Disk, M: Machine>(
+    engine: &Engine<'_, D, M>,
+    mut file: D::File,
+    path: &Path,
+    bytes: &[u8],
+) -> Result<Known, Fault> {
     let disk = engine.disk;
-    let mut file = engine.patiently(|| disk.create(path, Secrecy::Ordinary))?;
     disk.write(&mut file, bytes)?;
     disk.flush(&mut file)?;
     drop(file);
+    let known = engine.known(path)?;
     let (found, _guard) = engine.patiently(|| disk.read(path))?;
     let found = Fingerprint::of(&found);
     if found == Fingerprint::of(bytes) {
-        Ok(())
+        Ok(known)
     } else {
         Err(Fault::new(Cause::Changed(found)))
     }
@@ -367,7 +411,9 @@ struct Job<'a, D: Disk, M: Machine> {
     engine: &'a Engine<'a, D, M>,
     package: &'a Package<'a>,
     places: &'a Places,
-    site: &'a Site,
+    site: &'a Site<M::Anchor>,
+    /// Le dossier d'installation, s'il n'existait pas.
+    anchor: Option<M::Anchor>,
     watch: &'a mut dyn FnMut(Progress) -> Flow,
     journal: Vec<Undo>,
     kept: Vec<Kept>,
@@ -380,7 +426,9 @@ struct Job<'a, D: Disk, M: Machine> {
 struct Staged {
     item: Item,
     new: PathBuf,
-    old: Option<PathBuf>,
+    ours: Known,
+    /// La copie, ce qu'elle est, et ce qu'était l'ancien.
+    old: Option<(PathBuf, Known, Known)>,
 }
 
 impl<D: Disk, M: Machine> Job<'_, D, M> {
@@ -399,24 +447,32 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
     }
 
     /// Rend les copies des anciens fichiers, à retirer.
-    fn run(&mut self, asked: Choices) -> Result<Vec<PathBuf>, Halt> {
+    fn run(&mut self, asked: Choices) -> Result<Vec<(PathBuf, Known)>, Halt> {
         let site = self.site;
         let old = site.inventory.as_ref().map(|(inventory, _)| inventory);
         let choices = old.map_or(asked, |old| old.choices);
         let entries = entries(&site.folder, self.package.version, self.package.size(), &choices);
         self.tell(Step::Room, 2)?;
+        let mut inventory = self.new_inventory(old, choices, &entries)?;
         self.make_folder()?;
         self.sweep(old);
+        self.write_inventory(&inventory)?;
+        // Aussitôt après l'inventaire, et avant les fichiers : coupée, une installation se retrouve où qu'elle soit. Sans nom, Windows ne
+        // montre pas encore cette entrée.
+        self.register(
+            entries
+                .iter()
+                .filter(|entry| entry.is_uninstall() && entry.name == LOCATION),
+        )?;
 
         self.tell(Step::Files, 5)?;
-        let mut inventory = self.new_inventory(old, choices, &entries)?;
-        self.write_inventory(&inventory)?;
         let mut staged = Vec::new();
         for (item, percent) in Item::ALL.into_iter().zip([20, 25, 60]) {
             staged.push(self.stage(item)?);
             self.tell(Step::Files, percent)?;
         }
-        let copies = staged.iter().filter_map(|staged| staged.old.clone()).collect();
+        let copies = staged.iter().filter_map(|staged| staged.old.as_ref());
+        let copies = copies.map(|(copy, known, _)| (copy.clone(), *known)).collect();
         for one in &staged {
             match one.item {
                 Item::Program => {
@@ -472,6 +528,13 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
                 .map_err(failed(Object::Folder, Act::Create))?;
             self.journal.push(Undo::Folder(folder.to_owned()));
         }
+        if !self.site.exists() {
+            self.anchor = Some(
+                self.engine
+                    .keep(folder)
+                    .map_err(failed(Object::Folder, Act::Lock))?,
+            );
+        }
         Ok(())
     }
 
@@ -508,7 +571,9 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
         let mut keys = old.map(|old| old.keys.clone()).unwrap_or_default();
         for key in entries.iter().flat_map(|entry| path_to(&entry.key)) {
             let is_there = || self.engine.machine.has_key(key);
-            if !keys.contains(&key) && !is_there().map_err(failed(Object::Registry, Act::Read))? {
+            if !keys.contains(&key)
+                && (is_named(key) || !is_there().map_err(failed(Object::Registry, Act::Read))?)
+            {
                 keys.push(key);
             }
         }
@@ -523,59 +588,100 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
         })
     }
 
-    fn write_inventory(&mut self, inventory: &Inventory) -> Result<(), Halt> {
-        let path = self.site.folder.join(INVENTORY);
-        let draft = self.site.folder.join(temporary());
-        self.journal.push(Undo::File(draft.clone()));
-        write_new(self.engine, &draft, inventory.write().as_bytes())
-            .map_err(failed(Object::Inventory, Act::Write))?;
-        let is_first = !self.journal.iter().any(|undo| match undo {
-            Undo::Content { path: known, .. } => *known == path,
-            Undo::File(known) => *known == path,
-            _ => false,
+    /// Écrit un fichier neuf à côté de sa place, et le note.
+    fn draft(&mut self, bytes: &[u8], object: Object, act: Act) -> Result<(PathBuf, Known), Halt> {
+        let engine = self.engine;
+        let path = self.site.folder.join(temporary());
+        let file = engine.patiently(|| engine.disk.create(&path, Secrecy::Ordinary));
+        let file = file.map_err(failed(object, act))?;
+        self.journal.push(Undo::Draft {
+            path: path.clone(),
+            ours: None,
         });
-        if is_first {
-            self.journal.push(match &self.site.inventory {
-                Some((_, bytes)) => Undo::Content {
-                    path: path.clone(),
-                    bytes: bytes.clone(),
-                },
-                None => Undo::File(path.clone()),
-            });
+        let known = fill(engine, file, &path, bytes).map_err(failed(object, act))?;
+        if let Some(Undo::Draft { ours, .. }) = self.journal.last_mut() {
+            *ours = Some(known);
         }
-        swap(self.engine, &draft, &path).map_err(failed(Object::Inventory, Act::Replace))
+        Ok((path, known))
+    }
+
+    /// Met un fichier neuf à sa place. Rien n'y est remplacé que ce que l'on y a vu, ou mis.
+    fn settle(&mut self, draft: &Path, ours: Known, path: PathBuf, before: Before) -> Result<(), Fault> {
+        let engine = self.engine;
+        let is_path = |undo: &&mut Undo| matches!(undo, Undo::Placed { path: known, .. } if *known == path);
+        let expected = if let Some(Undo::Placed { ours: all, .. }) = self.journal.iter_mut().find(is_path) {
+            let last = all.last().copied();
+            all.push(ours);
+            last
+        } else {
+            let was = match &before {
+                Before::Nothing => None,
+                Before::Copy { was, .. } | Before::Content { was, .. } => Some(*was),
+            };
+            self.journal.push(Undo::Placed {
+                path: path.clone(),
+                before,
+                ours: vec![ours],
+            });
+            was
+        };
+        let Some(expected) = expected else {
+            return engine.patiently(|| engine.disk.place(draft, &path));
+        };
+        if engine.patiently(|| engine.disk.identity(&path))? != expected.identity {
+            return Err(Fault::new(Cause::Exists));
+        }
+        swap(engine, draft, &path)
+    }
+
+    fn write_inventory(&mut self, inventory: &Inventory) -> Result<(), Halt> {
+        let engine = self.engine;
+        let path = self.site.folder.join(INVENTORY);
+        let before = match &self.site.inventory {
+            Some((_, bytes)) => Before::Content {
+                was: engine
+                    .known(&path)
+                    .map_err(failed(Object::Inventory, Act::Read))?,
+                bytes: bytes.clone(),
+            },
+            None => Before::Nothing,
+        };
+        let (draft, ours) = self.draft(inventory.write().as_bytes(), Object::Inventory, Act::Write)?;
+        // Vide, le dossier pouvait encore devenir un lien. Il ne l'est plus : c'est le dernier regard qu'il faut.
+        let place = engine.is_in_place(&self.site.folder);
+        place.map_err(failed(Object::Folder, Act::Locate))?;
+        self.settle(&draft, ours, path, before)
+            .map_err(failed(Object::Inventory, Act::Replace))
     }
 
     /// Écrit le fichier neuf à côté de sa place, et garde une copie de l'ancien. Aucun fichier de l'ancienne version n'a encore bougé.
     fn stage(&mut self, item: Item) -> Result<Staged, Halt> {
-        let (engine, folder, object) = (self.engine, &self.site.folder, Object::File(item));
-        let new = folder.join(temporary());
-        self.journal.push(Undo::File(new.clone()));
-        write_new(engine, &new, self.package.content(item)).map_err(failed(object, Act::Write))?;
+        let (engine, object) = (self.engine, Object::File(item));
+        let (new, ours) = self.draft(self.package.content(item), object, Act::Write)?;
         let mut old = None;
         if self.site.has(item.name()).is_some() {
-            let path = folder.join(item.name());
+            let path = self.site.folder.join(item.name());
+            let was = engine.known(&path).map_err(failed(object, Act::Read))?;
             let (bytes, _guard) = engine
                 .patiently(|| engine.disk.read(&path))
                 .map_err(failed(object, Act::Read))?;
-            let copy = folder.join(temporary());
-            self.journal.push(Undo::File(copy.clone()));
-            write_new(engine, &copy, &bytes).map_err(failed(object, Act::Keep))?;
-            old = Some(copy);
+            let (copy, known) = self.draft(&bytes, object, Act::Keep)?;
+            old = Some((copy, known, was));
         }
-        Ok(Staged { item, new, old })
+        Ok(Staged { item, new, ours, old })
     }
 
     fn place(&mut self, staged: &Staged) -> Result<(), Halt> {
         let path = self.site.folder.join(staged.item.name());
-        self.journal.push(match &staged.old {
-            Some(copy) => Undo::Copy {
+        let before = match &staged.old {
+            Some((copy, _, was)) => Before::Copy {
+                was: *was,
                 copy: copy.clone(),
-                path: path.clone(),
             },
-            None => Undo::File(path.clone()),
-        });
-        swap(self.engine, &staged.new, &path).map_err(failed(Object::File(staged.item), Act::Replace))
+            None => Before::Nothing,
+        };
+        self.settle(&staged.new, staged.ours, path, before)
+            .map_err(failed(Object::File(staged.item), Act::Replace))
     }
 
     /// Le programme, retenu fermé jusqu'à son remplacement : il a pu être ouvert depuis le premier regard.
@@ -640,20 +746,17 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
             Err(_) => {}
         }
         let draft = folder.join(temporary);
-        self.journal.push(Undo::File(draft.clone()));
-        let done = engine.machine.write_shortcut(&draft, &program).and_then(|()| {
-            self.journal.push(Undo::File(path.clone()));
-            engine.disk.place(&draft, &path)
+        self.journal.push(Undo::Draft {
+            path: draft.clone(),
+            ours: None,
         });
-        if let Err(fault) = done {
-            // Quelqu'un vient de prendre ce nom : son fichier n'est pas à défaire.
-            if fault.cause == Cause::Exists {
-                self.journal.pop();
-            }
+        let done = engine.machine.write_shortcut(&draft, &program);
+        let done = done.and_then(|()| engine.known(&draft));
+        let done = done.and_then(|ours| self.settle(&draft, ours, path, Before::Nothing));
+        if done.is_err() {
             let _ = engine.clear(&draft);
-            return false;
         }
-        true
+        done.is_ok()
     }
 
     /// Relit tout ce qui vient d'être posé.

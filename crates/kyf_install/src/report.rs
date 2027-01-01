@@ -52,7 +52,8 @@ pub enum Stop {
     Newer(Version),
     /// kyfTopo est déjà installé pour tous, à cette version s'il la dit. Rien n'a changé : une seconde installation n'est jamais faite.
     ForEveryone(Option<Version>),
-    /// kyfTopo est ouvert. Attendre ([`crate::Engine::is_open`]), puis redemander. Rien n'a changé.
+    /// kyfTopo est ouvert. Attendre ([`crate::Engine::is_open`]), puis redemander. Rien n'a changé. Au retrait, si l'on efface aussi les
+    /// données : une fenêtre s'en sert, même lancée d'ailleurs ([`crate::PersonalData::is_used`]).
     Open,
     /// Un autre installateur de kyfTopo travaille. Rien n'a changé.
     Busy,
@@ -63,8 +64,12 @@ pub enum Stop {
         /// Ce qui est libre.
         free: u64,
     },
-    /// Le nombre de travaux non récupérés n'est plus celui que l'utilisateur a vu : redemander. Rien n'a changé.
+    /// Les travaux non récupérés ne sont plus ceux que l'utilisateur a vus : les relire ([`crate::Engine::survey_removal`]), puis
+    /// redemander. Rien n'a changé. Il y en a maintenant autant.
     Drafts(usize),
+    /// kyfTopo est installé, mais son inventaire ne se lit plus : on ne sait plus reconnaître ses fichiers. Rien n'a changé, et une seconde
+    /// installation n'est pas faite. Le retrait enlève ses raccourcis et son entrée, et laisse ses fichiers ; ensuite, on peut réinstaller.
+    Damaged,
     /// kyfTopo n'est pas installé ici.
     NotInstalled,
     /// Pour tous les comptes : pas encore.
@@ -134,6 +139,7 @@ pub enum Kept {
     File(Item),
     /// Au retrait, le dossier contient autre chose.
     Folder,
-    /// Au retrait, une partie des réglages, versions ou copies de reprise.
+    /// Au retrait, une partie des réglages, versions ou copies de reprise. Tout, si leur dossier est un lien
+    /// ([`crate::PersonalData::is_elsewhere`]).
     PersonalData,
 }

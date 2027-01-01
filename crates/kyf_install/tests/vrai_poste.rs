@@ -16,10 +16,10 @@ fn main() {
 #[cfg(windows)]
 mod poste {
     use kyf_install::{
-        Engine, Fate, Flow, Kept, Machine, Order, Others, Package, Places, Progress, RELAY, REMOVE, Refusal,
-        Situation, Stop, SystemMachine, Version, keep_own_program, relay, stand_guard,
+        Drafts, Engine, Fate, Flow, Kept, Machine, Order, Others, Package, Places, Progress, RELAY, REMOVE,
+        Refusal, Situation, Stop, SystemMachine, Version, keep_own_program, relay, stand_guard,
     };
-    use kyf_storage::SystemDisk;
+    use kyf_storage::{Disk, SystemDisk};
     use std::collections::BTreeSet;
     use std::ffi::OsString;
     use std::io::Read;
@@ -35,6 +35,14 @@ mod poste {
     const CUT: &str = "coupe";
 
     pub fn main() {
+        // Avant tout rôle : chacun installe ou retire pour de vrai. Un échec, et non un silence : chez GitHub, une variable oubliée
+        // ferait croire que l'essai est passé.
+        if !is_allowed() {
+            eprintln!(
+                "vrai_poste : refusé. Il installe pour de vrai : machine jetable de GitHub, avec KYFTOPO_INSTALLE=1."
+            );
+            std::process::exit(1);
+        }
         let words: Vec<OsString> = std::env::args_os().skip(1).collect();
         let word = |rank: usize| words.get(rank).and_then(|word| word.to_str()).unwrap_or_default();
         match word(0) {
@@ -55,7 +63,7 @@ mod poste {
                 std::fs::write(&words[2], format!("{said:?}")).unwrap();
             }
             // Une installation tuée net à cette avancée.
-            CUT if is_allowed() => {
+            CUT => {
                 let (at, own) = (word(1).parse().unwrap(), own());
                 let mut seen = 0;
                 let _ = engine().install(&new(&own, &with(&own, "2")), &everything(), &mut |_| {
@@ -66,8 +74,7 @@ mod poste {
                     Flow::Go
                 });
             }
-            _ if is_allowed() => whole(),
-            _ => println!("vrai_poste : ignoré, machine jetable de GitHub seulement"),
+            _ => whole(),
         }
     }
 
@@ -331,6 +338,42 @@ mod poste {
         }
         assert_eq!(install(&old), Err(Stop::Newer(new.version)));
 
+        println!("couper une première installation, puis réparer ou retirer");
+        install(&new).unwrap();
+        let mut cuts = 0;
+        for at in 0..12 {
+            assert_eq!(leave(&folder), r#"Ok("[]")"#);
+            assert_same(&photo(), &before);
+            let mut cut = start(&std::env::current_exe().unwrap(), &[CUT, &at.to_string()]);
+            cuts += usize::from(!cut.wait().unwrap().success());
+            if at % 2 == 1 {
+                // Le désinstallateur n'est peut-être pas encore là : le moteur, lui, sait finir.
+                match engine().remove(folder.to_str().unwrap(), Fate::Keep, &mut |_| {}) {
+                    Ok(removed) => assert_eq!(removed.kept, []),
+                    Err(stop) => assert_eq!(stop, Stop::NotInstalled),
+                }
+                assert_same(&photo(), &before);
+            }
+            install(&new).unwrap();
+            assert_same(&photo(), &updated);
+        }
+        assert!(cuts > 5, "{cuts}");
+
+        println!("une fenêtre ouverte garde ses copies de reprise");
+        let alive = places.local_data.join(r"kyfTopo\reprise\abcdef0123456");
+        std::fs::create_dir_all(&alive).unwrap();
+        std::fs::write(alive.join("schema-1.kyftopo"), b"un travail").unwrap();
+        let lock = SystemDisk.lock(&alive.join("lock"), true).unwrap().unwrap();
+        let asked = engine().survey_removal(folder.to_str().unwrap()).unwrap();
+        assert!(asked.data.is_used);
+        let fate = Fate::Erase {
+            drafts: asked.data.drafts,
+        };
+        let refused = engine().remove(folder.to_str().unwrap(), fate, &mut |_| {});
+        assert_eq!(refused, Err(Stop::Open));
+        assert!(alive.join("schema-1.kyftopo").exists());
+        drop(lock);
+
         println!("retirer sans toucher au reste");
         for name in ["schema.kyftopo", "notes.txt"] {
             std::fs::write(folder.join(name), b"a garder").unwrap();
@@ -353,12 +396,13 @@ mod poste {
             .unwrap();
         assert!(made.status.success());
         let asked = engine().survey_removal(folder.to_str().unwrap()).unwrap();
-        assert!(asked.data.drafts > 0);
+        assert!(asked.data.drafts.count() > 1);
         let erase = |drafts| engine().remove(folder.to_str().unwrap(), Fate::Erase { drafts }, &mut |_| {});
-        assert_eq!(erase(asked.data.drafts + 1), Err(Stop::Drafts(asked.data.drafts)));
+        let count = asked.data.drafts.count();
+        assert_eq!(erase(Drafts::default()), Err(Stop::Drafts(count)));
         let removed = erase(asked.data.drafts).unwrap();
         assert_eq!(removed.kept, [Kept::PersonalData, Kept::Folder]);
-        assert!(!draft.exists() && junction.exists());
+        assert!(!draft.exists() && !alive.exists() && junction.exists());
         for kept in [
             folder.join("schema.kyftopo"),
             folder.join("notes.txt"),

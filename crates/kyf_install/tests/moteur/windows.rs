@@ -3,17 +3,17 @@
 
 use kyf_install::{Engine, Machine, Refusal, Stop, SystemMachine};
 use kyf_storage::SystemDisk;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn engine() -> Engine<'static, SystemDisk, SystemMachine> {
     Engine::new(&SystemDisk, &SystemMachine)
 }
 
 /// Un dossier neuf et privé, retiré à la fin.
-struct Folder(PathBuf);
+pub struct Folder(pub PathBuf);
 
 impl Folder {
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         let place = std::env::var_os("KYFTOPO_ESSAI_DISQUE").map_or_else(std::env::temp_dir, PathBuf::from);
         // Avec les barres de Windows : `mklink` prend les autres pour des options.
         let place: PathBuf = place.components().collect();
@@ -28,6 +28,35 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn system32(program: &str) -> std::process::Command {
+    std::process::Command::new(
+        SystemMachine
+            .places()
+            .unwrap()
+            .windows
+            .join("System32")
+            .join(program),
+    )
+}
+
+pub fn junction(link: &Path, to: &Path) {
+    let made = system32("cmd.exe")
+        .args(["/d", "/c", "mklink", "/j"])
+        .args([link, to])
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+}
+
+/// Les utilisateurs du poste peuvent y écrire. Par leur numéro : leur nom change avec la langue.
+pub fn open_to_others(folder: &Path) {
+    let granted = system32("icacls.exe")
+        .arg(folder)
+        .args(["/grant", "*S-1-5-32-545:(M)"])
+        .output();
+    assert!(granted.unwrap().status.success());
 }
 
 /// Le dossier prévu convient sur un vrai compte : rien de ce qui le contient n'est à d'autres.
@@ -51,12 +80,7 @@ fn le_dossier_prevu_convient() {
 fn une_jonction_mene_a_son_vrai_dossier() {
     let folder = Folder::new("jonction");
     let (link, windows) = (folder.0.join("lien"), SystemMachine.places().unwrap().windows);
-    let made = std::process::Command::new(windows.join(r"System32\cmd.exe"))
-        .args(["/d", "/c", "mklink", "/j"])
-        .args([&link, &windows])
-        .output()
-        .unwrap();
-    assert!(made.status.success());
+    junction(&link, &windows);
     let found = engine().check_folder(&link.join("kyfTopo").to_string_lossy());
     std::fs::remove_dir(&link).unwrap();
     assert_eq!(found, Err(Stop::Refused(Refusal::Windows)));
@@ -84,16 +108,6 @@ fn un_dossier_ouvert_aux_autres_se_refuse() {
     std::fs::create_dir(&inside).unwrap();
     let check = || engine().check_folder(&inside.join("kyfTopo").to_string_lossy());
     assert!(check().is_ok());
-    let icacls = SystemMachine
-        .places()
-        .unwrap()
-        .windows
-        .join(r"System32\icacls.exe");
-    // Les utilisateurs du poste, par leur numéro : leur nom change avec la langue.
-    let granted = std::process::Command::new(icacls)
-        .arg(&folder.0)
-        .args(["/grant", "*S-1-5-32-545:(M)"])
-        .output();
-    assert!(granted.unwrap().status.success());
+    open_to_others(&folder.0);
     assert_eq!(check(), Err(Stop::Refused(Refusal::Exposed)));
 }

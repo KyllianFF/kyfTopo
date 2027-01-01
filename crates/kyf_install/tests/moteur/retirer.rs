@@ -2,7 +2,7 @@
 
 use crate::faux_systeme::{World, home, places};
 use crate::{NEW, OLD, everything, install, remove, usual};
-use kyf_install::{Data, Farewell, Fate, Item, Kept, Machine, PersonalData, Stop};
+use kyf_install::{Data, Fate, Item, Kept, Machine, Stop};
 
 fn draft(name: &str) -> std::path::PathBuf {
     home()
@@ -81,21 +81,26 @@ fn les_donnees_ne_partent_que_si_on_le_demande() {
     // À personne que nous connaissions.
     let stranger = home().join("kyfTopo").join("autre").join("a.txt");
     world.put(&stranger, b"a garder");
-    let asked = world.engine().survey_removal(&usual().to_string_lossy()).unwrap();
-    assert_eq!(
-        asked,
-        Farewell {
-            version: Some(OLD.version),
-            data: PersonalData { size: 12, drafts: 1 },
-            is_open: false
-        }
-    );
+    let ask = || world.engine().survey_removal(&usual().to_string_lossy()).unwrap();
+    let asked = ask();
+    assert_eq!((asked.version, asked.is_open), (Some(OLD.version), false));
+    assert_eq!((asked.data.size, asked.data.drafts.count()), (12, 1));
+    assert!(!asked.data.is_used && !asked.data.is_elsewhere);
     // Un travail de plus depuis la question : on redemande, et rien n'a bougé.
     world.put(&draft("schema-2.kyftopo"), b"un autre");
     let before = world.photo();
-    assert_eq!(remove(&world, Fate::Erase { drafts: 1 }), Err(Stop::Drafts(2)));
+    assert_eq!(
+        remove(
+            &world,
+            Fate::Erase {
+                drafts: asked.data.drafts
+            }
+        ),
+        Err(Stop::Drafts(2))
+    );
     assert_eq!(world.photo(), before);
-    let done = remove(&world, Fate::Erase { drafts: 2 }).unwrap();
+    let drafts = ask().data.drafts;
+    let done = remove(&world, Fate::Erase { drafts }).unwrap();
     // Le dossier des données reste, avec ce que nous ne connaissons pas.
     assert_eq!(done.kept, [Kept::PersonalData]);
     let left = world.disk.names();

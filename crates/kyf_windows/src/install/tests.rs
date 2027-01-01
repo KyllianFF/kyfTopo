@@ -131,6 +131,26 @@ fn un_programme_ouvert_ne_se_retient_pas_et_un_retenu_ne_se_lance_pas() {
     assert!(comes(|| std::fs::remove_dir_all(&folder).is_ok()));
 }
 
+/// Tenu, un dossier garde son nom et sa place, et ceux qui le contiennent aussi. On y travaille comme avant.
+#[test]
+fn un_dossier_tenu_ne_bouge_pas() {
+    let above = folder("tenu");
+    let held = above.join("dedans");
+    std::fs::create_dir(&held).unwrap();
+    let anchor = hold_folder(&held).unwrap();
+    let other = above.with_extension("autre");
+    assert!(std::fs::rename(&held, above.join("ailleurs")).is_err());
+    assert!(std::fs::rename(&above, &other).is_err());
+    assert!(std::fs::remove_dir(&held).is_err());
+    std::fs::write(held.join("a"), b"a").unwrap();
+    std::fs::rename(held.join("a"), held.join("b")).unwrap();
+    std::fs::remove_file(held.join("b")).unwrap();
+    drop(anchor);
+    std::fs::remove_dir(&held).unwrap();
+    assert!(hold_folder(&held).is_err());
+    std::fs::remove_dir(&above).unwrap();
+}
+
 #[test]
 fn l_installateur_tient_son_propre_fichier() {
     let folder = folder("tient");

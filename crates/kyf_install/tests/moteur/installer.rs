@@ -1,13 +1,15 @@
 //! Ce que fait une installation, et ce qu'elle refuse.
 
+use crate::faux_disque::When;
 use crate::faux_systeme::{World, home, path, places};
-use crate::{NEW, OLD, everything, install, usual};
+use crate::{NEW, OLD, everything, install, remove, usual};
 use kyf_install::{
-    Choices, Data, Flow, Kept, Machine, Order, Others, Progress, Refusal, Situation, Step, Stop, Version,
+    Choices, Data, Fate, Flow, Item, Kept, Machine, Object, Order, Others, Progress, Refusal, Situation,
+    Step, Stop, Version,
 };
 use kyf_storage::Disk;
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\kyfTopo";
 
@@ -335,6 +337,82 @@ fn ce_qui_est_a_un_autre_reste() {
     assert_eq!(done.kept, [Kept::Desktop, Kept::OwnFiles]);
     assert_eq!(world.value(key, "").unwrap(), "Autre.1");
     assert_eq!(world.content(&desktop).unwrap(), b"vers C:\\Autre\\autre.exe");
+}
+
+/// Dans un dossier choisi, seule l'entrée de Windows dit où est kyfTopo.
+fn chosen() -> (PathBuf, Order) {
+    let folder = path(&["Outils", "kyfTopo"]);
+    let order = at(&folder);
+    (folder, order)
+}
+
+/// Un inventaire abîmé ne fait pas une seconde installation ailleurs. Le retrait, puis l'installation, en sortent.
+#[test]
+fn un_inventaire_abime_se_dit() {
+    let world = World::new();
+    let (folder, order) = chosen();
+    install(&world, &OLD, &order).unwrap();
+    world.put(&folder.join("installation.txt"), b"abime");
+    let before = world.photo();
+    assert_eq!(install(&world, &NEW, &everything()), Err(Stop::Damaged));
+    assert_eq!(world.photo(), before);
+    let removed = world
+        .engine()
+        .remove(&folder.to_string_lossy(), Fate::Keep, &mut |_| {});
+    assert!(removed.unwrap().kept.contains(&Kept::Folder));
+    assert!(install(&world, &NEW, &everything()).is_ok());
+}
+
+/// Coupée dans un dossier choisi, la première installation reprend au même endroit. Ailleurs, il ne peut rester que son inventaire.
+#[test]
+fn une_coupure_dans_un_dossier_choisi_ne_laisse_pas_d_orphelin() {
+    let (folder, order) = chosen();
+    let world = World::new();
+    world.disk.restart();
+    install(&world, &OLD, &order).unwrap();
+    for at in 0..world.disk.operations() {
+        let world = World::new();
+        world.disk.restart();
+        world.disk.crash(When::During(at));
+        let _ = install(&world, &OLD, &order);
+        for after in world.after_reboot() {
+            let has_files = after
+                .disk
+                .names()
+                .iter()
+                .filter(|name| name.contains("/Outils/kyfTopo/"))
+                .count()
+                > 1;
+            // Relancé sans rien choisir.
+            let done = install(&after, &OLD, &everything()).unwrap();
+            assert!(!has_files || done.program.starts_with(&folder), "{at}");
+        }
+    }
+}
+
+#[test]
+fn un_programme_en_lecture_seule_le_dit() {
+    let world = World::new();
+    install(&world, &OLD, &everything()).unwrap();
+    let program = usual().join("kyftopo.exe");
+    let program = program.to_str().unwrap();
+    let mut dress = world.disk.dress(program);
+    dress.read_only = true;
+    world.disk.set_dress(program, dress);
+    let before = world.photo();
+    for stop in [
+        install(&world, &NEW, &everything()).unwrap_err(),
+        remove(&world, Fate::Keep).unwrap_err(),
+    ] {
+        let Stop::Failed(failure) = stop else {
+            panic!("{stop:?}")
+        };
+        assert_eq!(
+            (failure.object, failure.error.code()),
+            (Object::File(Item::Program), "STO-008")
+        );
+    }
+    assert_eq!(world.photo(), before);
 }
 
 #[test]

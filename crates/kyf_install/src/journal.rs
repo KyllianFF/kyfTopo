@@ -1,20 +1,31 @@
 //! De quoi tout remettre : chaque changement s'y note avant de se faire.
+//!
+//! Un fichier se défait par ce qu'il est, jamais par son seul nom : celui qu'un autre a mis entre-temps à sa place reste.
 
 use crate::install::{put, swap, write_new};
 use crate::{Data, Engine, Machine};
-use kyf_storage::{Cause, Disk, Fault, temporary};
-use std::path::PathBuf;
+use kyf_storage::{Cause, Disk, Fault, Identity, Look, temporary};
+use std::path::{Path, PathBuf};
+
+/// Un fichier que nous venons d'écrire ou de lire : lequel c'est, et comment il était.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Known {
+    pub identity: Identity,
+    pub look: Look,
+}
 
 /// Comment défaire un changement. Défaire ce qui ne s'est pas fait ne change rien.
 pub(crate) enum Undo {
-    /// Retirer un dossier que nous avons créé.
+    /// Retirer un dossier que nous avons créé, s'il est vide.
     Folder(PathBuf),
-    /// Retirer un fichier que nous avons créé, à un nom qui était libre.
-    File(PathBuf),
-    /// Remettre la copie à sa place.
-    Copy { copy: PathBuf, path: PathBuf },
-    /// Remettre ce petit contenu.
-    Content { path: PathBuf, bytes: Vec<u8> },
+    /// Retirer un fichier que nous avons créé à un nom tiré au sort. `ours` manque tant qu'il n'est pas fini.
+    Draft { path: PathBuf, ours: Option<Known> },
+    /// Rendre un de nos noms à ce qu'il portait. `ours` : tout ce que nous y avons mis.
+    Placed {
+        path: PathBuf,
+        before: Before,
+        ours: Vec<Known>,
+    },
     /// Retirer une clé que nous avons créée.
     Key(&'static str),
     /// Remettre une valeur, ou son absence.
@@ -25,30 +36,54 @@ pub(crate) enum Undo {
     },
 }
 
+/// Ce que portait un de nos noms.
+pub(crate) enum Before {
+    Nothing,
+    /// Ce fichier, dont voici une copie.
+    Copy {
+        was: Known,
+        copy: PathBuf,
+    },
+    /// Ce fichier, petit, et son contenu.
+    Content {
+        was: Known,
+        bytes: Vec<u8>,
+    },
+}
+
 impl<D: Disk, M: Machine> Engine<'_, D, M> {
-    /// Défait tout, du dernier au premier. L'inventaire est donc le dernier fichier à bouger : si cela s'arrête au milieu, il dit encore
-    /// tout ce qui peut être là. Faux si quelque chose a résisté.
-    pub(crate) fn undo(&self, journal: Vec<Undo>) -> bool {
+    /// Défait tout, du dernier au premier, sauf les dossiers ([`Engine::undo_folders`]). L'inventaire est donc le dernier fichier à bouger :
+    /// si cela s'arrête au milieu, il dit encore tout ce qui peut être là. Faux si quelque chose a résisté.
+    pub(crate) fn undo(&self, journal: &[Undo]) -> bool {
         let mut is_restored = true;
-        for undo in journal.into_iter().rev() {
-            is_restored &= self.undo_one(&undo).is_ok();
+        for undo in journal.iter().rev() {
+            is_restored &= self.undo_one(undo).is_ok();
+        }
+        is_restored
+    }
+
+    /// Retire les dossiers créés. À part : il faut d'abord les lâcher. Il n'y reste rien à nous si `is_clean` ; ce qu'un autre y a mis les
+    /// retient alors, et c'est bien.
+    pub(crate) fn undo_folders(&self, journal: &[Undo], is_clean: bool) -> bool {
+        let mut is_restored = true;
+        for undo in journal.iter().rev() {
+            if let Undo::Folder(path) = undo {
+                let gone = absent_is_done(self.patiently(|| self.disk.remove_folder(path)));
+                let is_used = || self.disk.list(path).is_ok_and(|entries| !entries.is_empty());
+                is_restored &= gone.is_ok() || (is_clean && is_used());
+            }
         }
         is_restored
     }
 
     fn undo_one(&self, undo: &Undo) -> Result<(), Fault> {
         match undo {
-            Undo::Folder(path) => absent_is_done(self.patiently(|| self.disk.remove_folder(path))),
-            Undo::File(path) => self.clear(path),
-            Undo::Copy { copy, path } => swap(self, copy, path),
-            Undo::Content { path, bytes } => {
-                let draft = path.with_file_name(temporary());
-                let done = write_new(self, &draft, bytes).and_then(|()| swap(self, &draft, path));
-                if done.is_err() {
-                    let _ = self.clear(&draft);
-                }
-                done
-            }
+            Undo::Folder(_) => Ok(()),
+            Undo::Draft { path, ours } => match ours {
+                Some(ours) => self.erase(path, *ours),
+                None => self.clear(path),
+            },
+            Undo::Placed { path, before, ours } => self.give_back(path, before, ours),
             Undo::Key(key) => self.machine.remove_empty_key(key).map(|_| ()),
             Undo::Value { key, name, before } => match before {
                 Some(before) => put(self, key, name, before),
@@ -57,15 +92,76 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         }
     }
 
-    /// Retire un fichier à nous. Absent, il n'y a rien à faire.
-    pub(crate) fn clear(&self, path: &std::path::Path) -> Result<(), Fault> {
+    fn give_back(&self, path: &Path, before: &Before, ours: &[Known]) -> Result<(), Fault> {
+        let now = match self.patiently(|| self.disk.identity(path)) {
+            Ok(now) => Some(now),
+            Err(fault) if is_absent(fault) => None,
+            Err(fault) => return Err(fault),
+        };
+        let found = ours.iter().find(|ours| Some(ours.identity) == now);
+        let was = match before {
+            Before::Nothing => return found.map_or(Ok(()), |found| self.erase(path, *found)),
+            Before::Copy { was, .. } | Before::Content { was, .. } => was,
+        };
+        if now == Some(was.identity) {
+            // Il n'avait pas encore bougé.
+            return Ok(());
+        }
+        if found.is_none() && now.is_some() {
+            // Ni l'ancien ni le nôtre : quelqu'un d'autre l'a mis là.
+            return Err(Fault::new(Cause::Exists));
+        }
+        let put_back = |from: &Path| match now {
+            Some(_) => swap(self, from, path),
+            None => self.patiently(|| self.disk.place(from, path)),
+        };
+        match before {
+            Before::Nothing => Ok(()),
+            Before::Copy { copy, .. } => put_back(copy),
+            Before::Content { bytes, .. } => {
+                let draft = path.with_file_name(temporary());
+                let known = write_new(self, &draft, bytes)?;
+                let done = put_back(&draft);
+                if done.is_err() {
+                    let _ = self.erase(&draft, known);
+                }
+                done
+            }
+        }
+    }
+
+    /// Ce qu'est ce fichier, maintenant.
+    pub(crate) fn known(&self, path: &Path) -> Result<Known, Fault> {
+        self.patiently(|| {
+            Ok(Known {
+                identity: self.disk.identity(path)?,
+                look: self.disk.look(path)?,
+            })
+        })
+    }
+
+    /// Retire ce fichier, s'il est encore celui-là. Parti, ou remplacé par un autre, il n'y a rien à faire.
+    pub(crate) fn erase(&self, path: &Path, known: Known) -> Result<(), Fault> {
+        match self.patiently(|| self.disk.erase(path, known.identity, known.look)) {
+            // Quelqu'un y a écrit depuis.
+            Ok(false) => Err(Fault::new(Cause::Exists)),
+            done => absent_is_done(done.map(|_| ())),
+        }
+    }
+
+    /// Retire un fichier par son nom : un nom tiré au sort, que nous venons de créer ou que l'inventaire note.
+    pub(crate) fn clear(&self, path: &Path) -> Result<(), Fault> {
         absent_is_done(self.patiently(|| self.disk.remove(path)))
     }
 }
 
+fn is_absent(fault: Fault) -> bool {
+    matches!(fault.cause, Cause::Missing | Cause::Unreachable)
+}
+
 pub(crate) fn absent_is_done(done: Result<(), Fault>) -> Result<(), Fault> {
     match done {
-        Err(fault) if matches!(fault.cause, Cause::Missing | Cause::Unreachable) => Ok(()),
+        Err(fault) if is_absent(fault) => Ok(()),
         done => done,
     }
 }

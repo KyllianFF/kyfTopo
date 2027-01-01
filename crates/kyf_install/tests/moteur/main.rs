@@ -15,6 +15,8 @@ mod faux_systeme;
 mod installer;
 mod retirer;
 #[cfg(windows)]
+mod vrai_disque;
+#[cfg(windows)]
 mod windows;
 
 use faux_systeme::{World, home};

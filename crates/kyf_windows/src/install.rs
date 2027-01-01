@@ -4,7 +4,7 @@ use crate::files::wide;
 use crate::owner::account_text;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -19,8 +19,10 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_WRITE_DATA, GetDiskFreeSpaceExW,
+    CreateDirectoryW, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
+    GetDiskFreeSpaceExW,
 };
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CreateMutexW};
 
@@ -61,6 +63,27 @@ pub fn make_private_folder(path: &Path) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Tient un vrai dossier ouvert : tant que ceci vit, ni lui ni ceux qui le contiennent ne changent de nom, ne se retirent, ni ne
+/// deviennent autre chose. On y écrit et on y retire toujours des fichiers.
+///
+/// Un dossier encore vide peut malgré tout devenir un lien : le relire après y avoir mis un premier fichier.
+///
+/// # Errors
+/// Il est absent, ce n'est pas un vrai dossier, ou un autre programme est en train de le renommer ou de le retirer.
+pub fn hold_folder(path: &Path) -> io::Result<File> {
+    let folder = OpenOptions::new()
+        // Windows ne partage que ce qui se lit ou s'écrit : lire ses seuls attributs ne le retiendrait pas.
+        .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let marks = folder.metadata()?.file_attributes();
+    if marks & FILE_ATTRIBUTE_DIRECTORY == 0 || marks & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(folder)
 }
 
 /// Des droits lus d'un texte, rendus à Windows quand ils ne servent plus.

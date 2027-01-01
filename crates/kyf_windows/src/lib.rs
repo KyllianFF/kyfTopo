@@ -60,8 +60,8 @@ pub use front::{come_front, give_front};
 pub use icon::set_icon;
 #[cfg(windows)]
 pub use install::{
-    Turn, free_space, hold_own_program, hold_program, make_private_folder, open_to_vanish, take_turn,
-    vanish_after_exit,
+    Turn, free_space, hold_folder, hold_own_program, hold_program, make_private_folder, open_to_vanish,
+    take_turn, vanish_after_exit,
 };
 #[cfg(windows)]
 pub use libraries::only_system_libraries;

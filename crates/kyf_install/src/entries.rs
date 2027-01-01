@@ -45,6 +45,11 @@ pub(crate) const KEYS: [&str; 20] = [
     r"Software\Classes\.vsdx\OpenWithProgids",
 ];
 
+/// Vrai si cette clé porte notre nom : elle est à nous, même laissée par une installation coupée.
+pub(crate) fn is_named(key: &str) -> bool {
+    key == UNINSTALL || key.starts_with(SCHEMA) || key.starts_with(PROGRAM)
+}
+
 /// À quelle condition une valeur s'écrit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rule {

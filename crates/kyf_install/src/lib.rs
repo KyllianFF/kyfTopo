@@ -23,7 +23,7 @@ mod version;
 #[cfg(windows)]
 mod windows;
 
-pub use data::PersonalData;
+pub use data::{Drafts, PersonalData};
 pub use install::{Installed, Order, Situation, Survey};
 pub use inventory::Choices;
 pub use machine::{Data, Machine, Others, Places};

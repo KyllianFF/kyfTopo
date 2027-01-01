@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 pub trait Machine {
     /// Un programme retenu fermé : personne ne peut le lancer tant que ceci vit.
     type Hold;
+    /// Un dossier tenu : ni lui ni ceux qui le contiennent ne peuvent devenir autre chose tant que ceci vit.
+    type Anchor;
     /// Le tour de cet installateur.
     type Turn;
 
@@ -31,6 +33,12 @@ pub trait Machine {
     /// # Errors
     /// Il n'est pas créé. Il existe peut-être déjà.
     fn make_private_folder(&self, folder: &Path) -> Result<(), Fault>;
+
+    /// Tient un vrai dossier à sa place. On y écrit et on y retire toujours des fichiers.
+    ///
+    /// # Errors
+    /// Il est absent, c'est un lien, ou un autre programme est en train de le renommer.
+    fn keep_folder(&self, folder: &Path) -> Result<Self::Anchor, Fault>;
 
     /// Retient un programme fermé. Il peut encore être remplacé ou retiré. `None` : il tourne.
     ///

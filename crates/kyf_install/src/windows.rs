@@ -3,7 +3,7 @@
 use crate::install::write_new;
 use crate::place::whole;
 use crate::remove::RELAY_NAME;
-use crate::{Data, Engine, Machine, Others, Places, Scope};
+use crate::{Data, Engine, Machine, Others, Places, Scope, Stop};
 use kyf_storage::{Cause, Disk, Fault, SystemDisk, temporary};
 use kyf_windows::{Hive, Raw, Turn};
 use std::ffi::OsString;
@@ -17,6 +17,7 @@ pub struct SystemMachine;
 
 impl Machine for SystemMachine {
     type Hold = File;
+    type Anchor = File;
     type Turn = Turn;
 
     fn places(&self) -> Option<Places> {
@@ -41,6 +42,10 @@ impl Machine for SystemMachine {
 
     fn make_private_folder(&self, folder: &Path) -> Result<(), Fault> {
         Ok(kyf_windows::make_private_folder(folder)?)
+    }
+
+    fn keep_folder(&self, folder: &Path) -> Result<File, Fault> {
+        Ok(kyf_windows::hold_folder(folder)?)
     }
 
     fn hold(&self, program: &Path) -> Result<Option<File>, Fault> {
@@ -115,22 +120,18 @@ pub fn relay(more: impl IntoIterator<Item = OsString>) -> Result<(), Fault> {
     let folder = own.parent().ok_or(Fault::new(Cause::Missing))?;
     // Le dossier doit se lire comme le fera la copie.
     whole(&folder.to_string_lossy()).map_err(|_| Fault::new(Cause::Name))?;
-    let programs = places.programs();
-    SystemDisk.make_folder(&programs)?;
-    if SystemMachine.others(&programs)?.change {
-        return Err(Fault::new(Cause::Refused));
-    }
+    SystemDisk.make_folder(&places.programs())?;
     let engine = Engine::new(&SystemDisk, &SystemMachine);
+    // Tenu jusqu'au lancement de la copie. L'installateur l'a déjà demandé : il n'installe rien s'il ne convient pas.
+    let programs = engine.relay_site(&places).map_err(|stop| match stop {
+        Stop::Failed(failure) => Fault::new(failure.error.cause),
+        _ => Fault::new(Cause::Refused),
+    })?;
     let (bytes, guard) = SystemDisk.read(&own)?;
     let drawn: String = temporary().chars().skip(".ecriture-".len()).take(6).collect();
     let [start, end] = RELAY_NAME;
-    let copy = programs.join(format!("{start}{drawn}{end}"));
-    if let Err(fault) = write_new(&engine, &copy, &bytes) {
-        if fault.cause != Cause::Exists {
-            let _ = engine.clear(&copy);
-        }
-        return Err(fault);
-    }
+    let copy = programs.folder.join(format!("{start}{drawn}{end}"));
+    write_new(&engine, &copy, &bytes)?;
     drop(guard);
     // À partir d'ici, elle s'efface même si elle ne se lance pas.
     let open = match kyf_windows::open_to_vanish(&copy) {

@@ -127,7 +127,8 @@ jobs:
       - name: Vrai raccourci
         timeout-minutes: 5
         run: cargo test --package kyf_windows --release --locked -- --ignored --exact shortcut::tests::un_raccourci_ecrit_se_relit
-      # Installer, couper, annuler et retirer pour de vrai. Le registre est comparé avant, après, et après le retrait.
+      # Installer, couper, annuler et retirer pour de vrai. Le registre est comparé avant, après, et après le retrait. Sans cette variable,
+      # l'essai échoue ; les autres étapes ne le lancent pas.
       - name: Vraie installation
         env:
           KYFTOPO_INSTALLE: "1"

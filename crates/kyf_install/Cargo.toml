@@ -17,8 +17,9 @@ kyf_storage.workspace = true
 [target.'cfg(windows)'.dependencies]
 kyf_windows.workspace = true
 
-# Il installe pour de vrai, et ne fait rien ailleurs que chez GitHub. Sans le cadre des essais : il sert aussi de programme à installer et de
-# désinstallateur.
+# Il installe pour de vrai : chez GitHub seulement, et seulement si on le demande par son nom. Lancé ailleurs, il échoue sans rien faire. Sans
+# le cadre des essais : il sert aussi de programme à installer et de désinstallateur.
 [[test]]
 name = "vrai_poste"
 harness = false
+test = false
