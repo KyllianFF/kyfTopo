@@ -88,7 +88,7 @@ fn distances(alpha: &[f32], width: usize, reach: f32) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kyf_app::catalog;
+    use kyf_catalog as catalog;
 
     /// Les rayons du voisin, du survol et du choix, sur un écran ordinaire puis sur un écran dense.
     const RADII: [[f32; 2]; 6] = [

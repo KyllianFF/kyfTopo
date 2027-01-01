@@ -18,8 +18,8 @@ use kyf_app::tabs::{Tab, Tabs};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Hauteur de la barre de titre. Un onglet s'arrête un pixel plus haut, sauf celui que l'on regarde : il s'ouvre sur le plan.
-pub const HEIGHT: f32 = 36.0;
+/// Un onglet s'arrête un pixel plus haut que la barre, sauf celui que l'on regarde : il s'ouvre sur le plan.
+pub use kyf_ui::title::HEIGHT;
 /// Largeur d'un onglet : au moins, au plus.
 const WIDTH: (f32, f32) = (112.0, 220.0);
 /// Un nom d'une lettre garde de quoi cliquer à côté de la croix.
