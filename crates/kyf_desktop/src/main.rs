@@ -6,12 +6,28 @@ compile_error!(
     "Hors de Windows, kyfTopo n'a pas de lecteur d'écran : remettre « accesskit » d'eframe avant de livrer (ADR 0001)."
 );
 
+#[cfg(all(
+    target_env = "msvc",
+    not(target_feature = "crt-static"),
+    not(debug_assertions)
+))]
+compile_error!(
+    "Le moteur C n'est pas dans le programme : un Windows neuf pourrait ne pas l'ouvrir. Une variable RUSTFLAGS cache sans doute celle de `.cargo/config.toml` (ADR 0022)."
+);
+
 use kyf_app::files::Folders;
 use kyf_desktop::app::App;
 use kyf_desktop::calls::Calls;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
+    // Avant tout le reste : rien ne doit avoir cherché une bibliothèque.
+    #[cfg(windows)]
+    if !kyf_windows::only_system_libraries() {
+        return Err(eframe::Error::AppCreation(
+            "Windows refuse de limiter la recherche des bibliothèques".into(),
+        ));
+    }
     let paths = given(std::env::args_os().skip(1));
     // Une fenêtre de cette séance est déjà ouverte : elle s'en charge.
     let Some(calls) = Calls::start(Folders::local(), &paths) else {

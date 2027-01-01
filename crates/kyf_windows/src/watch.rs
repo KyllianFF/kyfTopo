@@ -1,0 +1,167 @@
+//! Suivre un programme et nommer chaque bibliothèque que Windows y charge, même rendue aussitôt. Pour les essais seulement.
+//!
+//! Il passe par ce que Windows donne aux débogueurs : la liste des bibliothèques présentes, lue après coup, n'aurait pas celles qui sont
+//! reparties.
+
+use std::io;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::ptr::null_mut;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED, EXCEPTION_BREAKPOINT, HANDLE,
+};
+use windows_sys::Win32::Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    CREATE_PROCESS_DEBUG_EVENT, ContinueDebugEvent, DEBUG_EVENT, EXCEPTION_DEBUG_EVENT,
+    EXIT_PROCESS_DEBUG_EVENT, LOAD_DLL_DEBUG_EVENT, WaitForDebugEventEx,
+};
+use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, DEBUG_ONLY_THIS_PROCESS};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetWindowThreadProcessId, ICON_BIG, IsWindowVisible, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, WM_GETICON,
+};
+
+/// Ce qu'a fait le programme suivi.
+#[derive(Debug, Default)]
+pub struct Watched {
+    /// Les bibliothèques chargées, dans l'ordre, là où elles sont vraiment. Un chemin vide : Windows ne l'a pas dit.
+    pub libraries: Vec<PathBuf>,
+    /// Il s'est fini seul. Sinon, il a été arrêté après `quiet` sans nouvelle bibliothèque.
+    pub ended: bool,
+    /// Il a montré une fenêtre qui a sa propre icône.
+    pub icon: bool,
+}
+
+/// Lance ce programme et le suit, jusqu'à ce qu'il finisse ou ne charge plus rien pendant `quiet`. Il est alors arrêté.
+///
+/// # Errors
+/// Le programme ne se lance pas, ou Windows ne le laisse pas suivre.
+pub fn watch(command: &mut Command, quiet: Duration) -> io::Result<Watched> {
+    let mut child = command
+        .creation_flags(DEBUG_ONLY_THIS_PROCESS | CREATE_NO_WINDOW)
+        .spawn()?;
+    let mut watched = Watched::default();
+    let mut last = Instant::now();
+    let mut is_stopped = false;
+    loop {
+        if !is_stopped && last.elapsed() > quiet {
+            watched.icon = has_icon(child.id());
+            child.kill()?;
+            is_stopped = true;
+        }
+        let mut event = DEBUG_EVENT::default();
+        // SAFETY: `event` est à nous pendant l'appel. Le programme a été lancé par ce même fil, comme Windows le demande.
+        if unsafe { WaitForDebugEventEx(&mut event, 100) } == 0 {
+            continue;
+        }
+        let mut answer = DBG_CONTINUE;
+        match event.dwDebugEventCode {
+            LOAD_DLL_DEBUG_EVENT => {
+                // SAFETY: pour cet événement, c'est cette partie de l'union qui est remplie.
+                let file = unsafe { event.u.LoadDll.hFile };
+                watched.libraries.push(path(file).unwrap_or_default());
+                close(file);
+                last = Instant::now();
+            }
+            CREATE_PROCESS_DEBUG_EVENT => {
+                // SAFETY: pour cet événement, c'est cette partie de l'union qui est remplie. Les deux autres poignées sont à Windows.
+                close(unsafe { event.u.CreateProcessInfo.hFile });
+            }
+            EXCEPTION_DEBUG_EVENT => {
+                // SAFETY: pour cet événement, c'est cette partie de l'union qui est remplie.
+                let code = unsafe { event.u.Exception.ExceptionRecord.ExceptionCode };
+                // Windows s'arrête une fois au départ pour le débogueur. Le reste est au programme.
+                if code != EXCEPTION_BREAKPOINT {
+                    answer = DBG_EXCEPTION_NOT_HANDLED;
+                }
+            }
+            _ => {}
+        }
+        // SAFETY: les numéros viennent de l'événement reçu, auquel on répond une seule fois.
+        unsafe { ContinueDebugEvent(event.dwProcessId, event.dwThreadId, answer) };
+        if event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT {
+            break;
+        }
+    }
+    child.wait()?;
+    watched.ended = !is_stopped;
+    Ok(watched)
+}
+
+/// Le vrai chemin de ce fichier ouvert.
+fn path(file: HANDLE) -> Option<PathBuf> {
+    let mut text = vec![0_u16; 1024];
+    let room = u32::try_from(text.len()).ok()?;
+    // SAFETY: Windows écrit au plus `room` unités dans `text`, et refuse une poignée nulle.
+    let length = unsafe { GetFinalPathNameByHandleW(file, text.as_mut_ptr(), room, FILE_NAME_NORMALIZED) };
+    let length = usize::try_from(length).ok()?;
+    if length == 0 || length >= text.len() {
+        return None;
+    }
+    let text = String::from_utf16_lossy(&text[..length]);
+    Some(text.strip_prefix(r"\\?\").unwrap_or(&text).into())
+}
+
+fn close(file: HANDLE) {
+    if !file.is_null() {
+        // SAFETY: Windows donne cette poignée au débogueur, qui la rend une fois.
+        unsafe { CloseHandle(file) };
+    }
+}
+
+/// Une fenêtre visible de ce programme a-t-elle sa propre icône ?
+fn has_icon(process: u32) -> bool {
+    let mut window = null_mut();
+    loop {
+        // SAFETY: les pointeurs nuls veulent dire « toute fenêtre du bureau » ; Windows refuse une fenêtre disparue.
+        window = unsafe { FindWindowExW(null_mut(), window, std::ptr::null(), std::ptr::null()) };
+        if window.is_null() {
+            return false;
+        }
+        let mut owner = 0;
+        // SAFETY: `owner` est à nous pendant l'appel.
+        unsafe { GetWindowThreadProcessId(window, &mut owner) };
+        // SAFETY: l'appel ne fait que lire.
+        if owner != process || unsafe { IsWindowVisible(window) } == 0 {
+            continue;
+        }
+        let mut icon = 0;
+        // SAFETY: `icon` est à nous pendant l'appel ; une fenêtre qui ne répond pas est laissée au bout d'une seconde.
+        let answered = unsafe {
+            SendMessageTimeoutW(
+                window,
+                WM_GETICON,
+                ICON_BIG as usize,
+                0,
+                SMTO_ABORTIFHUNG,
+                1000,
+                &mut icon,
+            )
+        };
+        if answered != 0 && icon != 0 {
+            return true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un programme de Windows, sans fenêtre, qui dure plus que l'essai.
+    #[test]
+    fn un_programme_qui_dure_est_arrete() {
+        let mut command = Command::new("ping");
+        command
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null());
+        let started = Instant::now();
+        let watched = watch(&mut command, Duration::from_secs(1)).unwrap();
+        assert!(!watched.ended && !watched.icon);
+        assert!(started.elapsed() < Duration::from_secs(30));
+        let first = watched.libraries.first().unwrap();
+        assert!(first.ends_with("ntdll.dll"), "{first:?}");
+    }
+}
