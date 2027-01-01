@@ -182,6 +182,15 @@ fn any_site(seed: u64) -> Net {
     net
 }
 
+/// Ce qui empêche de lire. Les croisements de redondance restent, et le dernier d'une rangée coupée en deux est seul sur la sienne.
+fn unread(flaws: Flaws) -> Flaws {
+    Flaws {
+        tangled: 0,
+        astray: 0,
+        ..flaws
+    }
+}
+
 #[test]
 fn tout_se_lit_sur_un_reseau_ordinaire() {
     for shape in [CableShape::Angled, CableShape::Straight] {
@@ -195,7 +204,10 @@ fn tout_se_lit_sur_un_reseau_ordinaire() {
             };
             assert!(flaws.crossed <= crossed, "{name}, {shape:?} : {flaws:?}");
             assert_eq!(
-                Flaws { crossed: 0, ..flaws },
+                Flaws {
+                    crossed: 0,
+                    ..unread(flaws)
+                },
                 Flaws::default(),
                 "{name}, {shape:?}"
             );
@@ -212,7 +224,7 @@ fn tout_se_lit_jusqu_a_deux_cents_equipements_et_au_dela() {
     ] {
         let (after, flaws) = after(&shaped(net, CableShape::Angled));
         assert!(after.devices().len() > 200);
-        assert_eq!(flaws, Flaws::default(), "{name}");
+        assert_eq!(unread(flaws), Flaws::default(), "{name}");
     }
 }
 
@@ -220,7 +232,7 @@ fn tout_se_lit_jusqu_a_deux_cents_equipements_et_au_dela() {
 fn tout_se_lit_sur_un_reseau_tire_au_hasard() {
     for seed in 0..120 {
         let (_, flaws) = after(&shaped(any_site(seed), CableShape::Angled));
-        assert_eq!(flaws, Flaws::default(), "tirage {seed}");
+        assert_eq!(unread(flaws), Flaws::default(), "tirage {seed}");
     }
 }
 
@@ -314,4 +326,69 @@ fn seuls_les_cables_a_angle_ont_un_couloir() {
     }
     assert!(!lanes(CableShape::Angled, false).unwrap().is_empty());
     assert_eq!(lanes(CableShape::Angled, true), None);
+}
+
+/// Un switch et ses postes, aux places données : combien ne sont pas à la leur.
+fn out_of_place(places: &[(f64, f64)]) -> usize {
+    let mut net = Net::new(1);
+    let switch = net.add("switch", "SW");
+    for rank in 0..places.len() {
+        let host = net.add("pc", &format!("PC-{rank}"));
+        net.link(&switch, &host, Medium::Copper);
+    }
+    let all = [(0.0, 0.0)].into_iter().chain(places.iter().copied());
+    for (device, (x, y)) in net.devices.iter_mut().zip(all) {
+        device.position = Position { x, y };
+    }
+    let document = Document::new("Étage", net.devices, net.links).unwrap();
+    super::super::astray::astray(&document)
+}
+
+#[test]
+fn qui_n_est_pas_a_sa_place_se_compte() {
+    assert_eq!(
+        out_of_place(&[(0.0, 90.0), (80.0, 90.0), (160.0, 90.0)]),
+        0,
+        "une rangée"
+    );
+    assert_eq!(
+        out_of_place(&[(40.0, 90.0), (40.0, 180.0), (40.0, 270.0)]),
+        0,
+        "une colonne"
+    );
+    assert_eq!(
+        out_of_place(&[(0.0, 90.0), (80.0, 90.0), (160.0, 120.0)]),
+        1,
+        "hors de la rangée"
+    );
+    assert_eq!(
+        out_of_place(&[(0.0, 90.0), (80.0, 90.0), (190.0, 90.0), (270.0, 90.0)]),
+        1,
+        "un écart inégal"
+    );
+    assert_eq!(
+        out_of_place(&[(0.0, -90.0), (80.0, -90.0)]),
+        2,
+        "plus haut que leur switch"
+    );
+    assert_eq!(out_of_place(&[(35.0, 300.0)]), 0, "seul");
+}
+
+#[test]
+fn aligner_vaut_quelques_cables_mais_jamais_un_nom() {
+    let before = Flaws {
+        covered: 2,
+        astray: 9,
+        ..Flaws::default()
+    };
+    let after = Flaws {
+        covered: 5,
+        ..Flaws::default()
+    };
+    assert!(after.is_worse_than(&before) && after.is_worth(&before) && after.gains_on(&before));
+    assert!(!Flaws { hidden: 1, ..after }.is_worth(&before));
+    assert!(!Flaws { stacked: 1, ..after }.is_worth(&before));
+    assert!(!Flaws { covered: 11, ..after }.is_worth(&before));
+    assert!(!Flaws { tangled: 48, ..after }.is_worth(&before));
+    assert!(before.is_worth(&before) && !before.gains_on(&before));
 }

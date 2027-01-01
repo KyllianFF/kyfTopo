@@ -20,7 +20,13 @@
 
 **Redresser garde la forme.** Seuls bougent les équipements à moins de 32 unités d'une même ligne ou colonne, et ceux qui se couvrent. À la même place, le nom puis l'identifiant départagent, jamais l'ordre du fichier. Un passage suffit, et un plan déjà rangé par rôle ne bouge pas.
 
-**Jamais pire qu'avant.** L'aperçu compare les deux plans à 100 % : les câbles qui passent sur une icône, les noms cachés, les noms traversés. Il n'y a jamais plus des deux premiers, ni plus de gêne en tout. Redresser laisse donc en place ceux qui se retrouveraient sous un câble. Si rien ne convient, rien n'est proposé : « C'est déjà au mieux. » Au-delà de cent mille passages, le compte exact s'arrête.
+**Ce que rien ne rachète.** L'aperçu compare les deux plans à 100 %. Il ne cache jamais un nom de plus, ne pose jamais un équipement de plus sur un autre, et aucune zone ne prend un étranger.
+
+**Le reste se compense, pour Ranger.** Un équipement hors de la rangée des siens ou plus haut que ce qui le dessert, un écart inégal, un câble sur une icône ou sur un nom, deux câbles confondus : chacun compte pour un. Huit croisements de plus comptent pour un ; de moins, ils ne rachètent rien. Aligner une rangée vaut donc quelques câbles de plus près d'une icône : le bandeau les compte, et c'est à l'utilisateur de juger. La règle est la même pour tout le schéma et pour quelques équipements choisis.
+
+**Sinon des câbles à angle, sinon rien.** Si le rangement n'y gagne pas avec la forme actuelle des câbles, mais y gagne à angle, l'aperçu les montre à angle et le bandeau le dit avant « Garder ». Sinon : « Rien de mieux trouvé. » On n'a pas tout essayé, et on ne dit donc pas que c'est au mieux. « Tout est déjà rangé. » ne se dit que d'un plan que Ranger laisserait exactement comme il est.
+
+**Redresser n'abîme rien.** Il retouche un plan qui convient : jamais un câble de plus sur une icône, ni plus de gêne en tout. Il laisse donc en place ceux qui se retrouveraient sous un câble, et ne change pas la forme des câbles. Au-delà de cent mille passages, le compte exact s'arrête.
 
 **Les câbles qui passeront sur des icônes se comptent dans le bandeau.** Si des câbles à angle les évitent tous, il propose d'y passer. C'est un autre aperçu, et toujours un seul Ctrl+Z.
 

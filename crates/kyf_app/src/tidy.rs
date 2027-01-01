@@ -103,8 +103,8 @@ enum Still {
     Ordered,
     /// Une zone couvrirait d'autres équipements.
     Areas,
-    /// Le schéma se lirait moins bien.
-    Best,
+    /// Le schéma se lirait moins bien. Ce n'est pas dire qu'il est au mieux : on n'a pas tout essayé.
+    Unfound,
 }
 
 /// Le schéma remis en ordre, avant que l'on dise « Garder ».
@@ -169,7 +169,7 @@ impl Preview {
     /// Ce qui se dit quand rien ne bougerait. `None` : il y a de quoi montrer.
     pub fn nothing(&self) -> Option<Notice> {
         let said = match (self.still?, self.wish.how) {
-            (Still::Best, _) => "C'est déjà au mieux.",
+            (Still::Unfound, _) => "Rien de mieux trouvé.",
             (Still::Areas, _) => "Rien n'a bougé\u{a0}: une zone aurait couvert d'autres équipements.",
             _ if !self.locked.is_empty() => "Rien d'autre ne peut bouger\u{a0}: le reste est verrouillé.",
             (Still::Ordered, Tidy::Straighten) => "Tout est déjà en ligne.",

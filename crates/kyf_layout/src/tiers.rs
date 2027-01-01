@@ -5,6 +5,7 @@
 //!
 //! Les places ne viennent que du schéma, jamais du hasard : le même donne toujours le même. Un plan déjà rangé ne bouge plus.
 
+mod astray;
 mod flaws;
 mod graph;
 mod lanes;

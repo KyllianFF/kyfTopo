@@ -270,6 +270,106 @@ fn redresser_une_fois_suffit() {
     assert!(shown > 80, "{shown}");
 }
 
+/// Ce qu'aucun rangement n'excuse : un nom de moins, ou un équipement de plus sur un autre.
+fn is_forbidden(before: &Flaws, after: &Flaws) -> bool {
+    after.hidden > before.hidden || after.stacked > before.stacked
+}
+
+/// Un plan rangé et gardé, puis l'étage SW-0-0 dérangé et choisi. `None` : il n'y a presque personne sur cet étage.
+fn shaken(seed: u64, shape: CableShape) -> Option<Session> {
+    let mut session = Session::new(site(seed, shape, false));
+    go(&session, Tidy::ByRole).keep(&mut session).unwrap();
+    let floor: Vec<(ObjectId, Position)> = session
+        .document()
+        .devices()
+        .iter()
+        .filter(|device| device.name == "SW-0-0" || device.name.starts_with("PC-0-0-"))
+        .map(|device| (device.id.clone(), device.position))
+        .collect();
+    if floor.len() < 4 {
+        return None;
+    }
+    let mut dice = Dice::new(seed + 11);
+    let places = floor[1..].iter().map(|(id, from)| {
+        let by = dice.place(120, 120);
+        (id.clone(), at(from.x + by.x - 60.0, from.y + by.y - 60.0))
+    });
+    let places = places.collect();
+    session
+        .play(&Command::Place {
+            page: None,
+            places,
+            shape: None,
+        })
+        .unwrap();
+    if let Some(draft) = session.draft() {
+        assert!(session.receive(draft.compute()));
+    }
+    session.select_only(floor.into_iter().map(|(id, _)| id));
+    Some(session)
+}
+
+/// Un étage en désordre, remis en rangée : quelques câbles de plus près d'une icône ne suffisent pas à le refuser, le bandeau les compte.
+#[test]
+fn un_etage_derange_se_remet_en_rangee() {
+    let (mut shown, mut dearer) = (0, 0);
+    for seed in 0..40 {
+        for shape in SHAPES {
+            let Some(session) = shaken(seed, shape) else {
+                continue;
+            };
+            let before = flaws(session.plan());
+            let made = go(&session, Tidy::ByRole);
+            assert!(made.still.is_none(), "tirage {seed}, {shape:?}");
+            assert_eq!(made.shape, None, "tirage {seed}, {shape:?}");
+            let after = flaws(&made.after);
+            assert!(!is_forbidden(&before, &after), "tirage {seed}, {shape:?}");
+            assert!(
+                after.astray < before.astray,
+                "tirage {seed}, {shape:?} : {before:?} puis {after:?}"
+            );
+            shown += 1;
+            dearer += usize::from(after.covered > before.covered);
+        }
+    }
+    assert!(shown > 60 && dearer > 5, "{shown} {dearer}");
+}
+
+/// Ce qui ne va pas avec ces câbles, mais irait à angle : le bandeau le dit, et rien n'est écrit avant « Garder ».
+#[test]
+fn a_defaut_le_rangement_se_propose_avec_des_cables_a_angle() {
+    let mut shown = 0;
+    for seed in 0..40 {
+        for shape in [CableShape::Straight, CableShape::Curved] {
+            let document = site(seed, shape, true);
+            let mut session = Session::new(document.clone());
+            let mut dice = Dice::new(seed + 3);
+            let devices = document.devices().iter().filter(|_| dice.next(3) == 0);
+            session.select_only(devices.map(|device| device.id.clone()));
+            let before = flaws(session.plan());
+            let made = go(&session, Tidy::ByRole);
+            if made.still.is_some() || made.shape.is_none() {
+                continue;
+            }
+            shown += 1;
+            assert_eq!(made.shape, Some(CableShape::Angled));
+            assert!(made.angled().is_none(), "il l'est déjà");
+            assert!(made.said(false).1.contains("Les câbles passent à angle."));
+            assert!(
+                !is_forbidden(&before, &flaws(&made.after)),
+                "tirage {seed}, {shape:?}"
+            );
+            assert_eq!(*session.document(), document, "rien avant « Garder »");
+            made.keep(&mut session).unwrap().unwrap();
+            assert_eq!(session.document().cabling().shape, CableShape::Angled);
+            assert!(session.undo().unwrap());
+            assert_eq!(*session.document(), document);
+            assert!(!session.can_undo());
+        }
+    }
+    assert!(shown > 5, "{shown}");
+}
+
 /// Tout le schéma ou un tiers de celui-ci, dans les trois formes de câbles.
 #[test]
 fn l_apercu_n_est_jamais_pire_que_le_schema() {
@@ -298,8 +398,12 @@ fn l_apercu_n_est_jamais_pire_que_le_schema() {
                     for one in all.into_iter().flatten().filter(|one| one.still.is_none()) {
                         shown += 1;
                         let after = flaws(&one.after);
+                        let is_worse = match how {
+                            Tidy::Straighten => after.is_worse_than(&before),
+                            Tidy::ByRole => !after.is_worth(&before),
+                        };
                         assert!(
-                            !after.is_worse_than(&before),
+                            !is_worse && !is_forbidden(&before, &after),
                             "tirage {seed}, {shape:?}, {how:?} : {before:?} puis {after:?}"
                         );
                         assert_eq!(one.covering, after.covering);
@@ -308,16 +412,16 @@ fn l_apercu_n_est_jamais_pire_que_le_schema() {
                         offered += 1;
                         assert_eq!((angled.covering, angled.shape), (0, Some(CableShape::Angled)));
                     }
-                    if made.still == Some(Still::Best) {
+                    if made.still == Some(Still::Unfound) {
                         refused += 1;
-                        assert_eq!(made.nothing().unwrap().to_string(), "C'est déjà au mieux.");
+                        assert_eq!(made.nothing().unwrap().to_string(), "Rien de mieux trouvé.");
                     }
                 }
             }
         }
     }
     assert!(
-        shown > 60 && refused > 10 && offered > 10,
+        shown > 60 && refused > 2 && offered > 10,
         "{shown} {refused} {offered}"
     );
 }

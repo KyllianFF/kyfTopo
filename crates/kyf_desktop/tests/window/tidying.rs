@@ -102,6 +102,51 @@ fn crowded() -> Document {
     })
 }
 
+/// Dix équipements en grille, aux câbles courbes. En ranger quatre n'y vaut mieux qu'avec des câbles à angle.
+fn gridded() -> Document {
+    let devices = [
+        ("Internet", "internet"),
+        ("FW-0-0", "pare-feu"),
+        ("FW-0-1", "pare-feu"),
+        ("COEUR-0-0", "switch-coeur"),
+        ("SRV-0-0", "serveur"),
+        ("SRV-0-1", "serveur"),
+        ("SRV-0-2", "serveur"),
+        ("SRV-0-3", "serveur"),
+        ("SRV-0-4", "serveur"),
+        ("SW-0-0", "switch"),
+    ];
+    let devices = devices.iter().enumerate().map(|(rank, (name, kind))| {
+        let place = Position {
+            x: (rank % 4) as f64 * 200.0,
+            y: (rank / 4) as f64 * 170.0,
+        };
+        Device::new(ObjectId::new(*name), *kind, *name, place)
+    });
+    let ends = [
+        ("Internet", "FW-0-0"),
+        ("Internet", "FW-0-1"),
+        ("FW-0-0", "FW-0-1"),
+        ("FW-0-0", "COEUR-0-0"),
+        ("FW-0-1", "COEUR-0-0"),
+        ("COEUR-0-0", "SRV-0-0"),
+        ("COEUR-0-0", "SRV-0-1"),
+        ("COEUR-0-0", "SRV-0-2"),
+        ("COEUR-0-0", "SRV-0-3"),
+        ("COEUR-0-0", "SRV-0-4"),
+        ("COEUR-0-0", "SW-0-0"),
+    ];
+    let links = ends.iter().enumerate().map(|(rank, (a, b))| {
+        let [a, b] = [a, b].map(|own| ObjectId::new(*own));
+        Link::new(ObjectId::new(format!("c{rank}")), a, b, Medium::Copper)
+    });
+    let document = Document::new("Grille", devices.collect(), links.collect()).unwrap();
+    document.with_cabling(Cabling {
+        shape: CableShape::Curved,
+        combed: false,
+    })
+}
+
 /// Le réseau de la planche, aux câbles à angle.
 fn angled() -> Document {
     askew().with_cabling(Cabling {
@@ -483,6 +528,30 @@ fn des_cables_sur_des_icones_se_disent_et_s_evitent() {
 }
 
 /// Un long calcul se dit au bout d'une seconde, et s'arrête.
+/// Ranger n'y gagne qu'avec des câbles à angle : l'aperçu les montre et le dit. Refuser rend tout, leur forme comprise.
+#[test]
+fn a_defaut_l_apercu_montre_des_cables_a_angle() {
+    let chosen = ["FW-0-0", "SRV-0-1", "SRV-0-3", "SW-0-0"];
+    let mut window = open_askew(builder(Theme::Light, [1280.0, 800.0], 1.0), gridded(), &chosen);
+    let before = kept(&window);
+    preview(&mut window, BY_ROLE);
+    let said = message(&window);
+    assert!(said.contains("Les câbles passent à angle."), "{said}");
+    assert!(window.query_by_label(ANGLED).is_none(), "ils le sont déjà");
+    assert_eq!(kept(&window).0, before.0);
+    press(&mut window, "Refuser");
+    settle(&mut window);
+    assert_eq!(kept(&window), before);
+    preview(&mut window, BY_ROLE);
+    press(&mut window, "Garder");
+    settle(&mut window);
+    let shape = window.state().session().document().cabling().shape;
+    assert_eq!(shape, CableShape::Angled);
+    undo(&mut window);
+    assert_eq!(*window.state().session().document(), before.0);
+    assert!(!window.state().session().can_undo());
+}
+
 #[test]
 fn un_long_calcul_se_dit_puis_s_arrete() {
     let mut window = plain(&[]);

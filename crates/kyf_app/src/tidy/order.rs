@@ -116,13 +116,15 @@ impl Order {
             };
             return Ok(Some(self.still(&sheet, still)));
         }
-        let Some(is_ranged) = sheet.is_ranged(stop) else {
-            return Ok(None);
-        };
-        if self.wish.how == Tidy::Straighten && is_ranged {
-            return Ok(Some(self.still(&sheet, Still::Ordered)));
+        if self.wish.how == Tidy::Straighten {
+            let Some(is_ranged) = sheet.is_ranged(stop) else {
+                return Ok(None);
+            };
+            if is_ranged {
+                return Ok(Some(self.still(&sheet, Still::Ordered)));
+            }
         }
-        let (before, first) = thread::scope(|scope| {
+        let (before, first, bent) = thread::scope(|scope| {
             let before = scope.spawn(|| {
                 let draft = Draft {
                     version: self.version,
@@ -132,11 +134,16 @@ impl Order {
                 };
                 draft.measure()
             });
+            // Presque toujours utile avec des câbles droits ou courbes : autant le faire en même temps.
+            let can_bend = self.document.cabling().shape != CableShape::Angled;
+            let bent = can_bend.then(|| scope.spawn(|| self.bent(stop)));
             let first = sheet.draw(first, stop);
             // Un fil qui plante fait planter celui-ci : la fenêtre dit alors que le rangement n'a pas abouti.
             let before = before.join().unwrap_or_else(|panic| resume_unwind(panic));
-            (before, first)
+            let bent = bent.map(|bent| bent.join().unwrap_or_else(|panic| resume_unwind(panic)));
+            (before, first, bent)
         });
+        let bent = bent.transpose()?.flatten();
         let Some(first) = first else {
             return Ok(None);
         };
@@ -147,41 +154,68 @@ impl Order {
         } else {
             Arc::new(plan)
         };
-        let Some(best) = self.best(&sheet, first, (&flaws, faults), stop)? else {
-            return Ok((!stop.load(Ordering::Relaxed)).then(|| self.still(&sheet, Still::Best)));
+        let best = match self.best(&sheet, first, (&flaws, faults), stop)? {
+            Some(best) => Some(self.settled(&sheet, best, stop)?).filter(|best| !best.laid.moves.is_empty()),
+            None => None,
         };
-        let best = self.settled(&sheet, best, stop)?;
-        if best.laid.moves.is_empty() {
-            return Ok(Some(self.still(&sheet, Still::Best)));
-        }
-        let is_angled = self.document.cabling().shape == CableShape::Angled;
-        let angled = if is_angled || best.flaws.covered == 0 {
-            None
-        } else {
-            let sheet = Sheet::new(&self, Some(CableShape::Angled));
-            let Some(laid) = sheet.lay(Along::Both, &HashSet::new(), stop)? else {
-                return Ok(None);
-            };
-            let Some(drawn) = sheet.draw(laid, stop) else {
-                return Ok(None);
-            };
-            if drawn.flaws.covered == 0 && !drawn.flaws.is_worse_than(&flaws) {
-                let drawn = self.settled(&sheet, drawn, stop)?;
-                Some(Box::new(self.preview(&sheet, drawn, &before)))
-            } else {
-                None
-            }
+        let bent = bent.filter(|bent| match &best {
+            // À côté d'un aperçu qui garde ces câbles, l'angle ne se propose que s'il évite toutes les icônes.
+            Some(best) => best.flaws.covered > 0 && bent.flaws.covered == 0,
+            // Redresser garde la forme du schéma, celle de ses câbles comprise.
+            None => self.wish.how == Tidy::ByRole,
+        });
+        let angled = match bent {
+            Some(bent) => self.angled(bent, &flaws, &before, stop)?,
+            None => None,
         };
         if stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        Ok(Some(Preview {
-            angled,
-            ..self.preview(&sheet, best, &before)
+        Ok(Some(match (best, angled) {
+            (Some(best), angled) => Preview {
+                angled: angled.map(Box::new),
+                ..self.preview(&sheet, best, &before)
+            },
+            (None, Some(angled)) => angled,
+            (None, None) => self.still(&sheet, Still::Unfound),
         }))
     }
 
-    /// Le premier essai s'il n'est pas pire que ce que l'on a. Sinon, pour redresser, le même sans ceux que cela mettrait sous un câble, puis
+    /// Le même rangement avec des câbles à angle. `None` : `stop` est passé à vrai.
+    fn bent(&self, stop: &AtomicBool) -> Result<Option<Drawn>, Refused> {
+        let sheet = Sheet::new(self, Some(CableShape::Angled));
+        let laid = sheet.lay(Along::Both, &HashSet::new(), stop)?;
+        Ok(laid.and_then(|laid| sheet.draw(laid, stop)))
+    }
+
+    /// Son aperçu. `None` : on n'y gagne rien.
+    fn angled(
+        &self,
+        bent: Drawn,
+        before: &Flaws,
+        plan: &Arc<Plan>,
+        stop: &AtomicBool,
+    ) -> Result<Option<Preview>, Refused> {
+        // Tous les câbles changent d'allure : il faut y gagner.
+        let is_better = bent.flaws.gains_on(before) && self.is_worth(&bent.flaws, before);
+        if bent.laid.moves.is_empty() || !is_better {
+            return Ok(None);
+        }
+        let sheet = Sheet::new(self, Some(CableShape::Angled));
+        let bent = self.settled(&sheet, bent, stop)?;
+        Ok(Some(self.preview(&sheet, bent, plan)))
+    }
+
+    /// Vrai si ce plan se propose à la place de l'autre. Redresser retouche un plan qui convient : il ne l'abîme en rien. Ranger le refait :
+    /// l'aperçu compte ce qu'il en coûte, et c'est à l'utilisateur d'en juger.
+    fn is_worth(&self, after: &Flaws, before: &Flaws) -> bool {
+        match self.wish.how {
+            Tidy::Straighten => !after.is_worse_than(before),
+            Tidy::ByRole => after.is_worth(before),
+        }
+    }
+
+    /// Le premier essai s'il vaut mieux que ce que l'on a. Sinon, pour redresser, le même sans ceux que cela mettrait sous un câble, puis
     /// les rangées seules, puis les colonnes seules. `None` : rien ne vaut mieux, ou `stop` est passé à vrai.
     fn best(
         &self,
@@ -190,7 +224,7 @@ impl Order {
         (before, known): (&Flaws, Vec<Fault>),
         stop: &AtomicBool,
     ) -> Result<Option<Drawn>, Refused> {
-        if !first.flaws.is_worse_than(before) {
+        if self.is_worth(&first.flaws, before) {
             return Ok(Some(first));
         }
         if self.wish.how == Tidy::ByRole {
@@ -221,7 +255,7 @@ impl Order {
             let Some(drawn) = sheet.draw(laid, stop) else {
                 return Ok(None);
             };
-            if !drawn.flaws.is_worse_than(before) {
+            if self.is_worth(&drawn.flaws, before) {
                 return Ok(Some(drawn));
             }
             (faults, moves) = (drawn.faults, drawn.laid.moves);
