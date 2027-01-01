@@ -50,6 +50,46 @@ pub(crate) fn samples() -> impl Iterator<Item = (String, Document)> {
     })
 }
 
+/// Le siège, avec des noms que le plan coupe au zoom des exports.
+pub(crate) fn long_names() -> Document {
+    let plain = sample(0);
+    let devices = plain.devices().iter().cloned().map(|mut device| {
+        device.name = format!("{} {}au fond", device.name, "de la salle des machines ".repeat(3));
+        device
+    });
+    let made = Document::new(plain.title(), devices.collect(), plain.links().to_vec()).unwrap();
+    let made = made
+        .with_vlans(plain.vlans().to_vec())
+        .unwrap()
+        .with_cabling(plain.cabling());
+    let cut = kyf_layout::layout(&made).write(&made, &kyf_layout::Texts::of(&made));
+    let cut = cut.labels.placed().filter(|(speaker, label)| {
+        matches!(speaker, kyf_layout::Speaker::Device(_)) && label.full.is_some() && label.shows(1.5)
+    });
+    assert_eq!(cut.count(), made.devices().len(), "le plan les coupe");
+    made
+}
+
+/// Le plan coupe un nom trop long ; le fichier, jamais.
+#[test]
+fn un_nom_coupe_sur_le_plan_s_ecrit_en_entier() {
+    let document = long_names();
+    let export = check("noms longs", &document, &Options::default());
+    let text = export.text;
+    for device in document.devices() {
+        assert!(
+            text.contains(&format!("&lt;b&gt;{}&lt;/b&gt;", device.name)),
+            "{}",
+            device.name
+        );
+        assert!(
+            text.contains(&format!("nom=\"{}\"", device.name)),
+            "{}",
+            device.name
+        );
+    }
+}
+
 pub(crate) fn all_labels() -> LabelSettings {
     LabelSettings {
         vlans: VlanLabels::All,
