@@ -16,3 +16,4 @@ kyf_scene.workspace = true
 kyf_catalog.workspace = true
 base64.workspace = true
 resvg = { workspace = true, features = ["text"] }
+png.workspace = true
