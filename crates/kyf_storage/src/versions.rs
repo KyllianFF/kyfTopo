@@ -1,6 +1,6 @@
 //! Les versions : des états entiers, gardés à part avant d'être remplacés ou écartés.
 
-use crate::write::{Kept, Patience, clear, put};
+use crate::write::{Kept, Patience, clear, erase, put};
 use crate::{Cause, Disk, Entry, Fault, Fingerprint, Kind, Secrecy, Step, StorageError, names};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -412,7 +412,7 @@ impl Versions {
         for entry in entries.iter().filter(|entry| is_ours(entry)) {
             let path = folder.join(&entry.name);
             // L'autre fil a pu retirer aussi le dossier : le fichier n'est plus là non plus.
-            if clear(disk, &path) || disk.look(&path).is_err_and(is_gone) {
+            if erase(disk, &path, &mut patience) || disk.look(&path).is_err_and(is_gone) {
                 erased.gone += 1;
             } else {
                 erased.left += 1;

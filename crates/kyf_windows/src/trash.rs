@@ -15,9 +15,10 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
     FILE_DISPOSITION_INFO_EX, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileDispositionInfo,
-    FileDispositionInfoEx, FileStandardInfo, GetDriveTypeW, GetFileInformationByHandleEx,
-    GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW, SYNCHRONIZE, SetFileInformationByHandle,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_WRITE_ATTRIBUTES,
+    FileDispositionInfo, FileDispositionInfoEx, FileStandardInfo, GetDriveTypeW,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW, SYNCHRONIZE,
+    SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
@@ -189,6 +190,21 @@ pub fn has_other_name(path: &Path) -> io::Result<bool> {
 pub fn show_in_folder(path: &Path) -> io::Result<()> {
     let _ = path;
     Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Retire la lecture seule d'un fichier, s'il est encore celui-là : sans cela, [`erase_file`] le refuse. Son contenu et sa date restent.
+///
+/// # Errors
+/// Il est absent, c'en est un autre, ou ce compte ne peut pas changer ses attributs.
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "vrai sous Unix ; sous Windows, seul cet attribut change"
+)]
+pub fn unlock_file(path: &Path, identity: (u64, [u8; 16])) -> io::Result<()> {
+    let file = aim(path, identity, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)?;
+    let mut rights = file.metadata()?.permissions();
+    rights.set_readonly(false);
+    file.set_permissions(rights)
 }
 
 /// Ouvre ce fichier, et vérifie que c'est lui : un fichier ordinaire, ni dossier ni lien, avec ce volume et ce numéro. Un lien n'est pas

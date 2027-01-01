@@ -377,12 +377,9 @@ mod windows {
         let (mut file, _) = OpenFile::open(&DISK, &path, Work::start()).unwrap();
         // Ouvert sans rien partager.
         let holder = File::options().read(true).share_mode(0).open(&path).unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            drop(holder);
-        });
-        file.save(&DISK, &folder.versions(), NEW, 1).unwrap();
-        release.join().unwrap();
+        let disk = Meanwhile(Cell::new(Some(|| drop(holder))));
+        file.save(&disk, &folder.versions(), NEW, 1).unwrap();
+        assert!(disk.0.take().is_none(), "l'enregistrement a attendu");
         let holder = File::options().read(true).share_mode(0).open(&path).unwrap();
         assert_eq!(cause(file.save(&DISK, &folder.versions(), OLD, 2)), Cause::Held);
         drop(holder);

@@ -51,7 +51,11 @@ pub(super) const PATIENCE: Duration = Duration::from_secs(300);
 
 /// Un dossier à cet essai : là où le dit `KYFTOPO_ESSAI_DISQUE`, sinon parmi les fichiers temporaires, et jamais dans un dossier
 /// synchronisé. Le même que celui des essais de `kyf_app`.
-pub(super) struct Folder(PathBuf);
+pub(super) struct Folder {
+    path: PathBuf,
+    /// Combien de temps attendre son nettoyage.
+    patience: Duration,
+}
 
 #[cfg(windows)]
 fn is_synced(place: &Path) -> bool {
@@ -77,7 +81,12 @@ impl Folder {
             let folder = place.join(format!("{PREFIX}{}-{number}", std::process::id()));
             assert!(folder.parent() == Some(&*place));
             match std::fs::create_dir(&folder) {
-                Ok(()) => return Self(folder),
+                Ok(()) => {
+                    return Self {
+                        path: folder,
+                        patience: PATIENCE,
+                    };
+                }
                 Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists),
             }
         }
@@ -92,22 +101,22 @@ impl Folder {
                     .all(|one| one.is_ascii_alphanumeric() || b". -".contains(&one))
         );
         assert!(!name.starts_with(['.', ' ']) && !name.ends_with(['.', ' ']));
-        let path = self.0.join(name);
-        assert!(path.parent() == Some(&*self.0));
+        let path = self.path.join(name);
+        assert!(path.parent() == Some(&*self.path));
         path
     }
 
     fn folders(&self) -> Folders {
         let folders = Folders::under(&self.at("local"));
         for folder in [&folders.recovery, &folders.versions] {
-            assert!(folder.starts_with(&self.0));
+            assert!(folder.starts_with(&self.path));
         }
         folders
     }
 
     /// Le vrai disque, avec une Corbeille à cet essai.
     fn disks(&self, lacks_bin: &Arc<AtomicBool>) -> Binned {
-        Binned::start(&self.0, self.folders(), Arc::clone(lacks_bin))
+        Binned::start(&self.path, self.folders(), Arc::clone(lacks_bin))
     }
 
     /// Combien de fichiers gardent les brouillons, puis les versions.
@@ -169,10 +178,57 @@ fn kept_in(folder: &Path) -> Vec<Document> {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        let name = self.0.file_name().unwrap().to_string_lossy();
+        let name = self.path.file_name().unwrap().to_string_lossy();
         assert!(name.starts_with(PREFIX));
-        let _ = std::fs::remove_dir_all(&self.0);
+        // Un fil qui finit, ou un antivirus, y tient parfois encore un fichier.
+        let start = Instant::now();
+        while let Err(error) = std::fs::remove_dir_all(&self.path) {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return;
+            }
+            if start.elapsed() >= self.patience {
+                let why = format!("dossier d'essai resté : {} ({error})", self.path.display());
+                // Un essai déjà en échec garde sa propre raison.
+                assert!(std::thread::panicking(), "{why}");
+                eprintln!("{why}");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
+}
+
+/// Un fichier encore tenu retarde le nettoyage. S'il ne se libère pas, l'essai échoue au lieu de laisser son dossier sans le dire.
+#[cfg(windows)]
+#[test]
+fn un_dossier_d_essai_ne_reste_pas_sans_le_dire() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let hold = |folder: &Folder| {
+        let path = folder.at("tenu");
+        std::fs::write(&path, b"a").unwrap();
+        let share_read = 1;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share_read)
+            .open(path)
+            .unwrap()
+    };
+    let folder = Folder::new();
+    let (place, held) = (folder.path.clone(), hold(&folder));
+    let later = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    drop(folder);
+    later.join().unwrap();
+    assert!(!place.exists());
+    let mut folder = Folder::new();
+    folder.patience = Duration::from_millis(200);
+    let (place, held) = (folder.path.clone(), hold(&folder));
+    let cleaning = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(folder)));
+    drop(held);
+    std::fs::remove_dir_all(place).unwrap();
+    assert!(cleaning.is_err());
 }
 
 /// Ce qui se fait attendre au lancement.
@@ -424,11 +480,20 @@ impl Bench {
     #[track_caller]
     fn until_at(&mut self, pace: Duration, what: &str, done: impl Fn(&Window) -> bool) {
         let start = Instant::now();
+        // Chaque message, et l'image où il est venu : celui que l'on attendait a pu passer, ou un autre venir à sa place.
+        let (mut heard, mut frame) = (Vec::new(), 0);
         while !done(&self.window) {
+            let now = message(&self.window);
+            if heard.last().is_none_or(|(_, last)| *last != now) {
+                heard.push((frame, now));
+            }
+            frame += 1;
             assert!(
                 start.elapsed() < PATIENCE,
-                "{what} : rien n'arrive. {} {:?} {:?} {:?} {:?} {:?}",
-                message(&self.window),
+                "{what} : rien n'arrive en {frame} images. Messages : {heard:?}. Clavier : {:?}. Demandé à Windows : {:?}. {:?} {:?} {:?} \
+                 {:?} {:?}",
+                focused(&self.window),
+                self.planned.wanted.lock().unwrap(),
                 self.window
                     .root()
                     .children_recursive()
@@ -1668,7 +1733,7 @@ fn un_fichier_qui_ne_s_ouvre_pas_dit_pourquoi() {
     bench.window.run();
     assert!(shows(&bench.window, "Abime"), "le nom du fichier");
     // Aucun chemin entier : il porte le nom de l'utilisateur.
-    let local = bench.folder.0.to_string_lossy().into_owned();
+    let local = bench.folder.path.to_string_lossy().into_owned();
     assert!(!shows(&bench.window, &local));
     let button = focused(&bench.window);
     assert_eq!(button.as_deref(), Some("Choisir un autre fichier…"));

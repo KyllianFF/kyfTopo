@@ -180,6 +180,14 @@ pub(crate) fn clear<D: Disk>(disk: &D, path: &Path) -> bool {
     false
 }
 
+/// De même, quand l'utilisateur attend qu'il parte, ou compte ce qui reste : aussi patient qu'une écriture.
+pub(crate) fn erase<D: Disk>(disk: &D, path: &Path, patience: &mut Patience) -> bool {
+    match patience.insist(disk, Step::Remove, || disk.remove(path)) {
+        Ok(()) => true,
+        Err(error) => error.cause == Cause::Missing,
+    }
+}
+
 /// Écrit un fichier de nos propres dossiers, où personne d'autre n'écrit. L'ancien, s'il y en a un, est remplacé d'un coup.
 pub(crate) fn put<D: Disk>(
     disk: &D,
