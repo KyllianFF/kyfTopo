@@ -31,8 +31,8 @@ pub use bundles::STRAND_STEP;
 pub use cables::{Cable, CableGroup, GroupKind};
 pub use hints::{Hints, Lost};
 pub use labels::{
-    BOTH_ENDS, CableLabels, CableVlans, DeviceLabel, PortLabel, VlanLabel, cable_labels, cable_vlans,
-    cut_vlans, device_label, tint,
+    BOTH_ENDS, CableLabels, CableVlans, DeviceLabel, PortLabel, Sign, Signs, VlanLabel, cable_labels,
+    cable_labels_of, cable_vlans, cut_vlans, device_label, tint,
 };
 pub use live::{Frame, Gesture};
 pub use placement::{Labels, Speaker, Texts, Wanted};
@@ -93,7 +93,7 @@ impl Layout {
 
     /// Écrit les étiquettes, et rend tout ce qui se dessine. `document` est celui qui a été tracé.
     pub fn write(self, document: &Document, texts: &Texts) -> Drawing {
-        let exits = exits::place(document, &self.cables, texts.cables);
+        let exits = exits::place(document, &self.cables, texts);
         let labels = placement::place(document, &self, &exits, texts);
         let shortcuts = Shortcuts {
             labels: labels.is_partial(),

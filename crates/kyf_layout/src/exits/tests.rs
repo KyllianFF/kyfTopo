@@ -56,7 +56,7 @@ fn sheet(devices: Vec<Device>, links: &[(&str, &str)]) -> Arc<Document> {
 }
 
 fn exits(document: &Document) -> Vec<Exit> {
-    place(document, &layout(document).cables, true)
+    place(document, &layout(document).cables, &Texts::of(document))
 }
 
 fn scene(document: &Document) -> Scene {

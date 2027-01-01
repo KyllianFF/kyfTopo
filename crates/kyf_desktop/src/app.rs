@@ -1,5 +1,6 @@
 //! L'application : les schémas ouverts, le plan, ses barres, et le panneau « Mesures ».
 
+mod cable;
 mod files;
 mod home;
 mod pages;
@@ -7,8 +8,10 @@ mod past;
 mod preferences;
 mod review;
 mod typing;
+mod vlans;
 
 use crate::asking::Asking;
+use crate::band;
 use crate::bar::{self, Ask, BETWEEN, Bars, EDGE, State};
 use crate::cables::{CableBar, Change};
 use crate::calls::Calls;
@@ -32,6 +35,7 @@ use crate::plug;
 use crate::ports::{self, Ports};
 use crate::preferences::{self as page, Preferences};
 use crate::properties::Properties;
+use crate::properties::vlans::Vlans;
 use crate::rename::{Named, Rename, Small, Then};
 use crate::review::{Review, Travel};
 use crate::search::Search;
@@ -40,6 +44,7 @@ use crate::start::{self, Start};
 use crate::store::{Nowhere, Store};
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
 use crate::versions::Versions;
+use crate::views;
 use crate::widgets::{Button, Keyed, Look, island};
 use crate::worker::Worker;
 use eframe::egui::{
@@ -172,6 +177,7 @@ pub struct App {
     legend: Legend,
     properties: Properties,
     review: Review,
+    vlans: Vlans,
     /// La vue qui va à ce qu'un point met en cause.
     travel: Option<Travel>,
     /// Ce que la revue a choisi pour le montrer : ni petite barre ni « + », tant qu'on ne l'a pas choisi sur le plan.
@@ -311,6 +317,7 @@ impl App {
             legend: Legend::default(),
             properties: Properties::default(),
             review: Review::default(),
+            vlans: Vlans::default(),
             travel: None,
             pointed: Vec::new(),
             leaves_review: false,
@@ -485,6 +492,11 @@ impl App {
         let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
         let unkept = self.place_drawer(ui, &whole);
         let bars = self.with_drawer(ui, &whole);
+        // Le bandeau du VLAN suivi ne déplace rien : la légende lui laisse la place, et ce que l'on cadre ensuite aussi.
+        let followed = self.session().following();
+        let band = followed.map(|own| band::Spot::of(ui, own, &bars));
+        let is_under = band.is_some_and(|band| band.is_under);
+        let (whole, bars) = (whole.with_band(is_under), bars.with_band(is_under));
         // La vue nue ne connaît pas le tiroir : ce qu'il prend à la légende ne la déplace pas.
         let whole = whole.with_legend(self.legend.takes(size.x, 0.0));
         let is_held = self.tools.is_busy() || self.meter.running();
@@ -559,7 +571,10 @@ impl App {
             self.insert.is_open() || self.rename.is_open() || self.catalog.has_keyboard(ui.ctx());
         // Le menu « Affichage » reste ouvert pour comparer : annuler et rétablir en font partie.
         // Mais pas pendant une saisie, qui défait d'abord ce qui est tapé.
-        let compares = !is_asking && display::is_open(ui.ctx()) && !self.properties.is_typing();
+        let compares = !is_asking
+            && display::is_open(ui.ctx())
+            && !self.properties.is_typing()
+            && !self.vlans.is_typing();
         let around = Around {
             insets: bars.insets(),
             locked: self.meter.running(),
@@ -575,12 +590,18 @@ impl App {
             covered: self.catalog.is_open(),
             ports: shows_ports,
             undoes: compares
-                || !asks && (self.ports.is_blank(ui.ctx()) || self.properties.is_intact(ui.ctx())),
+                || !asks
+                    && (self.ports.is_blank(ui.ctx())
+                        || self.properties.is_intact(ui.ctx())
+                        || self.vlans.is_intact(ui.ctx())),
             redoes: compares
                 || !asks
                     && (self.ports.is_blank(ui.ctx()) && !self.ports.redoes(ui.ctx())
-                        || self.properties.is_intact(ui.ctx())),
-            spares: self.keyboard.is_some_and(|(id, _)| self.properties.holds(id)),
+                        || self.properties.is_intact(ui.ctx())
+                        || self.vlans.is_intact(ui.ctx())),
+            spares: self
+                .keyboard
+                .is_some_and(|(id, _)| self.properties.holds(id) || self.vlans.holds(id)),
             veiled: is_asking,
             previews: self.insert.ghost().is_some(),
         };
@@ -611,6 +632,7 @@ impl App {
             self.catalog.close();
             self.insert.close();
             self.review.stay_out();
+            self.vlans.stay_out();
         } else if let Some(device) = asked.filter(|_| is_left) {
             // Échap repose le câble, ou ferme le menu qui change un port : le clavier était dedans.
             if let Some((link, side)) = swapped {
@@ -670,7 +692,7 @@ impl App {
             }
         }
         let (file, mut asks) = (self.file_state(ui.ctx()), Vec::new());
-        let holds = (bars.is_tight(), self.review.is_open());
+        let holds = (bars.is_tight(), self.review.is_open(), self.session().followed());
         let mut menu = |ui: &mut Ui| bar::top_menu(ui, &palette, &file, holds, &mut asks);
         self.show_title(ui, &palette, true, Some(&mut menu));
         if let Some(banner) = banner
@@ -686,14 +708,25 @@ impl App {
             links: self.tools.cable().is_some(),
             reviews: self.review.is_open(),
             leaves_review: std::mem::take(&mut self.leaves_review),
-            types: self.properties.is_typing() || self.rename.is_typing(),
+            types: self.properties.is_typing() || self.vlans.is_typing() || self.rename.is_typing(),
             legend: self.legend.is_on(),
             pages: self.pages.is_open(),
             leaves_pages: self.pages.leaves(),
         };
         asks.extend(bars.show(ui, &palette, &state));
+        if let Some(band) = band {
+            asks.extend(band::show(ui, &palette, self.open.session(), band));
+        }
+        band::say(ui, self.open.session());
+        if let Some(more) = self.files.title_bar.more(ui.ctx()).filter(|_| bars.is_tight()) {
+            let opens = asks.iter().find_map(|ask| match ask {
+                Ask::Views(by_key) => Some(*by_key),
+                _ => None,
+            });
+            asks.extend(views::low(ui, &more, &palette, self.open.session(), opens));
+        }
         let bottom = ui.max_rect().height() - self.message_bottom(&bars, true);
-        let top = bars.top() - EDGE + BETWEEN;
+        let top = bars.under_all() + bars.band();
         let beside = (self.drawer.width() + self.drawer.height() > 0.0).then_some(bars.right());
         self.legend.give_way(size.x, beside);
         self.legend.show(ui, &palette, self.open.session(), top, bottom);
@@ -728,6 +761,10 @@ impl App {
                 }
                 Ask::Arrange(how) => self.arrange(how, ui.ctx()),
                 Ask::Legend(is_on) => self.legend.turn(is_on, size.x),
+                Ask::Follow(vlan) => self.session_mut().follow(vlan),
+                Ask::Vlans => self.open_vlans(ui),
+                // Il vient de s'ouvrir.
+                Ask::Views(_) => {}
                 Ask::View(setting) => {
                     if let Err(refused) = self.session_mut().play(&Command::SetView(setting)) {
                         self.refuse(&refused, ui.ctx());
@@ -747,6 +784,7 @@ impl App {
         }
         self.show_properties(ui, &palette, &bars);
         self.show_review(ui, &palette, &bars);
+        self.show_vlans(ui, &palette);
         self.adding(ui, &palette, &bars);
         self.linking(ui, &palette, &bars);
         self.show_pages(ui, &palette);
@@ -954,6 +992,9 @@ impl App {
     fn leave_swap(&mut self, ui: &Ui, link: &ObjectId, side: Side) {
         let rings = self.ports.rings();
         self.ports.close();
+        if self.properties.back_to_port(link, side) {
+            return;
+        }
         if !self.cable_bar.take_keyboard(ui, (link, side), rings) && self.session().link(link).is_some() {
             self.session_mut().hold(link);
             self.canvas.take_keyboard(ui, link);
@@ -1010,6 +1051,7 @@ impl App {
             Effect::Window(action @ (Action::PreviousPage | Action::NextPage)) => {
                 self.next_page(action == Action::NextPage, ui.ctx());
             }
+            Effect::Window(Action::Bundle) => self.ask_to_unite(ui, bars),
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
             Effect::Window(Action::Find) => self.find(ctx, ""),
             Effect::Window(Action::Measures) if self.asks() => {}
@@ -1028,6 +1070,11 @@ impl App {
                     self.finish(false);
                 } else if elsewhere.is_some_and(|(id, _)| self.review.holds(id)) {
                     self.close_review(ui, true, bars);
+                } else if let Some((id, _)) = elsewhere.filter(|(id, _)| self.vlans.holds(*id)) {
+                    if !self.vlans.revert(id) {
+                        self.close_vlans(ui, true);
+                    }
+                    ctx.request_repaint();
                 } else if elsewhere.is_some_and(|(id, _)| self.properties.holds(id)) {
                     if !self.properties.revert() {
                         self.close_properties(ui, true);
@@ -1048,6 +1095,8 @@ impl App {
                 } else if !self.catalog.escape() && !self.tools.disarm(self.open.session_mut()) {
                     if self.review.room().is_some() {
                         self.close_review(ui, true, bars);
+                    } else if self.vlans.room().is_some() {
+                        self.close_vlans(ui, false);
                     } else if self.properties.is_shown() {
                         self.properties.close();
                         ctx.request_repaint();
@@ -1113,7 +1162,7 @@ impl App {
     fn naming(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
         let all = ui.max_rect();
         // Le plan glisse encore pour le tiroir ou la revue : la petite barre changerait de place en route.
-        let has_drawer = self.properties.is_shown() || self.review.room().is_some();
+        let has_drawer = self.side_room().is_some();
         let slides = (has_drawer && !self.rename.is_open() && self.drawer.slid().1 != egui::Vec2::ZERO)
             || self.travel.is_some();
         let is_free = !(slides

@@ -9,7 +9,7 @@ use crate::widgets::{Glyph, Line, menu_rule, menu_title};
 use eframe::egui::{self, Popup, PopupKind, Pos2, SetOpenCommand, Ui, accesskit::Role};
 use kyf_app::Arrange;
 use kyf_app::arrange::devices;
-use kyf_app::details::READ_ONLY;
+use kyf_app::details::{self, READ_ONLY};
 use kyf_app::model::ObjectId;
 use kyf_app::page_texts;
 use kyf_app::session::Session;
@@ -88,8 +88,10 @@ impl Menu {
                 return;
             }
             menu_title(ui, palette, &title(session, &self.target), width);
-            // Des câbles seuls ne se copient pas.
             let devices = devices(session, &self.target);
+            if devices == 0 {
+                asked = cables(ui, palette, session, &self.target, width);
+            }
             if let [only] = &*self.target
                 && session.document().rank(only).is_some()
             {
@@ -115,11 +117,17 @@ impl Menu {
                 asked = page.map(Choice::Also).or(asked);
                 menu_rule(ui, palette, width);
             }
-            for action in [Action::Copy, Action::Duplicate] {
+            // Des câbles seuls ne se copient pas.
+            let copies: &[Action] = if devices > 0 {
+                &[Action::Copy, Action::Duplicate]
+            } else {
+                &[]
+            };
+            for &action in copies {
                 let name = shortcuts::of(action).map_or("", |line| line.name);
                 let key = key(action);
                 let line = Line::new(Role::MenuItem, name, width).key(&key);
-                let line = allowed(line.enabled(devices > 0), action, session);
+                let line = allowed(line, action, session);
                 if line.show(ui, palette).clicked() {
                     asked = Some(Choice::Do(action));
                 }
@@ -161,6 +169,35 @@ impl Menu {
     }
 }
 
+/// Les lignes des câbles seuls : les réunir s'il y en a plusieurs, puis leurs propriétés.
+fn cables(
+    ui: &mut Ui,
+    palette: &Palette,
+    session: &Session,
+    target: &[ObjectId],
+    width: f32,
+) -> Option<Choice> {
+    let mut asked = None;
+    if target.len() > 1 {
+        let refusal = details::unite_cables(session.document(), target).err();
+        let line = Line::new(Role::MenuItem, details::UNITE, width);
+        let line = match &refusal {
+            Some(why) if session.changes() => line.because(why).beside(),
+            _ => allowed(line, Action::Bundle, session),
+        };
+        if line.show(ui, palette).clicked() {
+            asked = Some(Choice::Do(Action::Bundle));
+        }
+    }
+    let name = shortcuts::of(Action::Properties).map_or("", |line| line.name);
+    let key = key(Action::Properties);
+    let line = Line::new(Role::MenuItem, name, width).key(&key);
+    if line.show(ui, palette).clicked() {
+        asked = Some(Choice::Do(Action::Properties));
+    }
+    asked
+}
+
 /// La ligne de cette action, grisée avec sa raison si le schéma se regarde seulement.
 fn allowed<'a>(line: Line<'a>, action: Action, session: &Session) -> Line<'a> {
     if session.allows(action) {
@@ -177,6 +214,7 @@ fn title(session: &Session, target: &[ObjectId]) -> String {
             Some(device) => device.name.clone(),
             None => session.name(id).unwrap_or_default(),
         },
+        all if devices(session, all) == 0 => details::several(0, all.len()),
         all => texts::elements(all.len()),
     }
 }

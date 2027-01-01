@@ -22,6 +22,7 @@ use kyf_app::exporting::{
 };
 use kyf_app::exporting::{Writing, texts};
 use kyf_app::file_texts::Button as Pressed;
+use kyf_app::model::VlanId;
 use kyf_app::session::Insets;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -241,6 +242,7 @@ impl Default for Exporting {
                 format: Format::Kyftopo,
                 hidden: Hidden::default(),
                 backdrop: Backdrop::default(),
+                following: None,
             },
             usual: Hidden::default(),
             making: None,
@@ -270,8 +272,8 @@ impl Exporting {
         }
     }
 
-    /// « Exporter… », pour ce schéma tel qu'il est maintenant.
-    pub fn begin(&mut self, subject: Subject, secrecy: Secrecy) {
+    /// « Exporter… », pour ce schéma tel qu'il est maintenant. `following` : le VLAN que l'on y suit.
+    pub fn begin(&mut self, subject: Subject, secrecy: Secrecy, following: Option<VlanId>) {
         if self.step.is_some() || self.writing.is_some() {
             return;
         }
@@ -280,6 +282,7 @@ impl Exporting {
         self.wish.hidden.addresses |= self.usual.addresses;
         (self.making, self.made, self.picture) = (None, None, None);
         self.place = Place::default();
+        self.wish.following = following;
         self.put(Step::Choosing);
     }
 
@@ -361,7 +364,7 @@ impl Exporting {
         ctx.request_repaint();
     }
 
-    /// Ce qui est demandé. Le fond n'est qu'à une image : le changer ne refait pas les autres formats.
+    /// Ce qui est demandé. Le fond et le VLAN suivi ne sont qu'à une image : les changer ne refait pas les autres formats.
     fn asked(&self) -> Wish {
         let is_picture = self.wish.format.is_picture();
         Wish {
@@ -370,6 +373,7 @@ impl Exporting {
             } else {
                 Backdrop::Light
             },
+            following: self.wish.following.filter(|_| is_picture),
             ..self.wish
         }
     }
@@ -379,6 +383,9 @@ impl Exporting {
         if let Backdrop::Screen(theme) = &mut self.wish.backdrop {
             *theme = Palette::now(ctx).scene;
         }
+        // On en est revenu : arrivé après, il prendrait la place de ce qui est prêt.
+        let asked = self.asked();
+        self.making.take_if(|making| making.wish() != asked);
         if let Some(mut answer) = self.making.as_ref().and_then(Making::answer) {
             self.making = None;
             let format = |made: &Result<Made, Unmade>| made.as_ref().ok().map(|made| made.wish.format);
@@ -406,12 +413,11 @@ impl Exporting {
             self.made = Some(answer);
             ctx.request_repaint();
         }
-        let (made, asked) = (self.made.as_ref(), self.asked());
+        let made = self.made.as_ref();
         let has_it = made.is_some_and(|made| made.as_ref().map_or(true, |made| made.wish == asked));
-        let makes_it = self.making.as_ref().is_some_and(|making| making.wish() == asked);
         if let Some((subject, _)) = &self.subject
             && !has_it
-            && !makes_it
+            && self.making.is_none()
         {
             let wake = ctx.clone();
             let own = subject.clone();
@@ -618,6 +624,7 @@ impl Exporting {
         let scrolled = goes.unwrap_or(self.place.scrolled);
         self.place.scrolled = column(ui, palette, "valeurs", under, goes, |ui| {
             before(self, ui);
+            self.view(ui, palette);
             self.changes(ui, palette);
             let preview = self.place.preview.map_or(PREVIEW, |(height, _)| height);
             self.preview(ui, palette, preview);
@@ -754,6 +761,30 @@ impl Exporting {
         }
         if let Some(format) = picked {
             self.wants(Wish { format, ..self.wish });
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Une image suit le VLAN que suit le plan : elle le dit, et peut tout montrer. Le plan, lui, garde sa vue.
+    fn view(&mut self, ui: &mut Ui, palette: &Palette) {
+        let Some(vlan) = self.asked().following else {
+            return;
+        };
+        let mut clicked = false;
+        framed_with(ui, palette, &texts::following(vlan), false, |ui| {
+            let whole = Button::text(texts::WHOLE, Look::Framed).small().show(ui, palette);
+            clip_node(ui, &whole);
+            into_view(&whole);
+            clicked = whole.clicked();
+        });
+        ui.add_space(6.0);
+        if clicked {
+            self.wants(Wish {
+                following: None,
+                ..self.wish
+            });
+            // Le bouton s'en va : le clavier retourne au format.
+            self.number += 1;
             ui.ctx().request_repaint();
         }
     }
@@ -1421,6 +1452,36 @@ mod tests {
         assert_eq!(at(large, vec2(-900.0, -900.0)), vec2(-200.0, -300.0));
     }
 
+    /// On passe à un autre format, puis on revient à celui qui est prêt, avant que l'autre le soit : il le reste. Sinon, le bouton se grise
+    /// sous le clic, ou la place que Windows vient de donner ne sert à rien, sans un mot.
+    #[test]
+    fn revenir_a_un_format_pret_le_laisse_pret() {
+        let ctx = Context::default();
+        let mut own = Exporting::default();
+        own.set_writer(Arc::new(|_| Ok(())));
+        let subject = Subject {
+            saving: Session::new(siege().unwrap()).saving(),
+            name: "Plan".to_owned(),
+        };
+        own.begin(subject, Secrecy::Ordinary, None);
+        until(&mut own, &ctx, |own| own.ready().is_some());
+        let before = own.wish;
+        own.wants(Wish {
+            format: Format::Visio,
+            ..before
+        });
+        own.tick(&ctx);
+        assert!(own.making.is_some() && own.ready().is_none());
+        own.wants(before);
+        until(&mut own, &ctx, |own| {
+            assert!(own.ready().is_some(), "l'autre format a pris sa place");
+            own.making.is_none()
+        });
+        own.place(&ctx, Path::new("Copie"), Vec::new());
+        let told = until(&mut own, &ctx, |_| false);
+        assert!(matches!(told, Some(Told::Written(..))));
+    }
+
     /// Un schéma ouvert entre la question « Remplacer ? » et le oui : son fichier compte, avec les dessins importés depuis.
     #[test]
     fn le_oui_recompte_les_schemas_ouverts() {
@@ -1440,7 +1501,7 @@ mod tests {
             saving: Session::new(siege().unwrap()).saving(),
             name: "Plan".to_owned(),
         };
-        own.begin(subject, Secrecy::Ordinary);
+        own.begin(subject, Secrecy::Ordinary, None);
         until(&mut own, &ctx, |own| own.ready().is_some());
         let before = PathBuf::from("avant.kyftopo");
         own.place(&ctx, Path::new("Copie"), vec![before.clone()]);

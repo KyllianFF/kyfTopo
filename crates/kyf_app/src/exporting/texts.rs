@@ -6,6 +6,7 @@ use crate::file_texts::{self, Asked, Button, Phrase};
 use crate::files::{Failure, shown_name};
 use crate::texts::{Notice, count};
 use kyf_exchange::to_drawio::{Loss, Report, WriteError};
+use kyf_model::VlanId;
 use std::path::Path;
 
 /// Le titre.
@@ -39,6 +40,14 @@ pub const LATER: [&str; 2] = ["Cartouche", "Légende"];
 pub const PREPARING: &str = "Préparation…";
 /// Pendant l'écriture.
 pub const WRITING: &str = "Écriture du fichier…";
+/// Le bouton qui montre tout dans l'image.
+pub const WHOLE: &str = "Vue physique";
+
+/// Ce que dit la fenêtre quand l'image suit un VLAN.
+pub fn following(vlan: VlanId) -> String {
+    format!("Vue VLAN {vlan}\u{a0}: le reste est pâli.")
+}
+
 /// Au-dessus de l'image, quand le plan n'y tient pas.
 pub const PART: &str = "Une partie du plan, à faire glisser";
 /// Quand rien ne se masque.

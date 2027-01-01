@@ -4,6 +4,7 @@
 //! [`crate::session::Session::version`] ne changent pas.
 
 mod aggregate;
+mod bundle;
 mod cable;
 mod device;
 mod front;
@@ -11,9 +12,17 @@ mod port_list;
 mod ports;
 mod socket;
 mod typed;
+mod vlans;
 
 pub use aggregate::port_notes;
-pub use cable::{CableDetails, CableEnd, CableVlans, PortSpeed, Shared, cable};
+pub use bundle::{
+    BUNDLE_NAME, BUNDLES, BundleLine, CableLine, Cables, MEMBERS, Member, NEGOTIATION, NEGOTIATIONS,
+    NEW_NEGOTIATIONS, NOT_NOW, UNBUNDLE, UNITE, UNITE_NOW, Union, UnionEnd, United, already, bundles, cables,
+    entry_notice, members, turn_member, unbundled, unite_cables, unite_ports, united,
+};
+pub use cable::{
+    CableDetails, CableEnd, CableVlans, NamedVlan, PortSpeed, Shared, WRITES_BOTH, cable, more_vlans,
+};
 pub use device::{DeviceDetails, PortAddress, address_doubt, device};
 pub use front::{Column, Front, Series, Socket, front};
 pub use port_list::{
@@ -24,10 +33,15 @@ pub use port_list::{
 };
 pub use ports::{BarePort, bare_ports};
 pub use typed::{Field, FieldError};
+pub use vlans::{
+    ADD_VLAN, CARRIED, CLOSE_VLANS, EMPTY_VLANS, FEW_VLANS, FIND_VLAN, NO_VLAN_FOUND, NOWHERE, NUMBER,
+    OPEN_VLANS, REMOVE_VLAN, SCHEMA_VLANS, SEE_VLAN, VLAN_NAME, VlanLine, Vlans, declare_all, new_number,
+    vlan_declared, vlan_place, vlan_removed, vlans, vlans_declared,
+};
 
 use crate::texts::{count, elements, named};
 use kyf_edit::Refusal;
-use kyf_model::{CableShape, DeviceSize, MAX_SHORT_TEXT, PortMode, shorten};
+use kyf_model::{CableShape, DeviceSize, MAX_SHORT_TEXT, MAX_VLANS, PortMode, shorten};
 
 /// Une valeur citée dans une phrase a tant de caractères au plus.
 const MOST_QUOTED: usize = 40;
@@ -55,6 +69,14 @@ pub const MODES: [(Option<PortMode>, &str); 4] = [
     (Some(PortMode::Hybrid), "Hybride"),
 ];
 
+/// Le titre du tiroir d'un câble.
+pub const CABLE: &str = "Câble";
+/// Le bouton « ··· » de ce tiroir.
+pub const CABLE_ACTIONS: &str = "Actions sur le câble";
+/// À la place d'un port, à un bout qui n'en a pas.
+pub const CHOOSE_PORT: &str = "Choisir…";
+/// La rubrique des VLAN d'un câble.
+pub const VLANS: &str = "VLAN";
 /// Le choix de la taille.
 pub const SIZE: &str = "Taille sur le plan";
 /// Le choix de la forme.
@@ -175,7 +197,9 @@ pub fn refusal(refusal: &Refusal) -> Option<String> {
         Refusal::NoPort { .. } => NO_PORT.to_owned(),
         Refusal::PortInUse { by, .. } => port_list::stays(by),
         Refusal::VlanNameTooLong => format!("Un nom de VLAN a {MAX_SHORT_TEXT} caractères au plus."),
-        _ => return None,
+        Refusal::UnknownVlan(number) => format!("Le VLAN {number} n'est plus dans la liste."),
+        Refusal::TooManyVlans => format!("Un schéma déclare {} VLAN au plus.", count(MAX_VLANS)),
+        other => return bundle::refusal(other),
     })
 }
 

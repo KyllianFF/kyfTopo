@@ -43,7 +43,7 @@ pub fn safe_stem(title: &str) -> String {
 
 /// Vrai si Windows garde ce nom tel quel. Sinon, il écrirait sous un autre nom (« Réseau. » devient « Réseau »), dans un flux caché
 /// (« a:b ») ou vers un appareil (« NUL »). Un nom de temporaire est refusé aussi : le ménage l'emporterait.
-pub(crate) fn is_kept(name: &str) -> bool {
+pub fn is_kept(name: &str) -> bool {
     let forbidden = |one: char| is_forbidden(one) || one.is_control();
     !name.is_empty()
         && !name.contains(forbidden)
@@ -89,13 +89,13 @@ fn reserved(stem: &str) -> Option<usize> {
 }
 
 /// Un nom de temporaire, tiré au hasard : `.ecriture-k3x90a.tmp`.
-pub(crate) fn temporary() -> String {
+pub fn temporary() -> String {
     let [start, end] = TEMPORARY;
     format!("{start}{}{end}", drawn(DRAWN))
 }
 
 /// Vrai si ce nom est exactement celui d'un de nos temporaires. Ceux de kyfRev, écrits avec des majuscules, comptent aussi.
-pub(crate) fn is_temporary(name: &str) -> bool {
+pub fn is_temporary(name: &str) -> bool {
     let [start, end] = TEMPORARY;
     let middle = name.strip_prefix(start).and_then(|rest| rest.strip_suffix(end));
     middle

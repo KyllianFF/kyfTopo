@@ -7,7 +7,7 @@ use super::{Frame, Session};
 use crate::plan::{Plan, Version, routes_after};
 use crate::texts;
 use kyf_format::Routes;
-use kyf_layout::{Hints, Texts};
+use kyf_layout::Hints;
 use kyf_model::{Device, Document, Link, ObjectId};
 use kyf_scene::{Point, View};
 use std::cmp::Reverse;
@@ -375,6 +375,7 @@ impl Session {
         self.pages.here = self.pages.at(&self.document, page);
         self.sheet = self.document.on_page(page);
         self.seen = Version::next();
+        self.follow_again();
         let left = self.pages.left.get(&self.pages.here).cloned();
         let (plan, look) = match left {
             Some(left) => {
@@ -386,18 +387,20 @@ impl Session {
                 (None, None)
             }
         };
-        let is_ready = plan.as_ref().is_some_and(|plan| **plan.document() == *self.sheet);
+        let is_small = self.sheet.devices().len() <= AT_ONCE;
+        let is_ready = plan
+            .as_ref()
+            .is_some_and(|plan| **plan.document() == *self.sheet && (!is_small || self.follows_as(plan)));
         self.is_undrawn = false;
         let plan = match plan {
             Some(plan) if is_ready => {
+                // Il suit peut-être encore le VLAN d'avant : [`Session::draft`] le dit.
                 self.seen = plan.version();
                 plan
             }
-            plan if self.sheet.devices().len() <= AT_ONCE => {
+            plan if is_small => {
                 drop(plan);
-                let texts = Texts::of(&self.sheet);
-                let sheet = Arc::clone(&self.sheet);
-                Arc::new(Plan::new(self.seen, sheet, &texts, Some(&self.memory)))
+                Arc::new(self.drafted().compute())
             }
             Some(plan) => plan,
             None => {

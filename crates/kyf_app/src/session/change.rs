@@ -504,6 +504,7 @@ impl Session {
         if self.turn(turn, was_lone) {
             return;
         }
+        self.follow_again();
         self.selection = self.existing(self.selection.iter().cloned());
         self.keep_current();
         self.trim_dropped();
@@ -573,17 +574,30 @@ impl Session {
     /// Le plan à calculer, si celui à l'écran n'est plus celui de la page. Un seul calcul à la fois suffit : la session n'en
     /// lance aucun et ne sait pas s'il y en a un en route.
     pub fn draft(&self) -> Option<Draft> {
-        (self.seen != self.plan.version()).then(|| Draft {
+        let is_shown = self.seen == self.plan.version() && self.follows_as(&self.plan);
+        (!is_shown).then(|| self.drafted())
+    }
+
+    /// De quoi calculer le plan de la page regardée.
+    pub(super) fn drafted(&self) -> Draft {
+        Draft {
             version: self.seen,
             document: Arc::clone(&self.sheet),
             memory: Arc::clone(&self.memory),
-        })
+            following: self.following.clone(),
+        }
+    }
+
+    /// Vrai si ce plan suit le même VLAN.
+    pub(super) fn follows_as(&self, plan: &Plan) -> bool {
+        plan.following().map(|own| own.vlan.number) == self.followed()
     }
 
     /// Prend un plan calculé, qui remplace l'ancien d'un coup. Faux s'il est périmé, ou déjà là : il est jeté, et
     /// [`Session::draft`] dit s'il en faut un autre.
     pub fn receive(&mut self, plan: Plan) -> bool {
-        if plan.version() != self.seen || self.plan.version() == self.seen {
+        let is_wanted = plan.version() == self.seen && self.follows_as(&plan);
+        if !is_wanted || self.draft().is_none() {
             return false;
         }
         self.take_plan(Arc::new(plan));
@@ -592,7 +606,10 @@ impl Session {
 
     fn take_plan(&mut self, plan: Arc<Plan>) {
         let before = std::mem::replace(&mut self.plan, plan);
-        self.remember(Arc::clone(&self.plan.memory));
+        // Le même document, écrit autrement : ses routes sont déjà connues.
+        if before.version() != self.plan.version() {
+            self.remember(Arc::clone(&self.plan.memory));
+        }
         self.dropped = None;
         // Les rangs du nouveau plan sont ceux d'un autre document.
         self.hovered = self.hovered.and_then(|target| self.plan.since(&before)(target));

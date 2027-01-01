@@ -1,7 +1,7 @@
 //! Un dossier de petits fichiers à nous, dans les données locales : la liste des récents, leurs aperçus, les réglages. Plusieurs
 //! fenêtres le partagent.
 
-use crate::write::{Patience, clear, put};
+use crate::write::{Patience, erase, put};
 use crate::{Cause, Disk, Fault, Kind, Secrecy, Step, StorageError};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -95,7 +95,8 @@ impl Drawer {
 
     /// Retire un fichier. Vrai s'il n'y est plus.
     pub fn remove<D: Disk>(&self, disk: &D, name: &str) -> bool {
-        self.path(name, Step::Remove).is_ok_and(|path| clear(disk, &path))
+        self.path(name, Step::Remove)
+            .is_ok_and(|path| erase(disk, &path, &mut Patience::without_absence()))
     }
 
     /// Le nom de ses fichiers : ni les dossiers, ni les liens. Vide s'il n'existe pas encore. Les temporaires oubliés s'en vont d'abord.

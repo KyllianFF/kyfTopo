@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 use kyf_app::focus::Target;
 use kyf_scene::exit::{CORNER, Exit, Form, PlacedExit};
-use kyf_scene::{Point, Token};
+use kyf_scene::{Point, Token, pale};
 
 /// Le tour du cadre, puis sous le pointeur.
 const LINES: (f32, f32) = (1.0, 2.0);
@@ -65,7 +65,9 @@ impl Brush<'_> {
         } else {
             (Token::Second, LINES.0)
         };
-        let line = Stroke::new(width, self.faded(self.color(token), target, kept::NAME));
+        // Les mêmes parts que dans une image : voir `kyf_render`.
+        let edge = (kept::NAME, pale::cable(self.colors));
+        let line = Stroke::new(width, self.faded(self.color(token), target, edge));
         let plan = self.color(Token::Plan);
         let corner = CornerRadius::same(CORNER as u8);
         self.shapes.push(Shape::Rect(RectShape::new(
@@ -76,7 +78,11 @@ impl Brush<'_> {
             StrokeKind::Inside,
         )));
         let lines = placed.lines(exit);
-        let ink = self.faded(self.color(Token::Text), target, kept::NAME);
+        let ink = self.faded(
+            self.color(Token::Text),
+            target,
+            (kept::NAME, pale::name(self.colors)),
+        );
         if let Some((name, written)) = lines.first().filter(|_| is_lit) {
             let at = pos2(written.at.x as f32, written.at.y as f32 + UNDER.0) + shift;
             let width = (name.width() * written.size) as f32;

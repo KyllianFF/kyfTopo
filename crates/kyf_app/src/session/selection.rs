@@ -44,6 +44,22 @@ impl Session {
         }
     }
 
+    /// Les câbles choisis, s'il n'y a rien d'autre, dans l'ordre du schéma. Vide sinon.
+    pub fn only_cables(&self) -> Vec<ObjectId> {
+        // Un équipement parmi des milliers d'objets choisis arrête tout de suite.
+        if self.selection.iter().any(|id| self.document.rank(id).is_some()) {
+            return Vec::new();
+        }
+        let chosen: HashSet<&ObjectId> = self.selection.iter().collect();
+        let links = self.document.links().iter().map(|link| &link.id);
+        let links: Vec<ObjectId> = links.filter(|id| chosen.contains(id)).cloned().collect();
+        if links.len() == chosen.len() {
+            links
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Choisit un équipement seul, ou rien.
     pub fn select(&mut self, id: Option<ObjectId>) {
         self.select_only(id);

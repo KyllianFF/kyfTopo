@@ -29,6 +29,7 @@ fn addresses(document: &Document) -> Texts {
             .map(|rank| Some(address(rank).into()))
             .collect(),
         cables: true,
+        ..Texts::default()
     }
 }
 
@@ -396,6 +397,7 @@ fn les_textes_se_completent_en_s_approchant() {
         let texts = Texts {
             addresses: vec![address.map(Arc::from)],
             cables: true,
+            ..Texts::default()
         };
         let labels = placed(&document, &texts);
         let lines = |label: &Label| label.lines.iter().map(|line| line.text().to_owned()).collect();
@@ -568,6 +570,7 @@ fn un_nom_ne_se_coupe_pas_pour_une_adresse() {
         let texts = Texts {
             addresses: (0..document.devices().len()).map(address).collect(),
             cables: true,
+            ..Texts::default()
         };
         let labels = place(&document, &layout, &[], &texts);
         let bodies: Vec<Rect> = document

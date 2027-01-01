@@ -2,11 +2,13 @@
 //! outils en bas. Ce qui n'existe pas encore est à sa place, inactif. Le reste est dans la barre de titre.
 
 use crate::arrange;
+use crate::band;
 use crate::cables;
 use crate::display;
 use crate::pages::{self, Tag};
 use crate::strip::HEIGHT as TABS;
 use crate::theme::Palette;
+use crate::views;
 use crate::widgets::{
     Button, Glyph, HEIGHT, ISLAND_PAD, Line, Look, island, menu_rule, menu_state, panel_frame, rule, strip,
     strip_width,
@@ -19,8 +21,9 @@ use kyf_app::arrange::NAME as ARRANGE;
 use kyf_app::details::READ_ONLY;
 use kyf_app::display::NAME as DISPLAY;
 use kyf_app::file_texts;
+use kyf_app::following::texts as view_texts;
 use kyf_app::home_texts;
-use kyf_app::model::Medium;
+use kyf_app::model::{Medium, VlanId};
 use kyf_app::review::texts::{CLOSE as CLOSE_REVIEW, NAME as REVIEW, TIP as REVIEW_TIP};
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
@@ -90,6 +93,12 @@ pub enum Ask {
     Arrange(Arrange),
     /// Montrer la légende, ou la retirer.
     Legend(bool),
+    /// Suivre ce VLAN, ou revenir à la vue physique.
+    Follow(Option<VlanId>),
+    /// Ouvrir la liste des VLAN du schéma.
+    Vlans,
+    /// Ouvrir le menu des vues, dont le bouton n'a pas la place ; vrai si c'est au clavier.
+    Views(bool),
 }
 
 /// Ce que fait un bouton.
@@ -100,6 +109,8 @@ enum Does {
     Do(Action),
     Export,
     Review,
+    /// Choisir ce que l'on suit.
+    Views,
     /// Prendre un câble, dans le menu des câbles.
     Cables,
     /// Les pages.
@@ -159,6 +170,8 @@ pub struct Bars {
     view: Option<f32>,
     /// Largeur du nom de la page, au plus.
     page: f32,
+    /// La largeur de l'îlot du haut, à gauche.
+    steps: f32,
     bottom: Tier,
     /// Hauteur du bandeau, s'il y en a un.
     banner: Option<f32>,
@@ -170,6 +183,8 @@ pub struct Bars {
     aside: f32,
     /// Ce que le tiroir prend en bas, sur toute la largeur. La barre du bas est dessous : elle ne se pose pas.
     below: f32,
+    /// Ce que le bandeau du VLAN suivi prend sous les barres du haut. Zéro : il n'y en a pas, ou il est entre elles.
+    band: f32,
 }
 
 fn tool(action: Action, glyph: Glyph) -> Button<'static> {
@@ -214,10 +229,10 @@ fn steps(can_undo: bool, can_redo: bool, page: &Tag) -> Vec<Slot<'_>> {
 }
 
 /// L'îlot du haut, à droite. `view` : la largeur de la liste des vues.
-fn commands(view: f32, reviews: bool) -> Vec<Slot<'static>> {
+fn commands<'a>(view: f32, reviews: bool, (name, shown): (&'a str, &'a str)) -> Vec<Slot<'a>> {
     let review = Button::text(REVIEW, Look::Bare).tip(REVIEW_TIP).held(reviews);
     vec![
-        soon(soon_list("Vue : Physique").shows("Physique").width(view)),
+        Some((soon_list(name).shows(shown).width(view), Does::Views)),
         Some((review, Does::Review)),
         soon(Button::text("Présenter", Look::Bare)),
         Some((Button::text(EXPORT, Look::Bare), Does::Export)),
@@ -322,7 +337,7 @@ impl Bars {
         };
         let name = pages::natural(ui, session);
         let left = width(ui, &steps(true, true, &Tag::new(ui, session, name)));
-        let over = |view: f32| left + BETWEEN + width(ui, &commands(view, false)) - room;
+        let over = |view: f32| left + BETWEEN + width(ui, &commands(view, false, ("", ""))) - room;
         let views = [(VIEW.1, Tier::Large), (VIEW.0, Tier::Narrow)];
         let views = views.into_iter().filter(|(_, least)| widest >= *least);
         let view = views.map(|(view, _)| view).find(|view| over(*view) <= 0.0);
@@ -336,6 +351,7 @@ impl Bars {
         Self {
             view,
             page,
+            steps: width(ui, &steps(true, true, &Tag::new(ui, session, page))),
             bottom: tiers()
                 .find(|tier| tier.needs(ui) <= room)
                 .unwrap_or(Tier::Narrow),
@@ -344,6 +360,7 @@ impl Bars {
             right: 0.0,
             aside: 0.0,
             below: 0.0,
+            band: 0.0,
         }
     }
 
@@ -380,6 +397,29 @@ impl Bars {
     pub fn with_drawer_below(mut self, height: f32) -> Self {
         self.below = height;
         self
+    }
+
+    /// Laisse la place du bandeau du VLAN suivi, s'il est sous les barres. Le plan ne bouge pas pour lui : seuls la légende et ce que
+    /// l'on cadre ensuite en tiennent compte.
+    pub fn with_band(mut self, is_under: bool) -> Self {
+        self.band = if is_under { band::UNDER } else { 0.0 };
+        self
+    }
+
+    /// Ce que le bandeau du VLAN suivi prend sous les barres du haut.
+    pub fn band(&self) -> f32 {
+        self.band
+    }
+
+    /// Sous les barres et le bandeau du fichier : où se posent le bandeau du VLAN suivi, puis la légende.
+    pub fn under_all(&self) -> f32 {
+        self.top() - EDGE + BETWEEN
+    }
+
+    /// Le bord droit de l'îlot de gauche et le bord gauche de celui de droite. `None` : il n'y a rien à droite.
+    pub fn between(&self, ui: &Ui) -> Option<(f32, f32)> {
+        let right = width(ui, &commands(self.view?, false, ("", "")));
+        Some((EDGE + self.steps, ui.max_rect().width() - EDGE - right))
     }
 
     /// Vrai si la barre du bas a la place d'aller à côté du tiroir.
@@ -431,7 +471,7 @@ impl Bars {
         Insets {
             left: f64::from(EDGE) * 2.0 + f64::from(self.left),
             right: f64::from(EDGE) * 2.0 + f64::from(self.right),
-            top: f64::from(self.top()),
+            top: f64::from(self.top() + self.band),
             bottom: f64::from(self.bottom()),
         }
     }
@@ -454,7 +494,9 @@ impl Bars {
             &mut asks,
         );
         if let Some(view) = self.view {
-            let (anchor, right) = (Align2::RIGHT_TOP, commands(view, state.reviews));
+            let (name, shown) = view_texts::button(session.followed());
+            let right = commands(view, state.reviews, (&name, &shown));
+            let anchor = Align2::RIGHT_TOP;
             self.island(ui, palette, "Commandes", anchor, -EDGE, right, state, &mut asks);
         }
         if self.below > 0.0 {
@@ -500,6 +542,7 @@ impl Bars {
                     };
                     let is_open = match does {
                         Does::View => Some(display::is_open(ui.ctx())),
+                        Does::Views => Some(views::is_open(ui.ctx())),
                         Does::Arrange => Some(arrange::is_open(ui.ctx())),
                         _ => None,
                     };
@@ -558,6 +601,9 @@ impl Bars {
                         Does::View => {
                             asks.extend(display::menu(&response, palette, state));
                         }
+                        Does::Views => {
+                            asks.extend(views::menu(&response, palette, state.session));
+                        }
                         Does::Arrange => {
                             asks.extend(arrange::menu(&response, palette, state.session).map(Ask::Arrange));
                         }
@@ -580,20 +626,21 @@ impl Bars {
 }
 
 /// Les lignes de « ··· » dans la barre de titre, quand un schéma se voit. `is_tight` : les commandes du haut y sont aussi. `reviews` : la
-/// revue est ouverte.
+/// revue est ouverte. `followed` : le VLAN suivi.
 pub fn top_menu(
     ui: &mut Ui,
     palette: &Palette,
     state: &FileState,
-    (is_tight, reviews): (bool, bool),
+    (is_tight, reviews, followed): (bool, bool, Option<VlanId>),
     asks: &mut Vec<Ask>,
 ) {
     files(ui, palette, state, asks);
     if is_tight {
         menu_rule(ui, palette, MENU);
-        Line::new(Role::MenuItem, "Vue physique", MENU)
-            .soon()
-            .show(ui, palette);
+        let view = Line::new(Role::MenuItem, &view_texts::line(followed), MENU).show(ui, palette);
+        if view.clicked() {
+            asks.push(Ask::Views(!view.clicked_by(PointerButton::Primary)));
+        }
         let name = if reviews { CLOSE_REVIEW } else { REVIEW };
         if Line::new(Role::MenuItem, name, MENU).show(ui, palette).clicked() {
             asks.push(Ask::Review);

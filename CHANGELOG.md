@@ -88,6 +88,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - « Exporter… » écrit le schéma ouvert en `.kyftopo`, en dessin draw.io, en dessin Visio (expérimental), ou en image SVG ou PNG. La fenêtre dit d'abord ce qui change dans ce format, montre l'aperçu et compte les adresses et les noms. « Masquer » les remplace dans tout le fichier, son nom compris (« Équipement 3 », « Adresse 2 »), quelle que soit la façon de les écrire, et la fenêtre dit d'abord ce qui y ressemble encore : un nom trop court, une partie de nom même collée à un mot, un long nombre, un début d'adresse. Les adresses viennent en premier, et toute la liste s'ouvre. Sous les cases, une phrase dit ce qui reste lisible : le titre, le nom du fichier, les noms de ports et de VLAN, les numéros de VLAN. Le schéma, son fichier et l'historique ne changent pas. Le fichier d'un schéma ouvert ou que l'on peut rouvrir, ou le dessin d'où il vient, ne se remplace jamais. Une image montre tout le plan à 100 %, sur un fond clair, comme à l'écran ou transparent, et l'aperçu est l'image elle-même. La fenêtre dit sa taille, si elle a été réduite, et ce qui n'y est pas, noms coupés compris ; une grande image se prépare sans rien figer et s'abandonne. Le PDF, le cartouche et la légende viendront plus tard.
 - Textes lus nettoyés : une seule espace entre deux mots, ni signe invisible ni changement de sens d'écriture.
 - Rendu d'un schéma en SVG et en PNG : le plan entier à 100 %, en clair, dans un autre thème ou sans fond. Le SVG garde ses textes et joint ses polices ; le PNG a deux pixels pour un, 8 000 de côté au plus. Noms et adresses se masquent avant le dessin, et le fichier n'a ni titre, ni date, ni lien.
+- Suivre un VLAN : le menu « Physique » liste les VLAN du schéma. Le plan pâlit là où le VLAN choisi ne passe pas, et un câble où il n'est que d'un côté le dit. Un bandeau mène au précédent et au suivant, et les images exportées suivent la vue. Un port coupé ou un VLAN natif différent se dit aussi.
 - Le format `.kyftopo` accepte plusieurs pages : un équipement peut être sur plusieurs, avec une place sur chacune, et un câble y a son propre tracé. Un schéma d'une seule page s'écrit comme avant ; à partir de deux, une version plus ancienne l'ouvre en lecture seule.
 - Un schéma de plusieurs pages s'ouvre pour l'instant en lecture seule, sur sa première page. Un bandeau et l'export disent combien il en a, même s'il vient d'une version plus récente. Le fichier ne change pas.
 - `docs/format` annonce les champs à venir : zones, notes, images, relations et informations détaillées.
@@ -101,9 +102,16 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - « Montrer aussi sur… » pose un équipement sur une autre page sans le copier. « Retirer de cette page » le laisse ailleurs, « Retirer du schéma » l'enlève partout.
 - Dupliquer ou retirer une page emporte ses zones et ses notes. Supprimer un équipement supprime ses relations.
 - Une image exportée garde ses renvois vers les autres pages, même avec les noms masqués. Draw.io et Visio disent combien ils en perdent.
+- Un câble choisi s'ouvre dans le tiroir : ses deux bouts, ses VLAN, son support, son débit et son tracé.
+- Deux câbles ou plus entre les deux mêmes équipements se réunissent en agrégat, depuis le plan, le clic droit ou les ports. L'agrégat dit comment il se négocie : LACP actif, LACP passif ou statique. Un port qui change de VLAN en y entrant est annoncé.
+- L'onglet « Ports » montre les agrégats : leur nom et leurs ports se changent, et ils se défont.
+- « VLAN du schéma… » : déclarer, nommer, colorer et retirer les VLAN, depuis un câble ou un port. Ceux qu'un câble porte sans être déclarés y sont listés, et se déclarent d'un geste.
+- « Voir où il passe », dans « VLAN du schéma… », montre un VLAN sur le plan ; le menu des vues ouvre cette liste. Le VLAN voix y compte.
 
 ### Corrigé
 
+- Exporter : revenir au format d'avant, pendant qu'un autre se prépare encore, le laisse prêt. Le bouton « Choisir le dossier… » pouvait se griser sous le clic, et le dossier déjà choisi ne servir à rien, sans un mot.
+- « Supprimer pour de bon » et « Effacer ce que ce poste garde… » ne disent plus qu'une copie reste alors que tout est effacé. Une copie tenue un instant par un antivirus s'efface aussi, au lieu d'attendre le lancement suivant.
 - « Annuler » pendant que l'on renomme un équipement ne défait que ce nom, même vidé. Si rien n'y a changé, le clic défait le pas d'avant, comme dans les propriétés. Coller un texte énorme dans une recherche ne fige plus la fenêtre.
 - En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.
 - Quand la largeur de la fenêtre change la longueur de la barre du bas, celle-ci est au milieu dès la première image, et y reste.

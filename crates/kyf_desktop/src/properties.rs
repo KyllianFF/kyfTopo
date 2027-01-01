@@ -4,11 +4,17 @@
 //! qu'il demande. Une saisie est liée à son schéma, à son équipement et à son champ : elle ne s'écrit nulle part ailleurs.
 
 mod addresses;
+mod bundles;
+mod cable;
 mod front;
 pub mod panel;
 mod pieces;
 mod port_fields;
 mod ports;
+mod union;
+pub mod vlans;
+
+pub use cable::Deed;
 
 use crate::bar::Bars;
 use crate::drawer::{self, Room};
@@ -150,12 +156,16 @@ pub enum Ask {
     Write(Typed),
     /// Retirer l'adresse de ce port.
     Clear(ObjectId),
-    /// Jouer cette commande, qui règle, ajoute ou retire des ports.
+    /// Jouer cette commande, qui règle, ajoute ou retire des ports, ou règle un câble.
     Play(Command),
     /// Montrer aussi l'équipement sur cette page.
     Also(crate::also::Page),
     /// Le retirer de toutes les pages.
     Erase,
+    /// Ce qui touche à un bout de câble, ou à un agrégat.
+    Deed(Deed),
+    /// Ouvrir « VLAN du schéma ».
+    Vlans,
 }
 
 /// Le champ où va le clavier.
@@ -169,6 +179,8 @@ enum Enter {
     Press(&'static str),
     /// Cet objet d'egui.
     At(Id),
+    /// Le premier nom de l'agrégat que l'on crée.
+    Union,
 }
 
 /// Ce que le tiroir montre.
@@ -177,6 +189,27 @@ struct Target {
     work: Work,
     devices: Vec<ObjectId>,
     cables: usize,
+    /// Les câbles, s'il n'y a qu'eux.
+    links: Vec<ObjectId>,
+}
+
+impl Target {
+    /// L'équipement ou le câble, s'il est seul.
+    fn only(&self) -> Option<&ObjectId> {
+        match (&*self.devices, self.cables, &*self.links) {
+            ([device], 0, _) => Some(device),
+            ([], _, [link]) => Some(link),
+            _ => None,
+        }
+    }
+
+    /// Ce que le tiroir ne doit pas cacher : l'équipement seul, ou les câbles.
+    fn seen(&self) -> &[ObjectId] {
+        match self.only() {
+            Some(only) => std::slice::from_ref(only),
+            None => &self.links,
+        }
+    }
 }
 
 /// Un appui du bouton gauche sur le plan, avec l'outil Sélection.
@@ -199,6 +232,8 @@ pub struct Properties {
     /// Sa place, quand il se voit.
     room: Option<Room>,
     active: Option<Active>,
+    /// Un refus vient d'arriver : son champ et sa raison doivent se voir ensemble.
+    explains: bool,
     /// Le dernier champ quitté avait changé.
     had_typed: bool,
     enters: Option<Enter>,
@@ -223,6 +258,7 @@ pub struct Properties {
     opened: Option<f64>,
     network: addresses::Network,
     ports: ports::Ports,
+    links: cable::Links,
     picture: Option<(String, Drawings)>,
     /// Ses boutons, ses onglets et ses champs, à la dernière image.
     own: Vec<Id>,
@@ -251,7 +287,9 @@ impl Properties {
 
     /// Vrai si une saisie n'est pas encore écrite.
     pub fn is_typing(&self) -> bool {
-        self.active.as_ref().is_some_and(|active| !active.is_intact()) || self.ports.is_naming()
+        self.active.as_ref().is_some_and(|active| !active.is_intact())
+            || self.ports.is_naming()
+            || self.links.is_naming()
     }
 
     /// Vrai si le clavier est dans un champ où rien n'est tapé : Ctrl+Z est alors pour le schéma.
@@ -259,6 +297,7 @@ impl Properties {
         let active = self.active.as_ref().filter(|active| active.is_intact());
         active.is_some_and(|active| ctx.memory(|memory| memory.has_focus(active.id())))
             || self.ports.rests(ctx)
+            || self.links.rests(ctx)
     }
 
     /// Vrai si le dernier champ quitté avait changé, que cela se soit écrit ou non.
@@ -287,11 +326,12 @@ impl Properties {
         (self.is_open, self.is_refused, self.waits) = (false, true, false);
         (self.active, self.enters) = (None, None);
         self.ports.form = None;
+        self.links.close();
     }
 
-    /// Abandonne le nom d'un VLAN que l'on déclare. Faux si rien n'y est tapé.
+    /// Abandonne le nom d'un VLAN que l'on déclare, ou d'un agrégat que l'on crée. Faux si rien n'y est tapé.
     pub fn give_up_form(&mut self) -> bool {
-        self.ports.form.take_if(|form| form.is_named()).is_some()
+        self.links.give_up() || self.ports.form.take_if(|form| form.is_named()).is_some()
     }
 
     /// Abandonne ce qui est tapé pour les ports choisis. `is_left` : l'appui qui vient d'avoir lieu a quitté un champ. Faux s'il n'y a rien,
@@ -369,6 +409,9 @@ impl Properties {
             return true;
         }
         let Some(active) = self.active.take_if(|active| !active.is_intact()) else {
+            if self.fold_union() {
+                return true;
+            }
             let back = (self.tab == Tab::Ports).then(|| self.ports.escape()).flatten();
             if back.is_some() {
                 (self.active, self.enters) = (None, back);
@@ -384,7 +427,7 @@ impl Properties {
     pub fn refuse(&mut self, mut typed: Typed, value: String, why: String) {
         // Le choix des ports peut encore changer.
         typed.field = typed.field.with_ports(&[]);
-        self.enters = Some(Enter::Own(typed.field.clone()));
+        (self.enters, self.explains) = (Some(Enter::Own(typed.field.clone())), true);
         self.active = Some(Active {
             typed,
             value,
@@ -452,7 +495,7 @@ impl Properties {
         if self.waits {
             if now >= self.calm {
                 self.waits = false;
-                self.is_open |= session.selected().is_some();
+                self.is_open |= !clicked(session).is_empty();
             } else {
                 ui.ctx().request_repaint_after_secs((self.calm - now) as f32);
             }
@@ -477,7 +520,7 @@ impl Properties {
         let is_short = self
             .target
             .as_ref()
-            .is_some_and(|target| target.devices.len() + target.cables > 1);
+            .is_some_and(|target| target.links.is_empty() && target.only().is_none());
         let room = self.room_for(ui, bars, is_short.then_some(SHORT));
         // Étroite, la fenêtre serait à moitié couverte à chaque clic : sans rien de choisi, il se ferme.
         let is_idle = !hands.is_busy && !hands.carries && !self.is_aside;
@@ -494,9 +537,13 @@ impl Properties {
             (self.slides, self.is_new) = (true, was != self.room);
             self.resets |= before != self.target;
         }
+        if !is_shown || before != self.target {
+            // Aller ailleurs abandonne la question : rien n'est encore créé.
+            self.links.form = None;
+        }
         let is_gone = |work: Work, device: &ObjectId| {
             let own = self.target.as_ref().filter(|_| is_shown);
-            own.is_none_or(|own| own.work != work || own.devices != [device.clone()])
+            own.is_none_or(|own| own.work != work || own.only() != Some(device))
         };
         let active = self.active.as_ref().map(|active| &active.typed);
         let goes = active.is_some_and(|typed| is_gone(typed.work, &typed.device))
@@ -520,12 +567,13 @@ impl Properties {
             ui.ctx().request_repaint_after_secs((self.calm - now) as f32);
             return None;
         }
-        let [only] = self.target.as_ref()?.devices.as_slice() else {
+        let seen = self.target.as_ref()?.seen();
+        if seen.is_empty() {
             self.slides = false;
             return None;
-        };
+        }
         // Un équipement qui vient d'arriver attend le plan qui le place.
-        let whole = surroundings(session, only, ui.max_rect().min)?.translate(left);
+        let whole = surroundings(session, seen, ui.max_rect().min)?.translate(left);
         self.slides = false;
         let by = way_out(whole, room, free);
         (by != Vec2::ZERO).then_some(by)
@@ -561,9 +609,10 @@ impl Properties {
         if click.moves || click.holds || !is_still || press.version != session.version() {
             return;
         }
-        let Some(device) = session.selected() else {
+        let seen = clicked(session);
+        if seen.is_empty() {
             return;
-        };
+        }
         self.calm = now + delay;
         if self.is_open || self.is_refused {
             return;
@@ -573,7 +622,7 @@ impl Properties {
             return;
         }
         // Sous le pointeur, il prendrait le second clic d'un double.
-        let whole = surroundings(session, &device.id, ui.max_rect().min);
+        let whole = surroundings(session, &seen, ui.max_rect().min);
         let is_under = room.rect.contains(press.at)
             || whole.is_some_and(|whole| room.rect.expand(AIR).intersects(whole));
         if is_under {
@@ -730,16 +779,50 @@ fn target(work: Work, session: &Session) -> Option<Target> {
     let is_device = |id: &&ObjectId| session.document().rank(id).is_some();
     let devices: Vec<ObjectId> = all.iter().filter(is_device).cloned().collect();
     let cables = all.len() - devices.len();
-    // Un câble a déjà sa barre.
-    (!devices.is_empty()).then_some(Target {
+    let links = if devices.is_empty() {
+        session.only_cables()
+    } else {
+        Vec::new()
+    };
+    (!all.is_empty()).then_some(Target {
         work,
         devices,
         cables,
+        links,
     })
 }
 
+/// Ce qui ouvre le tiroir au clic : un équipement seul, ou des câbles.
+fn clicked(session: &Session) -> Vec<ObjectId> {
+    let device = session.selected().map(|device| vec![device.id.clone()]);
+    device.unwrap_or_else(|| session.only_cables())
+}
+
+/// Combien de câbles comptent pour dégager le plan : avec plus, il n'y a pas de place où les voir tous.
+const MOST_SEEN: usize = 32;
+
+/// Ce qu'occupent dans la fenêtre un équipement, ou des câbles et ce qu'ils relient.
+fn surroundings(session: &Session, ids: &[ObjectId], corner: Pos2) -> Option<Rect> {
+    let mut all: Option<Rect> = None;
+    for id in ids.iter().take(MOST_SEEN) {
+        let own = if session.document().rank(id).is_some() {
+            around(session, id, corner)?
+        } else {
+            // Le câble, et l'icône de ce qu'il relie. Il attend d'être dessiné.
+            session.ends(id)?;
+            let link = session.link(id)?;
+            let own = crate::rename::place_on(corner, &session.place(id)?);
+            let ends = [&link.a.device, &link.b.device].into_iter();
+            let icons = ends.filter_map(|device| session.place(device));
+            icons.fold(own, |all, icon| all.union(crate::rename::place_on(corner, &icon)))
+        };
+        all = Some(all.map_or(own, |all| all.union(own)));
+    }
+    all
+}
+
 /// Ce qu'occupe un équipement dans la fenêtre : son icône, et ce qui s'écrit à côté.
-fn surroundings(session: &Session, id: &ObjectId, corner: Pos2) -> Option<Rect> {
+fn around(session: &Session, id: &ObjectId, corner: Pos2) -> Option<Rect> {
     let icon = crate::rename::place_on(corner, &session.place(id)?);
     let text = session.text_place(id);
     Some(text.map_or(icon, |text| icon.union(crate::rename::place_on(corner, &text))))

@@ -3,7 +3,8 @@
 //! Le parcours est celui du bouton « Lancer l'essai », puis un déplacement à 35 %, le zoom le plus chargé : tous
 //! les noms y sont, et un pointeur qui y passe d'équipement en équipement. L'image est rendue dans une texture, et la
 //! mesure attend la fin du dessin. Options : `--rapide` (carte graphique seule), `--logiciel` (rendu logiciel seul), `--echelle 1.5`, `--peigne` (câbles rangés en
-//! peigne), `--geste` (seulement des équipements que l'on déplace, à la souris).
+//! peigne), `--geste` (seulement des équipements que l'on déplace, à la souris),
+//! `--vlan` (seulement le survol de 5 000 équipements en suivant un VLAN, et le passage d'un VLAN à l'autre).
 
 use eframe::egui::{self, Pos2, Rect, vec2};
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
@@ -114,6 +115,7 @@ impl<'a> Bench<'a> {
             &Texts {
                 addresses,
                 cables: true,
+                ..Texts::default()
             },
         );
         let addressed = start.elapsed().as_secs_f64() * 1000.0;
@@ -360,6 +362,37 @@ fn on_window(app: &App, place: Position) -> Point {
 }
 
 /// Un pointeur qui change d'équipement toutes les dix images : le relief et le plan pâli changent sans arrêt.
+impl Bench<'_> {
+    /// Le survol sans VLAN suivi, puis avec, et ce que prend le passage d'un VLAN à l'autre.
+    fn follow(&mut self) -> Result<(), Box<dyn Error>> {
+        let (width, height) = self.size();
+        self.draw()?;
+        let whole = self.app.session().view();
+        let at = |app: &App, rank: usize| over(app, rank, width, height);
+        self.series("survol, physique", |_, _| whole, at)?;
+        let start = Instant::now();
+        let known = self.app.session().vlans();
+        let listed = start.elapsed().as_secs_f64() * 1000.0;
+        println!("  liste des VLAN {listed:.2} ms, {} VLAN", known.len());
+        for vlan in known.iter().filter(|vlan| vlan.cables > 0) {
+            let start = Instant::now();
+            self.app.session_mut().follow(Some(vlan.number));
+            let asked = start.elapsed().as_secs_f64() * 1000.0;
+            let mut worst = self.draw()?.full;
+            while !self.app.is_settled() {
+                worst = worst.max(self.draw()?.full);
+            }
+            let waited = start.elapsed().as_secs_f64() * 1000.0;
+            worst = worst.max(self.draw()?.full);
+            println!(
+                "  VLAN {:<5} {:>5} câbles : demande {asked:.2} ms, plan {waited:.0} ms après, pire image {worst:.2} ms",
+                vlan.number, vlan.cables
+            );
+        }
+        self.series("survol, VLAN suivi", |_, _| whole, at)
+    }
+}
+
 fn over(app: &App, rank: usize, width: f64, height: f64) -> Option<Pos2> {
     let session = app.session();
     let devices = session.sheet().devices().iter();
@@ -379,7 +412,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let options: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| options.iter().any(|option| option == name);
     let (quick, software_only, combed) = (has("--rapide"), has("--logiciel"), has("--peigne"));
-    let gesture = has("--geste");
+    let (gesture, follows) = (has("--geste"), has("--vlan"));
     let scale = options
         .iter()
         .position(|option| option == "--echelle")
@@ -412,12 +445,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         let target = Target::new(adapter)?;
         println!("\n{}", target.name);
-        for document in [
-            samples::generated(50)?,
-            samples::generated(500)?,
-            samples::generated(2000)?,
-            dense(3000, 5000)?,
-        ] {
+        let documents = if follows {
+            vec![samples::generated(5000)?]
+        } else {
+            vec![
+                samples::generated(50)?,
+                samples::generated(500)?,
+                samples::generated(2000)?,
+                dense(3000, 5000)?,
+            ]
+        };
+        for document in documents {
             let cabling = Cabling {
                 combed,
                 ..document.cabling()
@@ -432,6 +470,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             let (width, height) = bench.size();
             println!("  ouverture              {:>7.2}", bench.opening);
             println!("  schéma et adresses     {:>7.2}", bench.addressed);
+            if follows {
+                bench.follow()?;
+                continue;
+            }
             if gesture {
                 // Le schéma se cadre en entier dans ses premières images : sans elles, il le ferait pendant le geste.
                 for _ in 0..10 {

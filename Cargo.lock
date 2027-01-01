@@ -1706,6 +1706,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kyf_install"
+version = "0.1.0"
+dependencies = [
+ "kyf_storage",
+ "kyf_windows",
+]
+
+[[package]]
 name = "kyf_layout"
 version = "0.1.0"
 dependencies = [

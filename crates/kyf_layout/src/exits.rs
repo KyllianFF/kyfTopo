@@ -7,7 +7,7 @@ use crate::body::Body;
 use crate::cables::Cable;
 use crate::grid::Grid;
 use crate::labels::{VlanLabel, leaving_vlans};
-use crate::placement::{DETAILS_FROM, crosses};
+use crate::placement::{DETAILS_FROM, Texts, crosses};
 use crate::strokes;
 use kyf_model::{Beyond, Document, Lead, Medium};
 use kyf_scene::exit::{ARROW_FROM, BETWEEN, Exit, FULL_FROM, Form, SHORT_FROM, SIZES, Tag};
@@ -91,6 +91,7 @@ impl Said {
                     frame: Frame {
                         token: vlan.color.unwrap_or(Token::Second),
                         tinted: vlan.color.is_some(),
+                        alert: vlan.alert,
                     },
                 }
             }),
@@ -373,14 +374,14 @@ const CELLS: f64 = 256.0;
 /// Places dans les cases de la grille des câbles, au plus.
 const MAX_ENTRIES: usize = 4_000_000;
 
-/// Les renvois de cette page, dans l'ordre de ses [`Beyond::leads`]. `tags` : avec l'étiquette de VLAN.
-pub fn place(document: &Document, cables: &[Cable], tags: bool) -> Vec<Exit> {
+/// Les renvois de cette page, dans l'ordre de ses [`Beyond::leads`]. Leur étiquette de VLAN suit `texts`.
+pub fn place(document: &Document, cables: &[Cable], texts: &Texts) -> Vec<Exit> {
     let Some(beyond) = document.beyond() else {
         return Vec::new();
     };
     let bodies: Vec<Body> = document.devices().iter().map(Body::new).collect();
     let mut field = Field::new(&bodies, cables);
-    let vlans = leaving_vlans(&beyond.document);
+    let vlans = leaving_vlans(&beyond.document, texts.signs.as_deref());
     let mut placed = Vec::with_capacity(beyond.leads.len());
     for leads in beyond.leads.chunk_by(|a, b| a.device == b.device) {
         let own = leads.first().and_then(|lead| document.rank(&lead.device));
@@ -390,7 +391,7 @@ pub fn place(document: &Document, cables: &[Cable], tags: bool) -> Vec<Exit> {
         let level = level(&device.kind);
         let said: Vec<Said> = leads
             .iter()
-            .map(|lead| Said::new(lead, beyond, level, |link| vlans(link).filter(|_| tags)))
+            .map(|lead| Said::new(lead, beyond, level, |link| vlans(link).filter(|_| texts.cables)))
             .collect();
         let mut exits = field.settle(&bodies[own], own, &said);
         field.grow(&mut exits, own);
