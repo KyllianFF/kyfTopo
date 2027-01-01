@@ -7,6 +7,8 @@ mod background;
 #[cfg(windows)]
 mod clock;
 #[cfg(windows)]
+mod com;
+#[cfg(windows)]
 mod contrast;
 #[cfg(windows)]
 mod ending;
@@ -19,13 +21,19 @@ mod front;
 #[cfg(windows)]
 mod icon;
 #[cfg(windows)]
+mod install;
+#[cfg(windows)]
 mod libraries;
 #[cfg(windows)]
 mod motion;
 #[cfg(windows)]
 mod owner;
+#[cfg(windows)]
+mod registry;
 #[cfg(all(windows, feature = "screen"))]
 pub mod screen;
+#[cfg(windows)]
+mod shortcut;
 #[cfg(windows)]
 mod taskbar;
 #[cfg(windows)]
@@ -49,18 +57,30 @@ pub use files::{
     whereabouts,
 };
 #[cfg(windows)]
-pub use folders::documents;
+pub use folders::{desktop, documents, local_data, profile, start_menu, windows};
 #[cfg(windows)]
 pub use front::{come_front, give_front};
 #[cfg(windows)]
 pub use icon::set_icon;
 #[cfg(windows)]
+pub use install::{
+    Turn, free_space, hold_folder, hold_own_program, hold_program, make_private_folder, open_to_vanish,
+    outlast_exit, take_turn, vanish_after_exit,
+};
+#[cfg(windows)]
 pub use libraries::only_system_libraries;
 #[cfg(windows)]
 pub use motion::animations;
 #[cfg(windows)]
-pub use owner::{computer, is_private, session};
+pub use owner::{Others, computer, is_private, others, session};
+#[cfg(windows)]
+pub use registry::{
+    Hive, Raw, announce_associations, has_key, remove_empty_user_key, remove_user_value, set_user_value,
+    value,
+};
+#[cfg(windows)]
+pub use shortcut::{shortcut_target, write_shortcut};
 #[cfg(windows)]
 pub use title_bar::{Area, Hover, TitleBar, Zones};
 #[cfg(windows)]
-pub use trash::{erase_file, has_other_name, recycle, restore, show_in_folder};
+pub use trash::{erase_file, has_other_name, recycle, restore, show_in_folder, unlock_file};
