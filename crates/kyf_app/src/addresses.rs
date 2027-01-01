@@ -9,9 +9,10 @@
 //!   plusieurs switchs, un nom qui dit « VIP » ou « VRRP », un cluster ou un conteneur et leur hôte ;
 //! - la même adresse privée dans deux réseaux que seul l'extérieur relie, ou que rien ne relie : deux sites ;
 //! - une adresse IPv4 publique notée aussi sur la box, le routeur ou le pare-feu qui la porte pour un autre ;
+//! - un port coupé : il ne répond pas ;
 //! - ce qui n'est pas à nous : Internet, un opérateur, un site distant.
 
-use kyf_model::{Device, Document, Interface, Medium, ObjectId, PortNature, fold};
+use kyf_model::{Device, Document, End, Interface, Link, Medium, ObjectId, PortNature, fold};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -23,11 +24,16 @@ const SHARED: [&str; 9] = [
     "hsrp",
     "glbp",
     "carp",
-    "cluster",
+    "virtual",
     "virtuel",
     "virtuelle",
     "anycast",
 ];
+
+/// Ce que dit le nom de plusieurs équipements dessinés en un seul. La panne de l'un n'est pas celle de tous, et leur adresse est à tous.
+const TOGETHER: [&str; 7] = ["pile", "stack", "cluster", "vss", "chassis", "ha", "paire"];
+/// Les ports qui unissent une paire, quand leur câble ne le dit pas.
+const PAIRING: [&str; 3] = ["ha", "heartbeat", "failover"];
 
 /// Une adresse lue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -216,6 +222,26 @@ impl AddressBook {
         self.find_others(device, port, text).unwrap_or_default()
     }
 
+    /// Un autre port du même équipement qui a déjà cette adresse. Ni l'adresse de gestion, souvent celle d'un port, ni un port du même
+    /// agrégat ne comptent.
+    pub fn other_port(&self, device: &ObjectId, port: &ObjectId, text: &str) -> Option<ObjectId> {
+        let address = host(text)?;
+        let own = self.document.device(device)?;
+        let me = own.interfaces.iter().find(|other| other.id == *port)?;
+        let mut aggregates = self.document.aggregates().iter();
+        let bundle = aggregates.find(|one| one.device == *device && one.members.contains(port));
+        let is_same = |other: &&Interface| {
+            other.id != *port
+                && is_own(other)
+                && other.address.as_deref().and_then(host) == Some(address)
+                && !bundle.is_some_and(|bundle| bundle.members.contains(&other.id))
+        };
+        if !is_own(me) {
+            return None;
+        }
+        own.interfaces.iter().find(is_same).map(|other| other.id.clone())
+    }
+
     fn find_others(&self, device: &ObjectId, port: Option<&ObjectId>, text: &str) -> Option<Vec<ObjectId>> {
         let address = host(text)?;
         let rank = self.document.rank(device)?;
@@ -239,10 +265,10 @@ impl AddressBook {
         places.insert(places.partition_point(|place| *place < me), me);
         let mut groups = self.networks_of(address, &places).into_iter();
         let group = groups.find(|group| group.contains(&me))?;
-        let mine = self.class(me);
+        let mine = self.class(me, address);
         let mut others: Vec<usize> = group
             .into_iter()
-            .filter(|place| self.class(*place).clashes(&mine, address))
+            .filter(|place| self.class(*place, address).clashes(&mine, address))
             .map(|place| place.device)
             .collect();
         others.dedup();
@@ -267,7 +293,7 @@ impl AddressBook {
     /// Ceux d'un même réseau qui en gênent au moins un autre. Se compte, sans les comparer deux à deux : ils peuvent être des
     /// milliers.
     fn at_fault(&self, address: IpAddr, group: &[Place]) -> Vec<Place> {
-        let classes: Vec<Class> = group.iter().map(|place| self.class(*place)).collect();
+        let classes: Vec<Class> = group.iter().map(|place| self.class(*place, address)).collect();
         // Une passerelle ne gêne que ce qui n'en est pas une.
         let (mut any, mut plain) = (Tally::default(), Tally::default());
         for class in classes.iter().filter(|class| !class.is_carrier(address)) {
@@ -286,15 +312,22 @@ impl AddressBook {
             .collect()
     }
 
-    fn class(&self, place: Place) -> Class {
+    fn class(&self, place: Place, address: IpAddr) -> Class {
         let device = &self.document.devices()[place.device];
+        let is_gateway = |port: &Interface| port.nature == PortNature::Vlan;
+        // Un switch se gère souvent par l'adresse d'un de ses VLAN.
+        let has_gateway = || {
+            let mut ports = device
+                .interfaces
+                .iter()
+                .filter(|port| is_gateway(port) && is_own(port));
+            ports.any(|port| port.address.as_deref().and_then(host) == Some(address))
+        };
         let name = fold(device.name.trim());
         Class {
             pair: self.pairs[place.device],
             name: (!name.is_empty()).then(|| format!("{} {name}", device.kind)),
-            is_gateway: self
-                .port(place)
-                .is_some_and(|port| port.nature == PortNature::Vlan),
+            is_gateway: self.port(place).map_or_else(has_gateway, is_gateway),
             is_edge: is_edge(device),
         }
     }
@@ -377,12 +410,32 @@ fn may_clash(device: &Device) -> bool {
         &*device.kind,
         "cluster-virtualisation" | "cluster-kubernetes" | "compose" | "conteneur" | "baie"
     );
-    !is_group && !is_outside(device) && !says(&device.name, &SHARED)
+    !is_group && !is_outside(device) && !says(&device.name, &SHARED) && !is_together(device)
 }
 
-/// Faux pour une interface dont l'adresse est partagée exprès.
+/// Faux pour une interface dont l'adresse est partagée exprès, ou qui ne répond pas.
 fn is_own(port: &Interface) -> bool {
-    port.nature != PortNature::Loopback && !says(&port.name, &SHARED)
+    let is_shared =
+        port.nature == PortNature::Loopback || says(&port.name, &SHARED) || says(&port.name, &TOGETHER);
+    !port.disabled && !is_shared
+}
+
+/// Vrai si son nom dit qu'il en représente plusieurs.
+pub(crate) fn is_together(device: &Device) -> bool {
+    says(&device.name, &TOGETHER)
+}
+
+/// Vrai si ce câble unit ses deux bouts en un ensemble de haute disponibilité : par son type, ou par le nom de ses deux ports.
+pub(crate) fn is_pairing(document: &Document, link: &Link) -> bool {
+    let says_so = |end: &End| {
+        let mut ports = document
+            .device(&end.device)
+            .into_iter()
+            .flat_map(|device| &device.interfaces);
+        let port = ports.find(|port| Some(&port.id) == end.interface.as_ref());
+        port.is_some_and(|port| says(&port.name, &PAIRING))
+    };
+    link.medium == Medium::HighAvailability || says_so(&link.a) && says_so(&link.b)
 }
 
 /// Vrai pour ce qui n'est pas à nous : Internet, un opérateur, un site distant, un nuage.
@@ -417,7 +470,7 @@ fn is_private(address: IpAddr) -> bool {
 }
 
 /// Vrai si l'un des mots de ce nom est dans `words`, sans casse ni accents : « VIP-1 » et « vip2 » disent « vip ».
-pub(crate) fn says(name: &str, words: &[&str]) -> bool {
+fn says(name: &str, words: &[&str]) -> bool {
     let name = fold(name);
     let mut own = name.split(|sign: char| !sign.is_alphanumeric());
     own.any(|word| words.contains(&word.trim_end_matches(|sign: char| sign.is_ascii_digit())))
@@ -439,7 +492,7 @@ fn ties(document: &Document) -> (Vec<Option<usize>>, Vec<usize>) {
         if !outside.contains(&a) && !outside.contains(&b) {
             networks.join(a, b);
         }
-        if link.medium == Medium::HighAvailability {
+        if is_pairing(document, link) {
             pairs.join(a, b);
         }
     }

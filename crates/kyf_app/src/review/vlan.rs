@@ -1,7 +1,7 @@
 //! Un câble dont les deux bouts n'ont pas les mêmes VLAN.
 //!
 //! La règle ne lit que ce qui est écrit, et se tait :
-//! - si un bout n'a aucun VLAN noté, ou un trunk sans liste, ou « 1-4094 » : c'est un oubli, ou « tous » ;
+//! - si un bout n'a aucun VLAN noté, ou un trunk sans liste, ou « 1-4094 », ou « 2-1001 » : c'est un oubli, ou « tous » ;
 //! - si le VLAN non tagué n'est noté que d'un côté, même quand l'autre a ce VLAN dans ses tagués ;
 //! - si une liste nomme aussi son VLAN non tagué : certains switchs l'écrivent ainsi ;
 //! - si un poste, un serveur ou une borne reçoit plus de VLAN qu'il n'en emploie, ou si le VLAN d'un téléphone lui arrive tagué ;
@@ -15,7 +15,7 @@ use kyf_model::{
     Aggregate, Device, Document, End, Interface, Link, Medium, ObjectId, PortMode, PortNature, PortVlans,
     VlanId, VlanList, one_line,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Morceaux d'une liste écrits dans une phrase, au plus.
 const SHOWN: usize = 8;
@@ -30,6 +30,7 @@ pub(super) fn find(document: &Document) -> Vec<Finding> {
     let mut found: Vec<Finding> = Vec::new();
     // Les câbles d'un même agrégat disent la même chose.
     let mut known: HashMap<(Owner<'_>, Owner<'_>, String), usize> = HashMap::new();
+    let mut used: HashSet<String> = HashSet::new();
     for link in document.links() {
         let sides = reader.side(link, &link.a).zip(reader.side(link, &link.b));
         let Some((mut a, mut b)) = sides else { continue };
@@ -50,8 +51,17 @@ pub(super) fn find(document: &Document) -> Vec<Finding> {
         let mut devices = vec![a.device, b.device];
         devices.sort_by_key(|device| document.rank(&device.id));
         devices.dedup_by_key(|device| &device.id);
+        // Un agrégat garde son point quand on lui retire un câble. Face à des ports seuls, il peut en avoir plusieurs.
+        let mut id = match (a.aggregate, b.aggregate) {
+            (None, None) => format!("vlan:{}", link.id),
+            _ => format!("vlan:{}+{}", written(a.owner()), written(b.owner())),
+        };
+        if used.contains(&id) {
+            id = format!("{id}+{}", link.id);
+        }
+        used.insert(id.clone());
         found.push(Finding {
-            id: format!("vlan:{}", link.id),
+            id,
             rule: Rule::VlanMismatch,
             title: format!("Lien « {} » : VLAN différents aux extrémités", ends(&a, &b)),
             reason,
@@ -60,6 +70,13 @@ pub(super) fn find(document: &Document) -> Vec<Finding> {
         });
     }
     found
+}
+
+fn written((device, aggregate): Owner<'_>) -> String {
+    match aggregate {
+        Some(aggregate) => format!("{device}/{aggregate}"),
+        None => device.to_string(),
+    }
 }
 
 /// Un bout de câble dont les VLAN se comparent.
@@ -83,9 +100,13 @@ impl<'a> Side<'a> {
         Some(one_line(own)).filter(|name| !name.trim().is_empty())
     }
 
-    /// Vrai s'il est fait pour passer tout ce qu'il reçoit.
+    /// Vrai s'il est fait pour passer tout ce qu'il reçoit. Un répartiteur de charge n'en prend que ce qu'il emploie.
     fn relays(&self) -> bool {
-        part(self.device) == Part::Network
+        let is_end = matches!(
+            &*self.device.kind,
+            "repartiteur" | "controleur-wifi" | "passerelle-vpn"
+        );
+        part(self.device) == Part::Network && !is_end
     }
 
     /// Ses VLAN tagués. Ils ne comptent pas en accès.
@@ -161,7 +182,12 @@ fn compare(a: &Side<'_>, b: &Side<'_>) -> Option<String> {
         let lost = lost(a, b, &Set::new(of_a), &Set::new(of_b)).ranges();
         if !lost.is_empty() {
             faults.push(format!(
-                "Tagués {} d'un côté, {} de l'autre : le trafic {} se perd.",
+                "{} {} d'un côté, {} de l'autre : le trafic {} se perd.",
+                if of_a.to_string().contains([',', '-']) {
+                    "Tagués"
+                } else {
+                    "Tagué"
+                },
                 shortened(&of_a.to_string()),
                 shortened(&of_b.to_string()),
                 of_vlans(&lost)
@@ -173,11 +199,23 @@ fn compare(a: &Side<'_>, b: &Side<'_>) -> Option<String> {
         && !gets_tagged(a, b)
         && !gets_tagged(b, a)
     {
-        faults.push(format!(
-            "Non tagué {of_a} d'un côté, {of_b} de l'autre : les deux VLAN se mélangent."
-        ));
+        match (a.relays(), b.relays()) {
+            (true, true) => faults.push(format!(
+                "Non tagué {of_a} d'un côté, {of_b} de l'autre : les deux VLAN se mélangent."
+            )),
+            (false, true) => faults.push(stray(a, of_a, of_b)),
+            (true, false) => faults.push(stray(b, of_b, of_a)),
+            // Entre deux bouts, rien ne regarde le numéro.
+            (false, false) => {}
+        }
     }
     (!faults.is_empty()).then(|| faults.join(" "))
+}
+
+/// Un bout qui attend un VLAN et en reçoit un autre : il y est seul, rien ne se mélange.
+fn stray(host: &Side<'_>, own: VlanId, got: VlanId) -> String {
+    let host = name(host.device);
+    format!("Non tagué {own} sur {host}, {got} en face : il se retrouve dans le VLAN {got}.")
 }
 
 /// Vrai si `host` est au bout, et que son seul VLAN lui arrive tagué : un téléphone, une caméra.
@@ -262,9 +300,9 @@ impl Set {
         }
     }
 
-    /// « Tous » : `1-4094`, ou `2-4094`.
+    /// « Tous » : `1-4094`, ou ce qu'un switch en écrit, sans ceux qu'il se réserve : `2-1001`, `1-3967,4048-4093`.
     fn is_all(&self) -> bool {
-        (2..=VlanId::MAX).all(|vlan| self.holds(vlan))
+        (2..=1_001).all(|vlan| self.holds(vlan))
     }
 
     /// Ses morceaux, dans l'ordre.
