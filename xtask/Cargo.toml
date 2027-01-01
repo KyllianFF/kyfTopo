@@ -17,5 +17,6 @@ kyf_layout.workspace = true
 kyf_model.workspace = true
 kyf_render.workspace = true
 kyf_scene.workspace = true
+resvg.workspace = true
 serde.workspace = true
 serde_json.workspace = true
