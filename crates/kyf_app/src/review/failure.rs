@@ -39,7 +39,7 @@ pub(super) fn find(document: &Document) -> (Vec<Finding>, Outages) {
     let served = wires.served(&sources);
     let mut network = ranks
         .clone()
-        .filter(|rank| served[*rank] && parts[*rank] == Part::Network);
+        .filter(|rank| served[*rank] && wires.relays[*rank] && parts[*rank] == Part::Network);
     if network.next().is_none() {
         return (Vec::new(), Outages::Unlinked);
     }

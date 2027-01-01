@@ -96,6 +96,11 @@ fn la_revue_dit_si_les_pannes_sont_verifiees() {
     for cables in ["I-a", "I-O1", "I-a F1-S1 S1-b"] {
         assert_eq!(of(cables), Outages::Unlinked, "{cables}");
     }
+    // Un répartiteur, une passerelle ou un contrôleur ne fait pas passer le réseau : rien derrière n'est examiné.
+    for own in ["R1", "V1", "W1"] {
+        let cables = format!("I-{own} {own}-C1 C1-S1 C1-S2");
+        assert_eq!(of(&cables), Outages::Unlinked, "{cables}");
+    }
     // Une console ne porte pas le réseau.
     let (devices, mut links) = network(STAR);
     links[0].medium = Medium::Console;
@@ -538,7 +543,7 @@ fn retirer_un_equipement_donne_le_meme_compte() {
             Link::new(id(&format!("l{rank}")), a, b, Medium::Copper)
         });
         let found = whole(Document::new("Essai", devices.clone(), links.collect()).unwrap());
-        let serves = (0..count).any(|rank| served[rank] && (is_network(rank) || is(rank, "repartiteur")));
+        let serves = (0..count).any(|rank| served[rank] && is_network(rank));
         let outages = match serves {
             true => Outages::Checked,
             false if sources.is_empty() => Outages::NoInternet,
