@@ -71,10 +71,10 @@ impl Checker {
         self.found.as_ref().map(|(_, review)| Arc::clone(review))
     }
 
-    /// Vrai si ce qui se montre date d'avant le dernier changement.
-    pub fn is_stale(&self) -> bool {
-        let found = self.found.as_ref().zip(self.seen);
-        found.is_some_and(|((version, _), seen)| *version != seen.version)
+    /// Vrai si ce qui se montre date d'avant le dernier changement. `now` : la version du document à cet instant.
+    /// Il a pu changer depuis le début de l'image.
+    pub fn is_stale(&self, now: Version) -> bool {
+        self.found.as_ref().is_some_and(|(version, _)| *version != now)
     }
 
     /// Vrai si le calcul de ce document a échoué.
