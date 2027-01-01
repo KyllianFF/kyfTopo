@@ -4,12 +4,21 @@ use crate::{id, play};
 use kyf_app::details::Field;
 use kyf_app::files;
 use kyf_app::session::{Refused, Session};
-use kyf_edit::{Command, DeviceSetting, LinkSetting, PortSetting, VlanSetting};
-use kyf_model::{CableShape, DeviceSize, PortMode, Speed, VlanId};
+use kyf_edit::{Command, DeviceSetting, LinkSetting, PortSetting, ViewSetting, VlanSetting};
+use kyf_model::{CableShape, DeviceSize, LabelSettings, PortMode, Speed, VlanId, VlanLabels};
 
 const WITNESS: &[u8] = include_bytes!("../../../../testdata/format/format-1.kyftopo");
 const WORDS: &[u8] = include_bytes!("../../../../testdata/format/mots-inconnus.kyftopo");
 const NEWER: &[u8] = include_bytes!("../../../../testdata/format/plus-recent.kyftopo");
+
+/// Rien ne s'écrit que les noms.
+const NOTHING: LabelSettings = LabelSettings {
+    ports: false,
+    vlans: VlanLabels::Hidden,
+    addresses: false,
+    bundle_speeds: false,
+    compact: true,
+};
 
 fn save(session: &Session) -> Vec<u8> {
     session.saving().bytes(None).unwrap()
@@ -87,6 +96,9 @@ fn settings() -> Vec<Command> {
         link(LinkSetting::OwnShape(Some(CableShape::Angled))),
         link(LinkSetting::OwnShape(None)),
         link(LinkSetting::Speed(None)),
+        Command::SetView(ViewSetting::Shape(CableShape::Straight)),
+        Command::SetView(ViewSetting::Labels(NOTHING)),
+        Command::SetView(ViewSetting::Labels(LabelSettings::default())),
     ]
 }
 
@@ -144,6 +156,8 @@ fn un_mot_inconnu_part_avec_le_choix_et_revient_en_annulant() {
                 setting: LinkSetting::OwnShape(Some(CableShape::Straight)),
             },
         ),
+        ("spline", Command::SetView(ViewSetting::Shape(CableShape::Curved))),
+        ("colors", Command::SetView(ViewSetting::Labels(NOTHING))),
     ] {
         let mut session = reopen(WORDS);
         let words = [word.trim_matches('"'), "dynamic", "ghost"];
@@ -152,6 +166,22 @@ fn un_mot_inconnu_part_avec_le_choix_et_revient_en_annulant() {
         assert_eq!(words.map(|word| count(&session, word)), [0, 1, 1], "{word}");
         assert_eq!(reopen(&save(&session)).document(), session.document());
         assert!(session.undo().unwrap());
+        assert!(save(&session) == first, "{word}");
+    }
+    // Passer par un autre choix, puis revenir à la valeur habituelle : le mot ne revient pas avec elle.
+    let shape = |shape| Command::SetView(ViewSetting::Shape(shape));
+    let labels = |labels| Command::SetView(ViewSetting::Labels(labels));
+    for (word, [other, usual]) in [
+        ("spline", [CableShape::Curved, CableShape::Straight].map(shape)),
+        ("colors", [NOTHING, LabelSettings::default()].map(labels)),
+    ] {
+        let mut session = reopen(WORDS);
+        let start = session.document().clone();
+        play(&mut session, &other);
+        play(&mut session, &usual);
+        assert_eq!(*session.document(), start, "{word}");
+        assert_eq!(count(&session, word), 0, "{word}");
+        assert!(session.undo().unwrap() && session.undo().unwrap());
         assert!(save(&session) == first, "{word}");
     }
     // Un mot inconnu se lit comme la valeur habituelle : la choisir ne change rien, et le mot reste.

@@ -325,6 +325,19 @@ fn un_nom_ne_peut_pas_ajouter_de_balise() {
     assert!(to_png(&scene, &view(1.0), SIZE, Theme::Light).is_ok());
 }
 
+/// « 10.0.0.1 » écrit après un signe qui inverse se lirait à l'envers, et entraînerait les textes voisins.
+#[test]
+fn un_svg_n_a_pas_de_signe_qui_inverse_le_sens() {
+    let signs = ('\u{202a}'..='\u{202e}').chain('\u{2066}'..='\u{2069}');
+    let name: String = signs.clone().flat_map(|sign| ['a', sign]).collect();
+    let scene = Scene {
+        items: vec![label(&name, 100.0)],
+    };
+    let svg = to_svg(&scene, &view(1.0), SIZE, Theme::Light);
+    assert!(svg.contains(">aaaaaaaaa</text>"));
+    assert!(signs.clone().all(|sign| !svg.contains(sign)));
+}
+
 #[test]
 fn chaque_dessin_du_catalogue_laisse_une_trace() {
     for theme in [Theme::Light, Theme::Dark] {

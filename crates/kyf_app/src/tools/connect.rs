@@ -302,13 +302,24 @@ impl Cable {
                 to: plug,
             };
             let (link, side, arrival) = (link.clone(), *side, asked.device.clone());
+            // L'agrégat de ce bout : son rang, qui le distingue d'un autre du même nom, et son nom.
+            let bundle = |session: &Session| {
+                let own = end(session.link(&link)?, side);
+                let (rank, group) = kyf_edit::aggregate_of(session.document(), own)?;
+                Some((rank, group.name.clone()))
+            };
+            let before = bundle(session);
             let (report, vlans) = replug(&command, &link, side, session)?;
+            let after = bundle(session);
+            let name = |bundle: &Option<(usize, String)>| {
+                let changed = bundle.clone().filter(|_| before != after);
+                changed.map(|(_, name)| name)
+            };
+            let (left, joined) = (name(&before), name(&after));
+            let notice = texts::reconnected(left.as_deref(), joined.as_deref());
             session.select_only([link]);
             session.move_keyboard(&arrival);
-            return Ok((
-                true,
-                report.map(|_| texts::with_vlans(texts::reconnected(), vlans)),
-            ));
+            return Ok((true, report.map(|_| texts::with_vlans(notice, vlans))));
         }
         let Some(from) = &self.from else {
             let kind = match &plug.port {

@@ -181,5 +181,13 @@ fn part(device: &Device) -> Part {
     }
 }
 
+/// Vrai pour un équipement réseau qui se pose à côté du chemin : il prend ce qu'il emploie, et ne fait pas passer le reste.
+fn is_aside(device: &Device) -> bool {
+    matches!(
+        &*device.kind,
+        "repartiteur" | "controleur-wifi" | "passerelle-vpn"
+    )
+}
+
 #[cfg(test)]
 mod tests;

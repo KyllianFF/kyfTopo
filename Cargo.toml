@@ -34,6 +34,8 @@ skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 base64 = "0.23.0"
 # Lire le XML d'un fichier draw.io, et vérifier les dessins du catalogue. Il refuse les DTD. Déjà amené par resvg.
 roxmltree = "0.21.3"
+# Écrire un PNG bande par bande, sans garder toute l'image en mémoire. Déjà amené par resvg, à la même version.
+png = "0.18.1"
 
 # L'empreinte d'un fichier : reconnaître qu'un autre programme l'a changé.
 sha2 = { version = "0.11.3", default-features = false }

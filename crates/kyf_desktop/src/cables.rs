@@ -1,11 +1,14 @@
 //! Le menu des câbles, chacun avec son trait, et la barre d'un câble choisi (planche 2B).
 
+mod bundle;
+
 use crate::bar::drop_down;
 use crate::theme::{self, Palette, TEXT, regular, shadow, strong};
 use crate::widgets::{
     Button, GAP, Glyph, HEIGHT, ISLAND_PAD, Line, Look, RULE, bound, menu_title, panel_frame, rule, strip,
     strip_width, written,
 };
+use bundle::{LIST, List};
 use eframe::egui::{
     self, Color32, Event, EventFilter, FocusDirection, Id, Key, Painter, PointerButton, Popup, Pos2, Rect,
     Response, ScrollArea, Sense, Shape, Stroke, Ui, accesskit::Role, pos2, vec2,
@@ -13,7 +16,7 @@ use eframe::egui::{
 use kyf_app::model::{CableShape, Document, Link, Medium, ObjectId};
 use kyf_app::session::{Beside, Session};
 use kyf_app::texts::{self, AUTOMATIC, MEDIA};
-use kyf_app::{LinkSetting, Side, bundle_of, medium_stroke};
+use kyf_app::{LinkSetting, Side, medium_stroke};
 
 /// Largeur du menu des câbles, et de la liste des types.
 const MENU: f32 = 280.0;
@@ -127,12 +130,16 @@ pub fn dashed(painter: &Painter, ends: &[Pos2; 2], line: Stroke, dashes: &[f32])
     painter.extend(shapes);
 }
 
-/// La barre d'un câble choisi. Un câble seul y montre le port de ses deux bouts (planche 2F).
+/// La barre d'un câble choisi. Un câble seul y montre le port de ses deux bouts, un faisceau ouvre leur liste (planche 2F).
 #[derive(Default)]
 pub struct CableBar {
     near: Beside,
-    /// Les boutons des deux ports à la dernière image, et la place de la barre.
-    ports: Option<([Id; 2], Rect)>,
+    /// Sa place, qu'elle se voie ou que le menu des ports la cache.
+    place: Option<Rect>,
+    /// Les boutons des deux ports ; pour un faisceau, celui de leur liste. Aucun si la barre ne s'est pas montrée.
+    ports: Vec<Id>,
+    /// Les ports d'un faisceau.
+    list: List,
     /// Le dernier bouton de port a été appuyé au clavier.
     by_key: bool,
     /// Le clavier y revient d'un menu où son cadre ne se voyait pas : il attend une flèche ou Tab.
@@ -147,27 +154,36 @@ struct End<'a> {
     shown: String,
     /// Ce que dit le lecteur d'écran, et la bulle.
     spoken: String,
-    /// Dans un agrégat, il ne change pas de port.
-    is_bundled: bool,
+}
+
+/// Le nom de l'équipement de ce bout, et celui de son port s'il en a un.
+fn end_names<'a>(document: &'a Document, end: &kyf_app::model::End) -> (&'a str, Option<&'a str>) {
+    let device = document.device(&end.device);
+    let mut ports = device.into_iter().flat_map(|device| &device.interfaces);
+    let port = ports.find(|port| Some(&port.id) == end.interface.as_ref());
+    (
+        device.map_or("", |device| &*device.name),
+        port.map(|port| &*port.name),
+    )
+}
+
+/// Ce texte, s'il a sa place. Trop long, il perd son début : le numéro d'un port est à la fin.
+fn tail(text: &str, fits: impl Fn(&str) -> bool) -> String {
+    let (mut shown, mut left) = (text.to_owned(), text.chars());
+    while !fits(&shown) && left.next().is_some() {
+        shown = format!("…{}", left.as_str());
+    }
+    shown
 }
 
 impl<'a> End<'a> {
     fn new(document: &'a Document, end: &kyf_app::model::End) -> Self {
-        let device = document.device(&end.device);
-        let mut ports = device.into_iter().flat_map(|device| &device.interfaces);
-        let port = ports.find(|port| Some(&port.id) == end.interface.as_ref());
-        let port = port.map(|port| &*port.name);
-        let device = device.map_or("", |device| &*device.name);
-        let bundle = bundle_of(document, end);
+        let (device, port) = end_names(document, end);
         Self {
             device: texts::named(device),
             port: texts::port_name(port),
             shown: String::new(),
-            spoken: bundle.map_or_else(
-                || texts::port_of(device, port),
-                |bundle| texts::port_bundled(port.unwrap_or_default(), bundle).to_string(),
-            ),
-            is_bundled: bundle.is_some(),
+            spoken: texts::port_of(device, port),
         }
     }
 }
@@ -209,7 +225,7 @@ impl<'a> Ends<'a> {
         own
     }
 
-    /// Écrit les ports dans cette largeur. Trop long, un nom perd son début : son numéro est à la fin.
+    /// Écrit les ports dans cette largeur.
     fn shorten(&mut self, ui: &Ui, most: f32) {
         let fits = |text: &str| {
             let text = ui
@@ -218,26 +234,18 @@ impl<'a> Ends<'a> {
             text.size().x <= most
         };
         for end in &mut self.ends {
-            end.shown = end.port.to_owned();
-            let mut left = end.port.chars();
-            while !fits(&end.shown) && left.next().is_some() {
-                end.shown = format!("…{}", left.as_str());
-            }
+            end.shown = tail(end.port, fits);
         }
     }
 
     fn button(&self, rank: usize) -> Button<'_> {
         let end = &self.ends[rank];
-        let button = Button::text(&end.spoken, Look::Framed)
+        Button::text(&end.spoken, Look::Framed)
             .shows(&end.shown)
             .strong()
             .tight(self.is_double)
-            .tip(&end.spoken);
-        if end.is_bundled {
-            button.enabled(false)
-        } else {
-            button.opens_list()
-        }
+            .tip(&end.spoken)
+            .opens_list()
     }
 
     /// La largeur de cette rangée, marges de la barre comprises.
@@ -270,30 +278,54 @@ impl<'a> Ends<'a> {
                 room,
             );
             let is_open = open == Some(side);
-            let button = self.button(rank).open(is_open).rings(rings);
-            let button = if self.ends[rank].is_bundled {
-                button
-            } else {
-                button.expands(is_open)
-            };
+            let button = self.button(rank).open(is_open).expands(is_open).rings(rings);
             button.show(ui, palette)
         })
     }
 }
 
+/// Ce que la barre montre des ports : les deux d'un câble, ou combien de câbles a le faisceau.
+enum Plugs<'a> {
+    Ends(Ends<'a>),
+    Bundle { name: String, is_double: bool },
+}
+
+impl Plugs<'_> {
+    fn is_double(&self) -> bool {
+        match self {
+            Self::Ends(ends) => ends.is_double,
+            Self::Bundle { is_double, .. } => *is_double,
+        }
+    }
+
+    fn width(&self, ui: &Ui) -> f32 {
+        match self {
+            Self::Ends(ends) => ends.width(ui),
+            Self::Bundle { name, .. } => strip_width(ui, [Some(&list_button(name))].into_iter()),
+        }
+    }
+}
+
+/// « 2 câbles ».
+fn list_button(name: &str) -> Button<'_> {
+    Button::text(name, Look::Framed).strong().opens_list().tip(LIST)
+}
+
 impl CableBar {
     /// La pose près du milieu du câble, ou de ce qui s'en voit, sans cacher ses bouts. `free` : ce que les barres laissent du plan.
-    /// `open` : le bout dont les ports se montrent.
+    /// `open` : le bout dont les ports se montrent, et vrai si leur menu couperait la barre en deux : elle attend alors qu'il se ferme. La
+    /// liste d'un faisceau l'attend toujours.
     pub fn show(
         &mut self,
         ui: &Ui,
         palette: &Palette,
         session: &Session,
         (corner, free): (Pos2, Rect),
-        open: Option<Side>,
+        open: Option<(Side, bool)>,
     ) -> Option<Change> {
-        self.ports = None;
-        let links = session.chosen_cables()?;
+        self.place = None;
+        let links = session.chosen_cables().unwrap_or_default();
+        self.list.keep_for(session.selection());
         let first = *links.first()?;
         let inside = free.translate(-corner.to_vec2());
         let point = |pos: Pos2| kyf_scene::Point::new(f64::from(pos.x), f64::from(pos.y));
@@ -316,34 +348,40 @@ impl CableBar {
         let remove = Button::glyph("Retirer le câble", Glyph::Trash).tip("Retirer le câble (Suppr)");
         let all = [Some(&kind), Some(&angle), Some(&remove)];
         let size = vec2(strip_width(ui, all.into_iter()), HEIGHT + 2.0 * ISLAND_PAD);
-        // Une rangée ; si elle ne tient pas ou cache quelque chose, deux ; puis deux plus étroites, les noms coupés. Les ports d'un
-        // faisceau n'ont pas de place ici.
+        // Une rangée ; si elle ne tient pas ou cache quelque chose, deux ; puis deux plus étroites, les noms coupés.
         let usual = (free.width(), NAME.0);
         let mut ways: Vec<_> = [(false, usual), (true, usual), (true, (size.x, SHORT))]
             .into_iter()
-            .filter(|_| links.len() == 1)
             .map(|(is_double, room)| {
-                let ends = Ends::new(ui, session, first, is_double, room);
-                let width = ends.width(ui);
+                let plugs = if links.len() == 1 {
+                    Plugs::Ends(Ends::new(ui, session, first, is_double, room))
+                } else {
+                    let name = texts::cables(links.len());
+                    Plugs::Bundle { name, is_double }
+                };
+                let width = plugs.width(ui);
                 let size = if is_double {
                     vec2(width.max(size.x), size.y + ROWS + HEIGHT)
                 } else {
                     // Le filet prend la place des marges de l'une des deux rangées.
                     vec2(width + size.x - 2.0 * ISLAND_PAD + RULE + 2.0 * GAP, size.y)
                 };
-                (Some(ends), size)
+                (plugs, size)
             })
             .collect();
-        if ways.is_empty() {
-            ways.push((None, size));
-        }
         let ids: Vec<_> = links.iter().map(|link| &link.id).collect();
         let sizes: Vec<_> = ways.iter().map(|(_, size)| point(size.to_pos2())).collect();
         let (at, rank) = self.near.find(session, &ids, &sizes, &inside)?;
-        let (ends, size) = ways.swap_remove(rank);
+        let (shown, size) = ways.swap_remove(rank);
         let at = corner + vec2(at.x as f32, at.y as f32);
+        let place = Rect::from_min_size(at, size);
+        self.place = Some(place);
+        if open.is_some_and(|(_, is_cut)| is_cut) {
+            return None;
+        }
+        let open = open.map(|(side, _)| side);
         self.is_quiet &= !ui.input(|input| input.events.iter().any(moves_keyboard));
-        let mut change = None;
+        let (mut change, mut takes_over) = (None, false);
         egui::Area::new(Id::unique("Câble choisi"))
             .accessible_name("Câble choisi")
             .role(Role::Group)
@@ -351,21 +389,37 @@ impl CableBar {
             .fade_in(false)
             .show(ui.ctx(), |ui| {
                 let mut stops = Vec::new();
-                let mut plugs = |ui: &mut Ui, change: &mut Option<Change>| {
-                    let ends = ends.as_ref()?;
-                    let buttons = ends.show(ui, palette, open, !self.is_quiet);
-                    let place = Rect::from_min_size(at, size);
-                    self.ports = Some(([buttons[0].id, buttons[1].id], place));
-                    for (button, side) in buttons.iter().zip([Side::Source, Side::Destination]) {
-                        if button.clicked() {
-                            self.by_key = !button.clicked_by(PointerButton::Primary);
-                            *change = Some(Change::Port(first.id.clone(), side));
+                let list = &mut self.list;
+                let mut plugs = |ui: &mut Ui, change: &mut Option<Change>| match &shown {
+                    Plugs::Ends(ends) => {
+                        let buttons = ends.show(ui, palette, open, !self.is_quiet);
+                        for (button, side) in buttons.iter().zip([Side::Source, Side::Destination]) {
+                            if button.clicked() {
+                                self.by_key = !button.clicked_by(PointerButton::Primary);
+                                *change = Some(Change::Port(first.id.clone(), side));
+                            }
                         }
+                        self.ports = buttons.iter().map(|button| button.id).collect();
+                        buttons.to_vec()
                     }
-                    Some(buttons)
+                    Plugs::Bundle { name, .. } => {
+                        // Le menu des ports prend la place de la liste.
+                        let is_open = list.is_open() && open.is_none();
+                        let button = list_button(name).open(is_open).expands(is_open);
+                        let button = button.rings(!self.is_quiet).show(ui, palette);
+                        if button.clicked() && open.is_some() {
+                            *change = Some(Change::Leave);
+                        } else if button.clicked() {
+                            list.toggle(&links, !button.clicked_by(PointerButton::Primary));
+                        }
+                        self.ports = vec![button.id];
+                        vec![button]
+                    }
                 };
+                let takes_over = &mut takes_over;
                 let others = |ui: &mut Ui, change: &mut Option<Change>| {
                     let kind = kind.show(ui, palette);
+                    *takes_over |= kind.clicked();
                     let list = Popup::default_response_id(&kind);
                     if kind.clicked() && open.is_some() {
                         *change = Some(Change::Leave);
@@ -400,10 +454,10 @@ impl CableBar {
                     [kind, angle, remove]
                 };
                 panel_frame(palette).shadow(shadow(palette)).show(ui, |ui| {
-                    if ends.as_ref().is_some_and(|ends| ends.is_double) {
+                    if shown.is_double() {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.vertical(|ui| {
-                            stops.extend(strip(ui, |ui| plugs(ui, &mut change)).into_iter().flatten());
+                            stops.extend(strip(ui, |ui| plugs(ui, &mut change)));
                             let line = vec2(size.x - 2.0 * ISLAND_PAD, ROWS);
                             let (line, _) = ui.allocate_exact_size(line, Sense::hover());
                             let line = Rect::from_center_size(line.center(), vec2(line.width(), 1.0));
@@ -412,40 +466,76 @@ impl CableBar {
                         });
                     } else {
                         strip(ui, |ui| {
-                            if let Some(buttons) = plugs(ui, &mut change) {
-                                stops.extend(buttons);
-                                rule(ui, palette);
-                            }
+                            stops.extend(plugs(ui, &mut change));
+                            rule(ui, palette);
                             stops.extend(others(ui, &mut change));
                         });
                     }
                 });
                 bound(ui);
-                walk(ui, &stops);
+                walk(ui, &stops, 1);
             });
+        if takes_over {
+            self.list.close();
+        }
+        if self.list.is_open() && open.is_none() {
+            let places = (corner, free, place);
+            let asked = self
+                .list
+                .show(ui, palette, (session, &links), places, !self.is_quiet);
+            if let Some((asked, by_key)) = asked {
+                self.by_key = by_key;
+                change = Some(asked);
+            }
+        }
         change
     }
 
-    /// Où elle est, si elle montre des ports.
+    /// Où elle est, même si le menu des ports la cache.
     pub fn place(&self) -> Option<Rect> {
-        self.ports.map(|(_, place)| place)
+        self.place
+    }
+
+    /// Ferme la liste des ports d'un faisceau. `keyboard` : ce qui avait le clavier ; si c'était elle, il revient au bouton qui l'ouvre.
+    /// Faux si elle était fermée.
+    pub fn close_list(&mut self, ctx: &egui::Context, keyboard: Option<Id>) -> bool {
+        let was_open = self.list.is_open();
+        let had_keyboard = keyboard.is_some_and(|id| self.list.holds(id) || self.ports.contains(&id));
+        self.list.close();
+        if let Some(button) = self.ports.first().filter(|_| was_open && had_keyboard) {
+            ctx.memory_mut(|memory| memory.request_focus(*button));
+        }
+        if was_open {
+            ctx.request_repaint();
+        }
+        was_open
     }
 
     /// Rend le clavier au bouton de ce bout, une fois ses ports cachés. `rings` : le cadre du clavier se voyait dans leur menu. Faux si la
     /// barre ne se voit pas.
-    pub fn take_keyboard(&mut self, ui: &Ui, side: Side, rings: bool) -> bool {
-        let Some((ports, _)) = self.ports else {
-            return false;
-        };
-        ui.memory_mut(|memory| memory.request_focus(ports[usize::from(side == Side::Destination)]));
+    pub fn take_keyboard(&mut self, ui: &Ui, (link, side): (&ObjectId, Side), rings: bool) -> bool {
+        // La liste revient avec sa barre, une fois le tracé refait.
+        if !self.list.take_keyboard(link, side) {
+            if self.place.is_none() {
+                return false;
+            }
+            let Some(button) = self
+                .ports
+                .get(usize::from(side == Side::Destination))
+                .or(self.ports.first())
+            else {
+                return false;
+            };
+            ui.memory_mut(|memory| memory.request_focus(*button));
+        }
         self.is_quiet = !rings && !self.by_key;
         ui.ctx().request_repaint();
         true
     }
 }
 
-/// Le sens d'une flèche dans la barre : plus loin, ou en arrière.
-fn way(event: &Event) -> isize {
+/// Le sens d'une flèche parmi des boutons rangés sur tant de colonnes : plus loin, ou en arrière.
+fn way(event: &Event, columns: isize) -> isize {
     match event {
         Event::Key {
             key,
@@ -453,8 +543,10 @@ fn way(event: &Event) -> isize {
             modifiers,
             ..
         } if modifiers.is_none() => match key {
-            Key::ArrowRight | Key::ArrowDown => 1,
-            Key::ArrowLeft | Key::ArrowUp => -1,
+            Key::ArrowRight => 1,
+            Key::ArrowLeft => -1,
+            Key::ArrowDown => columns,
+            Key::ArrowUp => -columns,
             _ => 0,
         },
         _ => 0,
@@ -471,16 +563,15 @@ fn moves_keyboard(event: &Event) -> bool {
             ..
         }
     );
-    is_tab || way(event) != 0
+    is_tab || way(event, 1) != 0
 }
 
-/// Les flèches vont d'un bouton à l'autre, sans sortir de la barre.
-fn walk(ui: &Ui, stops: &[Response]) {
-    let Some(own) = stops.iter().position(Response::has_focus) else {
-        return;
-    };
-    let by: isize = ui.input(|input| input.events.iter().map(way).sum());
-    let next = own.saturating_add_signed(by).min(stops.len() - 1);
+/// Les flèches vont d'un bouton à l'autre, sans sortir du groupe. Rend celui où va le clavier.
+fn walk<'a>(ui: &Ui, stops: &'a [Response], columns: isize) -> Option<&'a Response> {
+    let own = stops.iter().position(Response::has_focus)?;
+    let by: isize = ui.input(|input| input.events.iter().map(|event| way(event, columns)).sum());
+    let next = own.checked_add_signed(by).filter(|next| *next < stops.len());
+    let next = next.unwrap_or(own);
     let filter = EventFilter {
         horizontal_arrows: true,
         vertical_arrows: true,
@@ -494,4 +585,5 @@ fn walk(ui: &Ui, stops: &[Response]) {
             memory.request_focus(stops[next].id);
         }
     });
+    (by != 0).then(|| &stops[next])
 }

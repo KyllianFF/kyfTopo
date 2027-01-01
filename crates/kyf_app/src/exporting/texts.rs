@@ -1,7 +1,7 @@
 //! Les phrases de l'export. « Ceci change » vient du compte rendu de ce qui écrit : ce qui n'arrive pas ne se dit pas.
 
 use super::mask::{Hidden, Left};
-use super::{Format, Unmade, Unwritten};
+use super::{Format, MAX_SIDE, Unmade, Unwritten};
 use crate::file_texts::{self, Asked, Button, Phrase};
 use crate::files::{Failure, shown_name};
 use crate::texts::{Notice, count};
@@ -14,8 +14,15 @@ pub const TITLE: &str = "Exporter le schéma";
 pub const FORMAT: &str = "Format";
 /// Au-dessus de l'image.
 pub const PREVIEW: &str = "Aperçu";
-/// Au-dessus des valeurs que l'on peut masquer.
-pub const SHOWS: &str = "Ce fichier montre";
+/// Au-dessus des valeurs que l'on peut masquer. Un fichier de kyfTopo a aussi ce que son plan ne montre pas.
+pub fn shows(format: Format) -> &'static str {
+    match format {
+        Format::Kyftopo => "Ce fichier contient",
+        _ => "Ce fichier montre",
+    }
+}
+/// Dans « Dans ce fichier », en premier, quand son plan cache des adresses.
+pub const HIDDEN: &str = "les adresses, que le plan ne montre pas";
 /// La case de chacune.
 pub const HIDE: &str = "Masquer";
 /// Continuer.
@@ -24,6 +31,12 @@ pub const CHOOSE: &str = "Choisir le dossier…";
 pub const CANCEL: &str = "Annuler";
 /// Dans le message de la fin.
 pub const REVEAL: &str = "Ouvrir le dossier";
+/// Devant les fonds d'une image.
+pub const BACKDROP: &str = "Fond";
+/// Ce qu'une image portera plus tard.
+pub const LATER: [&str; 2] = ["Cartouche", "Légende"];
+/// Pendant qu'une grande image se dessine.
+pub const PREPARING: &str = "Préparation…";
 /// Pendant l'écriture.
 pub const WRITING: &str = "Écriture du fichier…";
 /// Au-dessus de l'image, quand le plan n'y tient pas.
@@ -50,8 +63,8 @@ pub const FORMATS: [(&str, &str, Option<Format>); 6] = [
         "Expérimental. À retoucher dans Visio.",
         Some(Format::Visio),
     ),
-    ("Image SVG", "Nette à toute taille.", None),
-    ("Image PNG", "Pour un message ou un document.", None),
+    ("Image SVG", "Nette à toute taille.", Some(Format::Svg)),
+    ("Image PNG", "Pour un message ou un document.", Some(Format::Png)),
     ("PDF", "Une page par feuille.", None),
 ];
 
@@ -61,6 +74,7 @@ pub fn change(format: Format) -> &'static str {
         Format::Kyftopo => "Dans ce fichier\u{a0}:",
         Format::DrawIo => "Dans draw.io, ceci change\u{a0}:",
         Format::Visio => "Dans Visio, ceci change\u{a0}:",
+        Format::Svg | Format::Png => "Dans cette image\u{a0}:",
     }
 }
 
@@ -85,9 +99,12 @@ pub fn names(number: usize) -> String {
     many(number, "nom d'équipement", "noms d'équipements")
 }
 
-/// Ce qu'il faut savoir d'un fichier de kyfTopo.
-pub(super) fn kept(is_masked: bool, has_more: bool) -> Vec<String> {
+/// Ce qu'il faut savoir d'un fichier de kyfTopo. `hides` : il a des adresses que son plan ne montre pas.
+pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool) -> Vec<String> {
     let mut all = Vec::new();
+    if hides {
+        all.push(HIDDEN.to_owned());
+    }
     if is_masked {
         all.push(
             "les valeurs masquées sont remplacées pour de bon\u{a0}: le rouvrir ne les rend pas".to_owned(),
@@ -134,6 +151,48 @@ pub(super) fn changes(report: &Report) -> Vec<String> {
     all.extend(own);
     if shown.vlans > 0 {
         all.push("une légende des VLAN s'ajoute sous le plan".to_owned());
+    }
+    all
+}
+
+/// Ce qu'il faut savoir d'une image. `pixels` : la taille d'un PNG, et vrai si elle a été réduite. `waiting` : les étiquettes qui n'ont pas
+/// trouvé leur place.
+pub(super) fn pictured(
+    pixels: Option<((u32, u32), bool)>,
+    is_readable: bool,
+    has_ports: bool,
+    waiting: usize,
+) -> Vec<String> {
+    let mut all = Vec::new();
+    match pixels {
+        Some(((width, height), is_reduced)) => {
+            let size = format!("{} × {} pixels", count(width as usize), count(height as usize));
+            all.push(if is_reduced {
+                format!(
+                    "{size}\u{a0}: réduite pour tenir dans {} de côté",
+                    count(MAX_SIDE as usize)
+                )
+            } else {
+                size
+            });
+        }
+        None => all.push("les textes se cherchent et se copient".to_owned()),
+    }
+    if !is_readable {
+        all.push("à cette taille, les noms ne se liront pas\u{a0}: l'image SVG reste nette".to_owned());
+    }
+    if has_ports {
+        all.push(
+            "ni ports ni débits au bout des câbles\u{a0}: le plan ne les écrit qu'à partir de 150\u{a0}%"
+                .to_owned(),
+        );
+    }
+    if waiting > 0 {
+        all.push(many(
+            waiting,
+            "étiquette sans place sur le plan n'y est pas",
+            "étiquettes sans place sur le plan n'y sont pas",
+        ));
     }
     all
 }
@@ -245,7 +304,7 @@ pub fn left_aloud(all: &[Left]) -> String {
 }
 
 /// Sous les cases, dès que l'une est cochée : ce qui n'est pas masqué. `names` : de quoi des noms restent, « de ports ».
-pub(super) fn stays(title: &str, names: &[&str], has_addresses: bool) -> String {
+pub(super) fn stays(title: &str, names: &[&str], has_numbers: bool, has_addresses: bool) -> String {
     let title = title.trim();
     let mut all = Vec::new();
     if !title.is_empty() {
@@ -254,6 +313,9 @@ pub(super) fn stays(title: &str, names: &[&str], has_addresses: bool) -> String 
     all.push("le nom du fichier".to_owned());
     if !names.is_empty() {
         all.push(format!("les noms {}", listed(names, true)));
+    }
+    if has_numbers {
+        all.push("les numéros de VLAN".to_owned());
     }
     if has_addresses {
         all.push("les adresses IP".to_owned());
@@ -291,6 +353,10 @@ pub fn unmade(why: &Unmade) -> String {
         Unmade::Write(error) => error.code(),
         Unmade::Format(error) => error.code(),
         Unmade::Model(error) => error.code(),
+        Unmade::Empty => return "Rien à exporter\u{a0}: le schéma est vide.".to_owned(),
+        Unmade::Image(code) => code,
+        // Personne ne l'attend plus.
+        Unmade::Stopped => return String::new(),
         Unmade::Crash => Failure::Crash.code(),
     };
     format!("Ce schéma ne peut pas s'exporter dans ce format ({code}). Il n'a pas changé.")

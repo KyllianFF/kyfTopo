@@ -30,6 +30,8 @@ mod importing;
 mod kept;
 #[path = "questions.rs"]
 mod questions;
+#[path = "settings.rs"]
+mod settings;
 #[path = "title.rs"]
 mod title;
 
@@ -176,6 +178,8 @@ enum Lag {
     None,
     Recents,
     Drafts,
+    /// Les fichiers enregistrés.
+    Saves,
 }
 
 /// Le vrai disque, que l'essai peut retenir ou couper, et qui note ce qu'on lui demande. Coupé, il n'écrit plus et ne range rien : il
@@ -236,7 +240,7 @@ impl Store for Gate {
         }
         let (is_slow, lag) = (self.slow.load(Ordering::Relaxed), *self.lags.lock().unwrap());
         let waits = |reply: &Reply| match reply {
-            Reply::File(..) => is_slow,
+            Reply::File(_, reply) => is_slow || lag == Lag::Saves && matches!(reply, FileReply::Saved(..)),
             Reply::Shelf(ShelfReply::Recents(_) | ShelfReply::Finished(..) | ShelfReply::Moved(_)) => {
                 lag == Lag::Recents
             }

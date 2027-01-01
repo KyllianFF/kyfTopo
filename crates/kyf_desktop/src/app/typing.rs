@@ -179,7 +179,7 @@ impl App {
             self.lose(details::not_kept(&typed.text), typed);
             return false;
         }
-        if self.session().is_read_only() {
+        if !self.session().changes() {
             self.lose(details::not_kept_read_only(&typed.text), typed);
             return false;
         }

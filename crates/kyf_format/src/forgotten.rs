@@ -18,7 +18,8 @@ struct Lost {
 /// L'objet qui portait un mot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Owner {
-    object: ObjectId,
+    /// `None` : le document, et `within` dit lequel de ses réglages.
+    object: Option<ObjectId>,
     /// Une de ses interfaces.
     port: Option<ObjectId>,
     /// Un objet qu'il contient, comme `vlans`.
@@ -61,7 +62,7 @@ impl Kept {
         for (before, after) in both(&patch.aggregates) {
             let mode = |vlans: &Option<_>| vlans.as_ref().map(|vlans: &kyf_model::PortVlans| vlans.mode);
             let owner = Owner {
-                object: before.id.clone(),
+                object: Some(before.id.clone()),
                 port: None,
                 within: Some("vlans"),
             };
@@ -71,12 +72,26 @@ impl Kept {
                 &mut all,
             );
         }
+        if let Some((before, after)) = patch.settings.as_deref() {
+            let (shape, vlans) = (
+                before.cabling.shape != after.cabling.shape,
+                before.labels.vlans != after.labels.vlans,
+            );
+            for (within, change) in [("cabling", ("shape", shape)), ("labels", ("vlans", vlans))] {
+                let owner = Owner {
+                    object: None,
+                    port: None,
+                    within: Some(within),
+                };
+                self.note(&owner, &[change], &mut all);
+            }
+        }
         all
     }
 
     fn device_words(&self, before: &Device, after: &Device, all: &mut Forgotten) {
         let mut owner = Owner {
-            object: before.id.clone(),
+            object: Some(before.id.clone()),
             port: None,
             within: None,
         };
@@ -105,7 +120,7 @@ impl Kept {
 
     fn link_words(&self, before: &Link, after: &Link, all: &mut Forgotten) {
         let owner = Owner {
-            object: before.id.clone(),
+            object: Some(before.id.clone()),
             port: None,
             within: None,
         };
@@ -149,9 +164,16 @@ impl Kept {
     }
 
     fn extra(&self, owner: &Owner) -> Option<&Extra> {
+        let Some(object) = &owner.object else {
+            return match owner.within {
+                Some("cabling") => Some(&self.cabling),
+                Some("labels") => Some(&self.labels),
+                _ => None,
+            };
+        };
         let extra = match &owner.port {
-            Some(port) => self.port(&owner.object, port),
-            None => self.objects.get(&owner.object),
+            Some(port) => self.port(object, port),
+            None => self.objects.get(object),
         }?;
         match owner.within {
             Some(key) => extra.nested(key),
@@ -160,9 +182,16 @@ impl Kept {
     }
 
     fn extra_mut(&mut self, owner: &Owner) -> Option<&mut Extra> {
+        let Some(object) = &owner.object else {
+            return match owner.within {
+                Some("cabling") => Some(&mut self.cabling),
+                Some("labels") => Some(&mut self.labels),
+                _ => None,
+            };
+        };
         let extra = match &owner.port {
-            Some(port) => self.ports.get_mut(&owner.object)?.get_mut(port),
-            None => self.objects.get_mut(&owner.object),
+            Some(port) => self.ports.get_mut(object)?.get_mut(port),
+            None => self.objects.get_mut(object),
         }?;
         match owner.within {
             Some(key) => extra.nested_mut(key),

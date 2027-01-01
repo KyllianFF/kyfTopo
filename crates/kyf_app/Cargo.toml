@@ -11,10 +11,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-# Rend aussi un schéma en SVG et en PNG. La fenêtre ne l'emploie pas encore : seuls ses essais s'en servent.
-export = ["dep:kyf_render"]
-
 [dependencies]
 kyf_model.workspace = true
 kyf_scene.workspace = true
@@ -23,15 +19,20 @@ kyf_edit.workspace = true
 kyf_exchange.workspace = true
 kyf_format.workspace = true
 kyf_layout.workspace = true
+# Le schéma en image, SVG ou PNG.
+kyf_render.workspace = true
 # Ses mots (causes, empreintes, rythme) pour décider, et ses écritures pour les deux fils.
 kyf_storage.workspace = true
 # La fiche d'une copie de reprise.
 serde.workspace = true
 serde_json.workspace = true
-kyf_render = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Les nombres des témoins se comparent au dernier chiffre près.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 # Un essai cherche les valeurs masquées dans chaque fichier exporté, décompressé.
 flate2.workspace = true
+# Et les relit : les pixels d'un PNG, les textes d'un SVG.
+base64.workspace = true
+png.workspace = true
+roxmltree.workspace = true

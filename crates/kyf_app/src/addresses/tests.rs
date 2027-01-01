@@ -236,6 +236,22 @@ fn une_adresse_partagee_expres_ne_compte_pas() {
     assert_eq!((named("HA", "HA"), named("ha1", "HA-A")), (0, 0));
     assert_eq!((named("HA", "port2"), named("LAN", "port2")), (1, 1));
 
+    // Une pile dessinée en deux switchs. Ces lettres au milieu d'un mot ne disent rien.
+    for (a, b) in [
+        ("Stack1", "Stack2"),
+        ("Pile 1", "pile 2"),
+        ("StackPort1/1", "StackPort2/1"),
+        ("IRF-Port1", "IRF-Port2"),
+        ("VSL", "vsl 2"),
+        ("Sync", "pfsync0"),
+    ] {
+        assert_eq!(named(a, b), 0, "{a} {b}");
+    }
+    for name in ["async", "compile", "Haut 1", "empile2", "synchro"] {
+        assert_eq!(named(name, name), 1, "{name}");
+    }
+    assert_eq!(named("Stack1", "1/25"), 1);
+
     let gateways = |nature, name: &str| {
         let devices = ["SW-1", "SW-2"]
             .map(|own| with_port(device("switch-coeur", own, ""), name, nature, "10.0.10.1/24"));
@@ -476,6 +492,50 @@ fn on_demande_qui_a_deja_une_adresse() {
     assert!(ask("PC-999", None, "10.0.10.101").is_empty());
 }
 
+/// Le lien de haute disponibilité passe souvent par un switch : chacun garde son port pour le dire.
+#[test]
+fn une_paire_reliee_par_un_switch_partage_son_adresse() {
+    let port = |mut device: Device, name: &str, disabled: bool| {
+        device.interfaces.push(Interface {
+            disabled,
+            ..Interface::new(id(name), name)
+        });
+        device
+    };
+    let through = |kinds: [&str; 2], ports: [&str; 2], disabled: bool| {
+        let [a, b] = [("FW-1", 0), ("FW-2", 1)]
+            .map(|(name, rank)| port(device(kinds[rank], name, "10.0.0.1"), ports[rank], disabled));
+        let mut links = vec![cable("FW-1", "SW"), cable("FW-2", "SW")];
+        for (link, name) in links.iter_mut().zip(ports) {
+            link.a.interface = Some(id(name));
+        }
+        clashes(&book(vec![a, b, device("switch", "SW", "10.0.0.2")], links)).len()
+    };
+    let firewalls = ["pare-feu", "pare-feu"];
+    assert_eq!(through(firewalls, ["HA1", "HA2"], false), 0);
+    assert_eq!(through(firewalls, ["heartbeat", "pfsync0"], false), 0);
+    assert_eq!(through(firewalls, ["HA1", "port2"], false), 1);
+    // Une pile ne passe pas par un switch, et un port coupé ne sert à rien.
+    assert_eq!(through(firewalls, ["Stack1", "Stack2"], false), 1);
+    assert_eq!(through(firewalls, ["HA1", "HA2"], true), 1);
+    assert_eq!(through(["pare-feu", "routeur"], ["HA1", "HA2"], false), 1);
+
+    // Un pare-feu qui a déjà son double n'en a pas un autre ailleurs.
+    let names = ["FW-1", "FW-2", "FW-3", "FW-4"];
+    let addresses = ["10.0.0.1", "", "10.0.0.1", ""];
+    let devices = names.into_iter().zip(addresses);
+    let mut devices: Vec<Device> = devices
+        .map(|(name, address)| port(device("pare-feu", name, address), "HA1", false))
+        .collect();
+    devices.push(device("switch", "SW", ""));
+    let mut links = vec![cable("FW-1", "FW-2"), cable("FW-3", "FW-4")];
+    for link in &mut links {
+        (link.a.interface, link.b.interface) = (Some(id("HA1")), Some(id("HA1")));
+    }
+    links.extend(names.map(|name| cable(name, "SW")));
+    assert_eq!(clashes(&book(devices, links)), [["FW-1", "FW-3"]]);
+}
+
 /// Au hasard : le compte rapide dit la même chose que la règle, deux à deux.
 #[test]
 fn le_compte_et_la_regle_disent_la_meme_chose() {
@@ -499,7 +559,8 @@ fn le_compte_et_la_regle_disent_la_meme_chose() {
                 own.name = ["A", "B", "C", "D", ""][roll(5) as usize].to_owned();
                 let nature = [PortNature::Vlan, PortNature::Physical][roll(2) as usize];
                 if roll(2) == 0 {
-                    own = with_port(own, "p", nature, texts[roll(4) as usize]);
+                    let name = ["p", "HA"][roll(2) as usize];
+                    own = with_port(own, name, nature, texts[roll(4) as usize]);
                 }
                 own
             })

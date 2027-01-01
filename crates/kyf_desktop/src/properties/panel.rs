@@ -228,7 +228,7 @@ impl Properties {
         let button = button.show(&mut child, palette);
         self.own.push(button.id);
         drop_down(&button, palette, MORE, |ui| {
-            let is_ready = !see.session.is_read_only();
+            let is_ready = see.session.changes();
             let text = if own.locked {
                 "Déverrouiller sa place"
             } else {
@@ -400,7 +400,7 @@ impl Properties {
             let margin = egui::Margin::symmetric(BODY_PAD.x as i8 - 1, BODY_PAD.y as i8);
             egui::Frame::new().inner_margin(margin).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                if see.session.is_read_only() {
+                if !see.session.changes() {
                     Note::new(Tone::Locked, details::READ_ONLY.to_owned()).show(ui, see.palette);
                     ui.add_space(ROWS);
                 }
@@ -438,7 +438,7 @@ impl Properties {
         ui.add_space(UNDER_LABEL);
         let chosen = details::SIZES.iter().position(|(size, _)| *size == own.size);
         let parts = details::SIZES.map(|(_, name)| name);
-        let is_ready = !see.session.is_read_only();
+        let is_ready = see.session.changes();
         let what = (details::SIZE, Id::unique("Taille d'un équipement"));
         let asked = choice(ui, see.palette, what, &parts, chosen, is_ready, &mut self.own);
         let asked = asked.and_then(|rank| details::SIZES.get(rank));
@@ -518,7 +518,7 @@ impl Properties {
         if enters {
             self.enters = None;
         }
-        if see.session.is_read_only() {
+        if !see.session.changes() {
             if enters {
                 enter_field(ui, id, row.value, true);
             }
