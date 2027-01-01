@@ -1,8 +1,8 @@
 //! Un champ où l'on tape : ce que vaut son texte.
 
 use super::inventory::{self, Day, NoDay};
-use super::{at_most, quoted};
-use kyf_edit::{Command, Detail, DeviceText, LinkSetting, PortSetting, VlanSetting};
+use super::{PortEnd, at_most, quoted, voice};
+use kyf_edit::{Command, Detail, DeviceText, LinkSetting, PortSetting, VlanChoice, VlanSetting};
 use kyf_model::{
     Color, MAX_NAME, MAX_SHORT_TEXT, MAX_VLAN_RANGES, ObjectId, Speed, VlanId, VlanList, one_line,
 };
@@ -32,8 +32,16 @@ pub enum Field {
     PortUntagged(ObjectId),
     /// Ses VLAN tagués, ou ceux de son agrégat.
     PortTagged(ObjectId),
+    /// Son VLAN voix, ou celui de son agrégat.
+    PortVoice(ObjectId),
+    /// Le VLAN voix d'un câble, et les ports où il s'écrit.
+    Voice(Arc<[PortEnd]>),
     /// Le VLAN d'accès à donner à tous ces ports. Tant que l'on tape, la liste est vide : le choix peut encore changer.
     PortsAccess(Arc<[ObjectId]>),
+    /// Le VLAN voix à leur donner avec lui. Seul, il ne s'écrit pas : voir [`Field::with_voice`].
+    PortsVoice(Arc<[ObjectId]>),
+    /// Les deux d'un seul pas. Le second est ce qui est tapé pour la voix : vide, elle reste.
+    PortsBoth(Arc<[ObjectId]>, String),
     /// Les VLAN tagués à donner à tous ces ports.
     PortsTrunk(Arc<[ObjectId]>),
     /// Le nom de cet agrégat.
@@ -60,7 +68,8 @@ impl Field {
             Self::PortSpeed(_) => "Débit (Mbit/s)",
             Self::PortUntagged(_) => "VLAN non tagué",
             Self::PortTagged(_) => "VLAN tagués",
-            Self::PortsAccess(_) => "En accès, dans le VLAN",
+            Self::PortVoice(_) | Self::Voice(_) | Self::PortsVoice(_) => super::VOICE,
+            Self::PortsAccess(_) | Self::PortsBoth(..) => "En accès, dans le VLAN",
             Self::PortsTrunk(_) => "En trunk, avec les VLAN",
             Self::BundleName(_) => super::BUNDLE_NAME,
             Self::NewVlan(..) => "Nom du VLAN",
@@ -75,13 +84,33 @@ impl Field {
 
     /// Vrai s'il règle plusieurs ports : il ne s'écrit que sur demande, jamais parce qu'on le quitte.
     pub fn is_shared(&self) -> bool {
-        matches!(self, Self::PortsAccess(_) | Self::PortsTrunk(_))
+        matches!(
+            self,
+            Self::PortsAccess(_) | Self::PortsVoice(_) | Self::PortsBoth(..) | Self::PortsTrunk(_)
+        )
+    }
+
+    /// Vrai si c'est un VLAN voix : il propose ceux du schéma.
+    pub fn is_voice(&self) -> bool {
+        matches!(self, Self::PortVoice(_) | Self::Voice(_) | Self::PortsVoice(_))
+    }
+
+    /// Le VLAN d'accès de ces ports, avec ce qui est tapé pour leur VLAN voix.
+    pub fn with_voice(self, voice: &str) -> Self {
+        match self {
+            Self::PortsAccess(ports) if !one_line(voice).is_empty() => {
+                Self::PortsBoth(ports, voice.to_owned())
+            }
+            own => own,
+        }
     }
 
     /// Ce champ, pour ces ports s'il en règle plusieurs.
     pub fn with_ports(self, ports: &[ObjectId]) -> Self {
         match self {
             Self::PortsAccess(_) => Self::PortsAccess(ports.into()),
+            Self::PortsVoice(_) => Self::PortsVoice(ports.into()),
+            Self::PortsBoth(_, voice) => Self::PortsBoth(ports.into(), voice),
             Self::PortsTrunk(_) => Self::PortsTrunk(ports.into()),
             own => own,
         }
@@ -103,6 +132,7 @@ impl Field {
     fn is_bare(&self, text: &str) -> bool {
         match self {
             Self::Tagged | Self::PortTagged(_) | Self::PortsTrunk(_) => tagged(text) == Ok(None),
+            Self::PortsBoth(_, voice) => one_line(text).is_empty() && one_line(voice).is_empty(),
             _ => one_line(text).is_empty(),
         }
     }
@@ -141,6 +171,10 @@ impl Field {
             | Self::Untagged
             | Self::PortSpeed(_)
             | Self::PortUntagged(_)
+            | Self::PortVoice(_)
+            | Self::Voice(_)
+            | Self::PortsVoice(_)
+            | Self::PortsBoth(..)
             | Self::PortsAccess(_) => 20,
             Self::Detail(text) | Self::Details(text, _) => text.most(),
             // Le plus long morceau est « 1000-4094, ».
@@ -186,6 +220,30 @@ impl Field {
             Self::PortTagged(port) => {
                 port_vlans(std::slice::from_ref(port), VlanSetting::Tagged(tagged(text)?))
             }
+            Self::PortVoice(port) => {
+                port_vlans(std::slice::from_ref(port), VlanSetting::Voice(voice::read(text)?))
+            }
+            Self::Voice(ends) => Command::SetVoice {
+                ends: ends.to_vec(),
+                voice: voice::read(text)?,
+            },
+            Self::PortsVoice(own) => port_vlans(
+                own,
+                VlanSetting::AccessWith {
+                    untagged: VlanChoice::Kept,
+                    voice: voice::choice(text)?,
+                },
+            ),
+            Self::PortsBoth(own, voice) => port_vlans(
+                own,
+                VlanSetting::AccessWith {
+                    untagged: match untagged(text)? {
+                        None => VlanChoice::Kept,
+                        own => VlanChoice::Is(own),
+                    },
+                    voice: voice::choice(voice)?,
+                },
+            ),
             Self::PortsAccess(own) => port_vlans(own, VlanSetting::Access(untagged(text)?)),
             Self::PortsTrunk(own) => port_vlans(own, VlanSetting::Trunk(tagged(text)?)),
             Self::BundleName(bundle) => Command::RenameBundle {
@@ -231,6 +289,8 @@ pub enum FieldError {
     Speed,
     /// Pas un numéro : le morceau fautif, coupé.
     NotVlan(String),
+    /// Une liste, là où il n'en faut qu'un.
+    OnlyOneVlan,
     /// Un numéro hors bornes.
     VlanOutOfRange(String),
     /// Une plage dont la fin vient avant le début.
@@ -253,6 +313,7 @@ impl fmt::Display for FieldError {
         match self {
             Self::Speed => f.write_str("Un nombre de 1 à 10\u{202f}000\u{202f}000."),
             Self::NotVlan(part) => write!(f, "« {part} » n'est pas un numéro de VLAN."),
+            Self::OnlyOneVlan => f.write_str("Un seul numéro ici."),
             Self::VlanOutOfRange(part) => write!(f, "{part} : un VLAN va de 1 à {}.", VlanId::MAX),
             Self::ReversedRange(part) => write!(f, "{part} : la plage est à l'envers."),
             Self::TooManyVlans => write!(f, "{MAX_VLAN_RANGES} numéros ou plages au plus."),
@@ -269,6 +330,7 @@ impl fmt::Debug for FieldError {
         f.write_str(match self {
             Self::Speed => "Speed",
             Self::NotVlan(_) => "NotVlan",
+            Self::OnlyOneVlan => "OnlyOneVlan",
             Self::VlanOutOfRange(_) => "VlanOutOfRange",
             Self::ReversedRange(_) => "ReversedRange",
             Self::TooManyVlans => "TooManyVlans",

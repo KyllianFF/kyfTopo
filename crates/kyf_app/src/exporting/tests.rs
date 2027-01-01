@@ -543,7 +543,8 @@ fn le_vlan_voix_et_le_lacp_perdus_se_disent() {
         let says = |document: &Document| {
             let made = made(document.clone(), format, NOTHING);
             let lacp = made.changes.iter().filter(|line| line.contains("LACP")).count();
-            (made.changes.iter().any(|line| line == texts::NO_VOICE), lacp)
+            let voice = [texts::NO_VOICE, texts::VOICE_ON_PLAN];
+            (made.changes.iter().any(|line| voice.contains(&&**line)), lacp)
         };
         assert_eq!(says(&plain), (false, 0), "{format:?}");
         assert_eq!(says(&with_voice), (true, 0), "{format:?}");
@@ -553,6 +554,46 @@ fn le_vlan_voix_et_le_lacp_perdus_se_disent() {
     }
     let ours = made(with_lacp, Format::Kyftopo, NOTHING);
     assert!(!ours.changes.iter().any(|line| line.contains("LACP")));
+}
+
+/// Le plan écrit « voix 30 » près d'un câble, et le dessin aussi : dire que les VLAN voix n'y sont pas serait faux.
+#[test]
+fn une_etiquette_qui_dit_la_voix_ne_se_dit_pas_perdue() {
+    let plain = telling();
+    let link = &plain.links()[0];
+    let mut devices = plain.devices().to_vec();
+    for end in [&link.a, &link.b] {
+        let owner = devices.iter_mut().find(|own| own.id == end.device).unwrap();
+        let mut ports = owner.interfaces.iter_mut();
+        let port = ports
+            .find(|port| Some(&port.id) == end.interface.as_ref())
+            .unwrap();
+        port.vlans = Some(PortVlans {
+            untagged: VlanId::new(10),
+            voice: VlanId::new(30),
+            ..PortVlans::default()
+        });
+    }
+    for (vlans, is_written) in [(VlanLabels::Modes, true), (VlanLabels::Hidden, false)] {
+        let labels = LabelSettings {
+            vlans,
+            compact: false,
+            ..plain.labels()
+        };
+        let document = Document::new("", devices.clone(), vec![link.clone()])
+            .unwrap()
+            .with_labels(labels);
+        for format in [Format::DrawIo, Format::Visio] {
+            let made = made(document.clone(), format, NOTHING);
+            let says = |text: &str| made.changes.iter().any(|line| line == text);
+            if format == Format::DrawIo {
+                let text = String::from_utf8_lossy(&made.bytes);
+                assert_eq!(text.contains("voix 30"), is_written);
+            }
+            let both = (says(texts::NO_VOICE), says(texts::VOICE_ON_PLAN));
+            assert_eq!(both, (!is_written, is_written), "{format:?} : {:?}", made.changes);
+        }
+    }
 }
 
 /// Un très grand schéma se masque sans faire attendre.

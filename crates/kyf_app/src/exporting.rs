@@ -422,7 +422,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let report = &drawn.report;
             names = report.shown.devices;
             has_numbers = report.shown.numbers > 0;
-            let mut more = told::missing(&drawn.sources);
+            let mut more = told::missing(&drawn.sources, report.shown.voices > 0);
             more.extend(crate::relations::left_out(&drawn.sources));
             // Le document la dit non précisée : ce qui écrit ne peut pas la compter.
             let newer = drawn.count_aggregates(|group| !saving.kept.unknown_negotiation(group).is_empty());

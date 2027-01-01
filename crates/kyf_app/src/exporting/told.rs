@@ -4,11 +4,16 @@ use super::texts;
 use kyf_model::{Document, PortVlans};
 use std::sync::Arc;
 
-/// Ce qu'un dessin d'un autre programme n'a pas. `all` : les pages qu'il montre.
-pub(super) fn missing(all: &[Arc<Document>]) -> Vec<String> {
+/// Ce qu'un dessin d'un autre programme n'a pas. `all` : les pages qu'il montre. `says_voice` : l'une de ses étiquettes dit un VLAN voix.
+pub(super) fn missing(all: &[Arc<Document>], says_voice: bool) -> Vec<String> {
     let found = all.iter().map(|document| found(document));
     let found = found.fold([false; 2], |one, other| [one[0] || other[0], one[1] || other[1]]);
-    let all = found.into_iter().zip([texts::NO_DETAILS, texts::NO_VOICE]);
+    let voice = if says_voice {
+        texts::VOICE_ON_PLAN
+    } else {
+        texts::NO_VOICE
+    };
+    let all = found.into_iter().zip([texts::NO_DETAILS, voice]);
     all.filter(|(is, _)| *is)
         .map(|(_, text)| text.to_owned())
         .collect()

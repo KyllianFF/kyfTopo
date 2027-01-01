@@ -87,6 +87,23 @@ fn la_version_courte_n_a_pas_le_mode() {
         short(access(10)),
         of("Access · U 10", "U 10", Some(Token::VlanBlue))
     );
+    // Le téléphone se dit après ; la couleur reste celle du VLAN du port.
+    let phone = |untagged, voice| PortVlans {
+        voice: vlan(voice),
+        ..access(untagged)
+    };
+    assert_eq!(
+        short(phone(10, 30)),
+        of("Access · U 10 · voix 30", "U 10 · voix 30", Some(Token::VlanBlue))
+    );
+    assert_eq!(short(phone(0, 30)), of("Access · voix 30", "voix 30", None));
+    assert_eq!(short(phone(77, 77)), of("Access · U 77", "U 77", None));
+    // Gardé par un trunk, il n'y compte pas.
+    let kept = PortVlans {
+        voice: vlan(30),
+        ..trunk(0, "20,99")
+    };
+    assert_eq!(short(kept), of("Trunk · T 20,99", "T 20,99", None));
     // Un VLAN que le schéma ne déclare pas n'a pas de couleur.
     assert_eq!(short(access(77)), of("Access · U 77", "U 77", None));
     // Sans VLAN, il ne reste que le mode.

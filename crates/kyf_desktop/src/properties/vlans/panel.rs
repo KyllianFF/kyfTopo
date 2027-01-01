@@ -3,7 +3,7 @@
 //! Un schéma peut avoir des milliers de VLAN : seules les lignes qui se voient se dessinent et vont au lecteur d'écran, avec celle où
 //! s'arrête le clavier.
 
-use super::{Ask, Enter, Form, MOST_DIGITS, Naming, Vlans, searches};
+use super::{Ask, Enter, Form, MOST_DIGITS, Naming, Place, Vlans, searches};
 use crate::catalog::is_repeated;
 use crate::properties::cable::heading;
 use crate::properties::panel::{BODY_PAD, ROWS, See, UNDER_LABEL, is_step};
@@ -501,6 +501,15 @@ impl Vlans {
             inner.add_space(ROWS);
             Note::new(Tone::Plain, place).show(inner, palette);
         }
+        if let Some(parts) = self.place.as_ref().and_then(|(.., own)| own.voice.clone()) {
+            inner.add_space(5.0);
+            let note = Note {
+                tone: Tone::Plain,
+                parts,
+                to: None,
+            };
+            note.show(inner, palette);
+        }
         inner.add_space(ROWS + 2.0);
         let (_, room) = inner.allocate_space(vec2(inner.available_width(), SMALL_HEIGHT));
         // Regarder n'est pas modifier : il reste en lecture seule. C'est la vue qui dit si elle a de quoi montrer.
@@ -547,10 +556,13 @@ impl Vlans {
         let now = see.session.version();
         let known = self.place.as_ref();
         if known.is_none_or(|(own, version, _)| (*own, *version) != (number, now)) {
-            let place = details::vlan_place(see.session.document(), number);
+            let place = Place {
+                cables: details::vlan_place(see.session.document(), number),
+                voice: details::voice_place(see.session.document(), number),
+            };
             self.place = Some((number, now, place));
         }
-        self.place.as_ref().and_then(|(.., place)| place.clone())
+        self.place.as_ref().and_then(|(.., place)| place.cables.clone())
     }
 
     /// Le nom, qui s'écrit par Entrée ou en quittant son champ.

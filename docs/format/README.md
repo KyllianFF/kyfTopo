@@ -321,6 +321,17 @@ Comme un câble, une relation se dessine sur chaque page où ses deux équipemen
 
 Un objet ou un port absent est permis : le point ne s'applique plus.
 
+kyfTopo écrit la règle, deux-points, puis ce qui la faisait parler. **Dans le doute, le point revient** : mieux vaut l'ignorer de nouveau que cacher une panne.
+
+| `rule` | Ses objets | Il revient quand |
+|---|---|---|
+| `panne:12` | L'équipement | Sa panne en coupe plus de 12. Un nombre plus grand que celui des équipements du schéma ne compte pas |
+| `vlan:` et 16 chiffres hexadécimaux | Le câble. Entre deux agrégats, eux deux. Entre un agrégat et des ports seuls, l'agrégat, l'équipement d'en face et le premier câble | Les VLAN d'un bout changent, ou le câble est rebranché ailleurs |
+| `adresse:` et 16 chiffres hexadécimaux | Chaque endroit où l'adresse est écrite | L'adresse change, ou un autre la prend aussi |
+| `negociation:` et 16 chiffres hexadécimaux | Les deux agrégats | La négociation d'un bout change |
+
+Les chiffres sont une empreinte FNV-1a sur 64 bits. Sans rien après la règle, le point n'est pas ignoré : c'est ce qu'écrit un export masqué, car une empreinte laisse retrouver une adresse en les essayant toutes. Renommer, déplacer ou changer de page ne fait pas revenir un point. Ignorer ou reprendre un point enlève les lignes dont un objet n'est plus là.
+
 ## Bornes
 
 | Quoi | Au plus | Au-delà |

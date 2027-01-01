@@ -564,3 +564,25 @@ fn une_perte_ne_se_dit_qu_une_fois() {
         }
     }
 }
+
+/// Un point ignoré suit le fichier masqué sans l'empreinte de ce qui le faisait parler : essayer toutes les adresses la retrouverait.
+#[test]
+fn l_empreinte_d_un_point_ignore_ne_suit_pas_un_fichier_masque() {
+    use crate::review::{Rule, ignored, review};
+    let mut devices = crate::samples::siege().unwrap().devices().to_vec();
+    for device in devices.iter_mut().rev().take(2) {
+        device.address = Some("10.0.10.7/24".to_owned());
+    }
+    let plan = Arc::new(Document::new("Plan", devices, Vec::new()).unwrap());
+    let found = review(&plan).findings;
+    let clash = found.iter().find(|own| own.rule == Rule::SameAddress).unwrap();
+    let mut session = Session::new(Document::clone(&plan));
+    session.play(&ignored::ignore(&plan, clash)).unwrap();
+    let print = session.document().ignored()[0].rule.clone();
+    assert!(print.starts_with("adresse:"));
+    let subject = subject(session.document().clone());
+    for (hidden, stays) in [(NOTHING, true), (NAMES, false), (ADDRESSES, false)] {
+        let made = make(&subject, wish(Format::Kyftopo, hidden)).unwrap_or_else(|why| panic!("{why:?}"));
+        assert_eq!(is_in(&parts_of(&made.bytes), &print), stays);
+    }
+}
