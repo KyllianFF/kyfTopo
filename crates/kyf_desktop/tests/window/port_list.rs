@@ -175,7 +175,7 @@ fn to_top(window: &mut Window) {
     settle(window);
 }
 
-fn check(window: &mut Window, name: &str) {
+pub(crate) fn check(window: &mut Window, name: &str) {
     bring(window, name);
     let place = row(window, name).left_center() + vec2(8.0, 0.0);
     press_at(window, place);

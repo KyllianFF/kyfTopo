@@ -28,8 +28,8 @@ pub use device::{DeviceDetails, PortAddress, address_doubt, device};
 pub use front::{Column, Front, Series, Socket, front};
 pub use inventory::{
     CRITICALITIES, CRITICALITY, DIFFERENT, Day, EMPTY, Known, ONE_BY_ONE, PLACE, STATUS, STATUSES, TOGETHER,
-    Together, also_numbered, common, criticality_name, criticality_of, ended, for_all, hint, known,
-    proposals_said, proposed, proposes, status_name, status_of, text_of, together,
+    Together, also_numbered, common, criticality_name, criticality_of, empty_all, ended, for_all, hint,
+    known, proposals_said, proposed, proposes, status_name, status_of, text_of, together,
 };
 pub use kyf_edit::{Detail, DeviceText};
 pub use port_list::{

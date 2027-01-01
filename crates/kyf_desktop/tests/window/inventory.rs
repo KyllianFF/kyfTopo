@@ -54,6 +54,10 @@ fn together(window: &mut Window, names: &[&str]) {
 /// Ouvre la liste de ce choix, et en prend une ligne.
 #[track_caller]
 fn pick(window: &mut Window, button: &str, line: &str) {
+    // Il a pu défiler hors de la vue : le clavier l'y ramène.
+    window.get_by_role_and_label(Role::Button, button).focus();
+    window.run();
+    settle(window);
     window.get_by_role_and_label(Role::Button, button).click();
     window.run();
     window.get_by_role_and_label(Role::MenuItemRadio, line).click();
@@ -412,6 +416,229 @@ fn la_legende_dit_les_statuts_du_plan() {
     calm(&mut window);
 }
 
+/// Tout ce qui se note en texte.
+const TEXTS: [DeviceText; 10] = [
+    DeviceText::Description,
+    DeviceText::Vendor,
+    DeviceText::Model,
+    DeviceText::Serial,
+    DeviceText::AssetTag,
+    DeviceText::Site,
+    DeviceText::Room,
+    DeviceText::Rack,
+    DeviceText::RackUnit,
+    DeviceText::Warranty,
+];
+
+/// Les champs de texte du tiroir, dans l'ordre.
+fn fields(window: &Window) -> Vec<String> {
+    let nodes = window.root().children_recursive();
+    let all = nodes.filter(|node| {
+        let role = node.accesskit_node().role();
+        matches!(role, Role::TextInput | Role::MultilineTextInput)
+    });
+    all.filter_map(|node| node.accesskit_node().label()).collect()
+}
+
+fn into(window: &mut Window, label: &str) {
+    let node = window.query_all_by_label(label).find(|node| {
+        let role = node.accesskit_node().role();
+        matches!(role, Role::TextInput | Role::MultilineTextInput)
+    });
+    node.unwrap().focus();
+    window.run();
+}
+
+/// À plusieurs, un champ laissé vide ou fait d'espaces n'efface rien : ni quand les valeurs diffèrent, ni quand elles sont les mêmes.
+#[test]
+fn a_plusieurs_un_champ_laisse_vide_n_efface_rien() {
+    let names = ["SW-Core", "SW-Etage1", "SW-Etage2"];
+    let mut window = wide();
+    for text in TEXTS {
+        let value = |end: &str| match text {
+            DeviceText::Warranty => format!("12/03/203{end}"),
+            _ => format!("Essai {end}"),
+        };
+        write(&mut window, &names, text, &value("1"));
+    }
+    for is_mixed in [false, true] {
+        if is_mixed {
+            for text in TEXTS {
+                let value = if text == DeviceText::Warranty {
+                    "13/03/2032"
+                } else {
+                    "Autre"
+                };
+                write(&mut window, &["SW-Core"], text, value);
+            }
+        }
+        let before = window.state().session().document().clone();
+        together(&mut window, &names);
+        let fields = fields(&window);
+        assert_eq!(fields, ["Fabricant", "Site", "Salle", "Baie"]);
+        for field in &fields {
+            for blank in ["", " ", "\u{a0} "] {
+                for leave in [Key::Tab, Key::Enter, Key::F6] {
+                    into(&mut window, field);
+                    retype(&mut window, "x");
+                    key(&mut window, Key::Backspace);
+                    letters(&mut window, blank);
+                    if leave == Key::F6 {
+                        // Un autre choix la quitte aussi.
+                        together(&mut window, &["PC-101", "PC-201"]);
+                        together(&mut window, &names);
+                    } else {
+                        key(&mut window, leave);
+                        key(&mut window, Key::Tab);
+                    }
+                    settle(&mut window);
+                    let now = window.state().session().document();
+                    assert!(
+                        *now == before,
+                        "{field} {blank:?} {leave:?}, différents : {is_mixed}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Effacer pour tous se demande : un bouton à côté du libellé, d'un seul pas, au clavier aussi.
+#[test]
+fn vider_pour_tous_se_demande() {
+    let names = ["SW-Core", "SW-Etage1", "SW-Etage2"];
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = sized(size, Sample::Siege);
+        write(&mut window, &names, DeviceText::Vendor, "Cisco");
+        write(&mut window, &["SW-Core"], DeviceText::Room, "Local A");
+        let before = window.state().session().document().clone();
+        together(&mut window, &names);
+        let empty = |window: &Window, field: &str| {
+            let name = format!("Vider pour les 3 : {field}");
+            window.query_by_role_and_label(Role::Button, &name).is_some()
+        };
+        assert!(empty(&window, "Fabricant") && empty(&window, "Salle"));
+        assert!(!empty(&window, "Site"), "rien à y effacer");
+        for (field, text) in [("Fabricant", DeviceText::Vendor), ("Salle", DeviceText::Room)] {
+            let name = format!("Vider pour les 3 : {field}");
+            window.get_by_role_and_label(Role::Button, &name).focus();
+            window.run();
+            key(&mut window, Key::Space);
+            settle(&mut window);
+            for name in names {
+                assert_eq!(self::text(&window, name, text), "", "{name} {field}");
+            }
+            assert!(!empty(&window, field));
+            assert_eq!(focused(&window).as_deref(), Some(field), "le clavier va au champ");
+            undo(&mut window);
+            assert_eq!(*window.state().session().document(), before, "un seul pas");
+            settle(&mut window);
+        }
+        // Un seul équipement : son champ se vide en le vidant.
+        inventory(&mut window, "SW-Core");
+        let all = window.query_all_by_role(Role::Button);
+        let all: Vec<String> = all.filter_map(|node| node.accesskit_node().label()).collect();
+        assert!(!all.iter().any(|name| name.starts_with("Vider pour")));
+        // Et en lecture seule, rien ne se vide.
+        window.state_mut().session_mut().freeze(true);
+        together(&mut window, &names);
+        assert!(!empty(&window, "Fabricant"));
+    }
+}
+
+fn names_shown(window: &Window) -> Vec<String> {
+    let all = window.root().children_recursive();
+    all.filter_map(|node| node.accesskit_node().label()).collect()
+}
+
+/// Des ports restés choisis ne cachent rien dans un autre onglet : le clavier y mène aussi à la vue.
+#[test]
+fn des_ports_choisis_ne_genent_pas_les_autres_onglets() {
+    let mut window = sized([470.0, 540.0], Sample::Siege);
+    together(&mut window, &["SW-Core"]);
+    tab(&mut window, "Ports");
+    super::port_list::check(&mut window, "1/28");
+    tab(&mut window, "Inventaire");
+    for field in ["Fin de garantie", "Fabricant", "Baie"] {
+        into(&mut window, field);
+        settle(&mut window);
+        let place = window.get_by_role_and_label(Role::TextInput, field).rect();
+        let drawer = area(&window, DRAWER);
+        assert!(
+            drawer.with_min_y(drawer.top() + 90.0).contains_rect(place),
+            "{field} {place:?}"
+        );
+    }
+}
+
+/// Dans la plus petite fenêtre, ce qui prend le clavier vient à la vue : tous les onglets, plusieurs équipements, un câble.
+#[test]
+fn ce_qui_prend_le_clavier_se_voit() {
+    type Open = fn(&mut Window);
+    let open: [(&str, Open); 6] = [
+        ("Général", |window| together(window, &["SW-Core"])),
+        ("Ports", |window| {
+            together(window, &["SW-Core"]);
+            tab(window, "Ports");
+        }),
+        ("Réseau", |window| {
+            together(window, &["SW-Core"]);
+            tab(window, "Réseau");
+        }),
+        ("Inventaire", |window| inventory(window, "SW-Core")),
+        ("plusieurs", |window| together(window, &["SW-Core", "SW-Etage1"])),
+        ("câble", |window| super::cable::cable(window, "SW-Etage1")),
+    ];
+    let mut wrong = Vec::new();
+    for (name, open) in open {
+        for mods in [Modifiers::NONE, Modifiers::SHIFT] {
+            let mut window = sized([470.0, 540.0], Sample::Siege);
+            // Ce qui se trouve déjà dans la fenêtre n'est pas dans le tiroir.
+            let around: Vec<String> = names_shown(&window);
+            open(&mut window);
+            let mut seen = 0;
+            for _ in 0..40 {
+                window.key_press_modifiers(mods, Key::Tab);
+                window.run();
+                settle(&mut window);
+                let drawer = area(&window, DRAWER);
+                let mut nodes = window.root().children_recursive();
+                let Some(node) = nodes.find(|node| node.accesskit_node().is_focused()) else {
+                    break;
+                };
+                let own = node.accesskit_node();
+                let label = own.label().unwrap_or_default();
+                let is_around = ["Câble entre ", "SW-Core, ", "SW-Etage1, "].iter();
+                if around.contains(&label) || is_around.clone().any(|start| label.starts_with(start)) {
+                    continue;
+                }
+                // Entièrement hors de la vue, il n'a même plus de place.
+                if own.raw_bounds().is_none() {
+                    wrong.push(format!("{name} {mods:?} {label} : nulle part"));
+                    continue;
+                }
+                let place = node.rect();
+                seen += 1;
+                let whole = place.height() > drawer.height() - 100.0;
+                // Sous l'en-tête qui reste en haut, il ne se voit pas non plus.
+                let tabs = window.query_all_by_role(Role::Tab).map(|tab| tab.rect());
+                let tabs = tabs
+                    .filter(|tab| drawer.contains_rect(*tab))
+                    .map(|tab| tab.bottom());
+                let top = tabs.fold(drawer.top(), f32::max);
+                let is_head = own.role() == Role::Tab
+                    || ["Fermer les propriétés", "Actions sur l'équipement"].contains(&&*label);
+                let is_hidden = !is_head && place.top() < top - 0.5;
+                if !whole && (!drawer.contains_rect(place) || is_hidden) {
+                    wrong.push(format!("{name} {mods:?} {label} {place:?}"));
+                }
+            }
+            assert!(seen > 3, "{name}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Windows seulement, comme les autres images : le rendu y est logiciel.
 #[cfg(windows)]
 mod images {
@@ -470,7 +697,7 @@ mod images {
         session.zoom_to(0.5, middle);
     }
 
-    const SCENES: [(&str, Act); 9] = [
+    const SCENES: [(&str, Act); 12] = [
         ("1-general", |window| together(window, &["SW-Etage2"])),
         ("2-statut", |window| {
             together(window, &["SW-Etage1"]);
@@ -502,6 +729,20 @@ mod images {
             key(window, Key::Enter);
         }),
         ("9-legende-de-loin", far),
+        ("a-plusieurs-salle", |window| {
+            together(window, &THREE);
+            into(window, "Salle");
+        }),
+        ("b-vider-au-clavier", |window| {
+            together(window, &THREE);
+            let button = "Vider pour les 3 : Salle";
+            window.get_by_role_and_label(Role::Button, button).focus();
+            window.run();
+        }),
+        ("c-garantie-au-clavier", |window| {
+            inventory(window, "SW-Etage2");
+            into(window, "Fin de garantie");
+        }),
     ];
 
     /// Le tiroir se dessine dans la plus petite fenêtre. Si `KYFTOPO_CAPTURES` nomme un dossier, toutes les scènes s'y écrivent, à quatre

@@ -5,7 +5,7 @@ use super::{also_on, quoted};
 use crate::texts::count;
 use kyf_edit::DeviceText;
 use kyf_model::{Criticality, Device, Document, ObjectId, Status, fold};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Le choix du statut.
 pub const STATUS: &str = "Statut";
@@ -49,6 +49,11 @@ const MOST_CITED: usize = 3;
 /// En tête du tiroir de plusieurs équipements.
 pub fn for_all(devices: usize) -> String {
     format!("Ce qui s'écrit ici vaut pour les {}.", count(devices))
+}
+
+/// Le bouton qui efface une valeur pour tous ceux que l'on règle : laisser le champ vide n'efface rien.
+pub fn empty_all(devices: usize) -> String {
+    format!("Vider pour les {}", count(devices))
 }
 
 /// Le nom d'un statut.
@@ -126,11 +131,20 @@ pub fn proposes(text: DeviceText) -> bool {
 
 /// Les valeurs de ce texte dans le schéma, la plus fréquente d'abord. `besides` : ceux que l'on règle n'y comptent pas.
 pub fn known(document: &Document, text: DeviceText, besides: &[ObjectId]) -> Vec<Known> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
+    let besides: HashSet<&ObjectId> = besides.iter().collect();
+    // Chaque texte écrit ne se nettoie qu'une fois : des milliers d'équipements se partagent quelques valeurs.
+    let mut written: HashMap<&str, usize> = HashMap::new();
     for device in document.devices().iter().filter(|own| !besides.contains(&own.id)) {
-        let value = text_of(device, text);
+        let own = device.details.as_deref().map_or("", |details| text.of(details));
+        if !own.is_empty() {
+            *written.entry(own).or_default() += 1;
+        }
+    }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for (own, count) in written {
+        let value = text.clean(own);
         if !value.is_empty() {
-            *counts.entry(value).or_default() += 1;
+            *counts.entry(value).or_default() += count;
         }
     }
     let known = counts.into_iter().map(|(value, count)| Known {

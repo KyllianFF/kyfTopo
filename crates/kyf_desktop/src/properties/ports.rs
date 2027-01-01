@@ -79,6 +79,8 @@ pub(super) struct Ports {
     /// La hauteur de leur bande, si elle reste en haut du tiroir, et si la liste a de quoi défiler pour elle.
     band: f32,
     is_pinned: bool,
+    /// Les rangs de ses boutons et de ses champs dans ce que le tiroir a posé.
+    pub(super) banded: std::ops::Range<usize>,
     slack: bool,
     /// De combien le tiroir défile à l'image suivante.
     pub(super) shift: f32,
@@ -455,7 +457,9 @@ impl Properties {
             child.scope_id().with("fond"),
             Sense::CLICK,
         );
+        let first = self.own.len();
         self.band(&mut child, see, key, seen, asks);
+        self.ports.banded = first..self.own.len();
         let height = child.min_rect().height();
         if (height - slot.height()).abs() > 0.5 && !self.ports.checked.is_empty() {
             self.ports.band = height;
@@ -475,6 +479,18 @@ impl Properties {
             0.0
         } else {
             self.ports.band
+        }
+    }
+
+    /// Ce qu'elle couvre au-dessus de cet objet, de ce rang dans ce que le tiroir a posé. `None` : il est dans la bande, en haut, et se voit
+    /// toujours.
+    pub(super) fn covered_over(&self, rank: usize) -> Option<f32> {
+        match (self.ports.banded.contains(&rank), self.ports.is_pinned) {
+            (true, true) => None,
+            (true, false) => Some(0.0),
+            // Un autre onglet ne la montre pas, même si des ports restent choisis.
+            (false, _) if self.ports.banded.is_empty() => Some(0.0),
+            (false, _) => Some(self.covered()),
         }
     }
 

@@ -345,7 +345,8 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         document.title()
     };
     let has_notes = places.contains(&Place::NoteText);
-    let details = if places.contains(&Place::Details) {
+    // Seul le fichier de kyfTopo les porte tous. Un statut n'est pas un texte : `places` ne le compte pas.
+    let details = if wish.format == Format::Kyftopo {
         told::readable(original)
     } else {
         Vec::new()

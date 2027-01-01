@@ -31,7 +31,7 @@ pub use connect::{Plug, PlugPort, free_name};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use kyf_model::Counted;
-pub use paste::Clip;
+pub use paste::{Clip, Unique};
 pub use port::{port_use, vlan_owner};
 pub use ports::{
     PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, port_of, ports,

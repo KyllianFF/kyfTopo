@@ -3,9 +3,9 @@ use crate::files::open;
 use crate::samples::{Template, bundles, generated, siege, template};
 use kyf_edit::Command;
 use kyf_model::{
-    Aggregate, Cited, Device, DeviceDetails, Document, End, Ignored, Interface, LabelSettings, Link,
-    LinkDetails, Medium, Member, ObjectId, PortDetails, PortVlans, Position, Property, Status, View, Vlan,
-    VlanDetails, VlanId, VlanLabels, noted,
+    Aggregate, Cited, Criticality, Device, DeviceDetails, Document, End, Ignored, Interface, LabelSettings,
+    Link, LinkDetails, Medium, Member, ObjectId, PortDetails, PortVlans, Position, Property, Status, View,
+    Vlan, VlanDetails, VlanId, VlanLabels, noted,
 };
 use std::io::Read as _;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -414,6 +414,13 @@ fn ce_qui_reste_lisible_se_nomme() {
             "{start}, les contacts, les lieux, les liens, les numéros de série, les numéros d'inventaire, les notes d'équipements et de câbles, les fabricants, modèles et systèmes et les autres détails."
         )
     );
+    // Ce qu'il vaut, et s'il est en panne, en disent long aussi.
+    let (short, _) = of(DeviceDetails {
+        status: Status::Down,
+        criticality: Some(Criticality::Critical),
+        ..DeviceDetails::default()
+    });
+    assert_eq!(short, format!("{start}, les statuts et les criticités."));
     // Masqués ou comptés ailleurs.
     let (short, _) = of(DeviceDetails {
         hostname: text(),

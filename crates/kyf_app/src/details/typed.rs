@@ -87,12 +87,23 @@ impl Field {
         }
     }
 
-    /// Vrai si ce texte effacerait les VLAN de plusieurs ports : il n'y a rien à écrire.
+    /// Vrai si ce champ règle plusieurs objets, et que ce texte les effacerait tous : il n'y a rien à écrire. Effacer pour tous se
+    /// demande à part.
     pub fn erases(&self, text: &str) -> bool {
+        (self.is_shared() || self.devices().is_some()) && self.is_bare(text)
+    }
+
+    /// Vrai si quitter ce champ avec ce texte ne change rien. `value` : ce qu'il montrait. Vide parce que deux bouts diffèrent, il le reste
+    /// avec une espace de plus : elle n'efface ni l'un ni l'autre.
+    pub fn keeps(&self, value: &str, text: &str) -> bool {
+        text == value || self.erases(text) || self.is_bare(text) && (self.is_needed() || self.is_bare(value))
+    }
+
+    /// Vrai si ce texte ne dit rien : vide, fait d'espaces, ou, pour une liste de VLAN, de séparateurs.
+    fn is_bare(&self, text: &str) -> bool {
         match self {
-            Self::PortsAccess(_) => untagged(text) == Ok(None),
-            Self::PortsTrunk(_) => tagged(text) == Ok(None),
-            _ => false,
+            Self::Tagged | Self::PortTagged(_) | Self::PortsTrunk(_) => tagged(text) == Ok(None),
+            _ => one_line(text).is_empty(),
         }
     }
 
@@ -190,6 +201,9 @@ impl Field {
                 objects: vec![device],
                 detail: Detail::Text(*own, noted(*own, text)?),
             },
+            Self::Details(_, devices) if self.erases(text) => {
+                return Err(FieldError::Blank(devices.len()));
+            }
             Self::Details(own, devices) => Command::SetDetail {
                 objects: devices.to_vec(),
                 detail: Detail::Text(*own, noted(*own, text)?),
@@ -229,6 +243,8 @@ pub enum FieldError {
     NotADay,
     /// Un jour qui n'existe pas : le 31 février.
     NoSuchDay(String),
+    /// Rien, pour autant d'équipements : vider se demande à part.
+    Blank(usize),
 }
 
 impl fmt::Display for FieldError {
@@ -243,6 +259,7 @@ impl fmt::Display for FieldError {
             Self::TooLong(most) => f.write_str(&at_most(*most)),
             Self::NotADay => f.write_str("Une date : jj/mm/aaaa."),
             Self::NoSuchDay(day) => write!(f, "Le {day} n'existe pas."),
+            Self::Blank(devices) => write!(f, "Pour effacer : « {} ».", inventory::empty_all(*devices)),
         }
     }
 }
@@ -258,6 +275,7 @@ impl fmt::Debug for FieldError {
             Self::TooLong(_) => "TooLong",
             Self::NotADay => "NotADay",
             Self::NoSuchDay(_) => "NoSuchDay",
+            Self::Blank(_) => "Blank",
         })
     }
 }

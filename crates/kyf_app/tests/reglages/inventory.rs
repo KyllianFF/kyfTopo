@@ -1,7 +1,7 @@
 //! L'inventaire d'un équipement, de la saisie au fichier, et retour.
 
 use crate::{device, document, id};
-use kyf_app::details::{self, CRITICALITIES, Detail, DeviceText, Field, STATUSES};
+use kyf_app::details::{self, CRITICALITIES, Detail, DeviceText, Field, FieldError, STATUSES};
 use kyf_app::files;
 use kyf_app::session::{Refused, Session};
 use kyf_edit::{Command, Refusal};
@@ -20,6 +20,39 @@ const TEXTS: [DeviceText; 10] = [
     DeviceText::RackUnit,
     DeviceText::Warranty,
 ];
+
+/// Chaque champ qui règle plusieurs objets, laissé vide ou fait d'espaces, ne change rien ; et ce qu'il montre ne compte pas.
+#[test]
+fn a_plusieurs_un_champ_vide_ne_change_rien() {
+    let all: Arc<[ObjectId]> = [id("sw1"), id("sw2")].into();
+    let mut fields: Vec<Field> = TEXTS.map(|text| Field::Details(text, Arc::clone(&all))).into();
+    fields.extend([
+        Field::PortsAccess(Arc::clone(&all)),
+        Field::PortsTrunk(Arc::clone(&all)),
+    ]);
+    for field in &fields {
+        for blank in ["", " ", "\u{a0}", "\t \u{202f}"] {
+            for shown in ["", "Déjà là"] {
+                assert!(field.keeps(shown, blank), "{field:?} {shown:?} {blank:?}");
+            }
+            assert!(field.erases(blank), "{field:?} {blank:?}");
+            // Et si quelqu'un l'écrivait quand même, c'est refusé : seul « Vider pour les 2 » efface.
+            if matches!(field, Field::Details(..)) {
+                let why = field.command(&id("sw1"), blank).unwrap_err().to_string();
+                assert!(why.contains("Vider pour les 2"), "{why}");
+            }
+        }
+        assert!(!field.keeps("", "12"), "{field:?}");
+    }
+    assert!(Field::PortsTrunk(all).keeps("", " , ;"));
+    // Les deux bouts d'un câble diffèrent : son champ est vide, et le reste. Les mêmes, le vider les efface : ils se voient.
+    for field in [Field::Untagged, Field::Tagged] {
+        assert!(field.keeps("", " ") && !field.keeps("10", ""), "{field:?}");
+    }
+    // Un seul équipement : vider son champ l'efface.
+    assert!(!Field::Detail(DeviceText::Site).keeps("Nantes", ""));
+    assert!(Field::Name.keeps("SW", " "));
+}
 
 /// Ce qui se tape, ou se colle.
 const TYPED: [&str; 9] = [
@@ -79,9 +112,17 @@ fn ce_qui_est_note_survit_au_fichier_et_s_annule() {
                 2 => Field::Detail(text).command(&one, typed),
                 _ => Field::Details(text, Arc::from(some)).command(&one, typed),
             };
-            let Ok(command) = command else {
-                assert_eq!(text, DeviceText::Warranty, "seule une date peut ne pas se lire");
-                continue;
+            let command = match command {
+                Ok(command) => command,
+                // Chez plusieurs, rien n'efface : ce que l'on a tapé était vide.
+                Err(FieldError::Blank(_)) => {
+                    assert!(typed.trim().is_empty(), "{typed:?}");
+                    continue;
+                }
+                Err(_) => {
+                    assert_eq!(text, DeviceText::Warranty, "seule une date peut ne pas se lire");
+                    continue;
+                }
             };
             let before = session.document().clone();
             if session.play(&command).unwrap().is_some() {

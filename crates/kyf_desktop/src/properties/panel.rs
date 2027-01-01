@@ -465,11 +465,48 @@ impl Properties {
                     Note::new(Tone::Locked, details::READ_ONLY.to_owned()).show(ui, see.palette);
                     ui.add_space(ROWS);
                 }
+                let first = self.own.len();
+                self.ports.banded = 0..0;
                 content(self, ui);
+                self.reveal(ui, first);
             });
         });
         self.offset = out.state.clamped_offset().y;
         scroll_edge(&child, see.palette, &out);
+    }
+
+    /// Ce qui vient de prendre le clavier vient à la vue, avec son libellé : un champ, un bouton ou un lien de n'importe quel onglet, ou
+    /// d'un câble. `first` : le rang du premier objet du corps dans [`Self::own`]. À la souris, rien ne bouge sous le pointeur.
+    fn reveal(&mut self, ui: &Ui, first: usize) {
+        if ui.is_sizing_pass() {
+            return;
+        }
+        let focused = ui.memory(|memory| memory.focused());
+        if std::mem::replace(&mut self.focused, focused) == focused
+            || ui.input(|input| input.pointer.any_down())
+        {
+            return;
+        }
+        let Some(id) = focused else { return };
+        let rank = self.own.iter().position(|own| *own == id);
+        let Some(covered) = rank
+            .filter(|rank| *rank >= first)
+            .and_then(|rank| self.covered_over(rank))
+        else {
+            return;
+        };
+        // Sa place seulement : relire sa réponse d'egui lui reprendrait le clavier, à l'image du clic qui vient de le lui donner.
+        let place = ui
+            .ctx()
+            .viewport(|own| own.this_pass.widgets.get(id).map(|one| one.rect));
+        let Some(place) = place else { return };
+        let view = ui.clip_rect();
+        let top = place.top() - SMALL_HEIGHT - covered;
+        // Plus haut que le tiroir, c'est son début qui compte.
+        let bottom = (place.bottom() + ROWS).min(top + view.height());
+        if top < view.top() || bottom > view.bottom() {
+            ui.scroll_to_rect(Rect::from_x_y_ranges(place.x_range(), top..=bottom), None);
+        }
     }
 
     fn general(

@@ -323,6 +323,13 @@ fn deux_bouts_differents_le_disent() {
     enter(&mut window, TAGGED);
     key(&mut window, Key::Tab);
     assert_eq!(document(&window), start);
+    for blank in [" ", ",", "\u{a0}"] {
+        enter(&mut window, TAGGED);
+        letters(&mut window, blank);
+        key(&mut window, Key::Tab);
+        settle(&mut window);
+        assert_eq!(document(&window), start, "{blank:?} n'efface pas les deux bouts");
+    }
     enter(&mut window, TAGGED);
     letters(&mut window, "20");
     key(&mut window, Key::Enter);

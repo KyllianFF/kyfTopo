@@ -778,7 +778,7 @@ impl Canvas {
             // Rien ne vient du plan que ses étiquettes : le reste est dans la couche vivante, sans elles.
             let area = kyf_scene::Rect::from_points(Point::default(), session.size());
             let is_near = |item: &&Item| {
-                let place = item.on_screen(&view);
+                let place = item.painted(&view);
                 place.is_some_and(|place| place.intersects(&area.expand(f64::from(RELIEF))))
             };
             let of = |item: &Item| plan.target(&item.object);
@@ -904,9 +904,6 @@ fn on_window(rect: Rect, place: &kyf_scene::Rect) -> Rect {
 fn local(rect: Rect, pos: Pos2) -> Point {
     Point::new(f64::from(pos.x - rect.left()), f64::from(pos.y - rect.top()))
 }
-
-/// Ce qu'un signe dépasse de son équipement, au plus, à tous les zooms.
-const MARKED: f32 = 32.0;
 
 /// Ce qu'un équipement garde de ses couleurs : son dessin, le carré qui le remplace de trop loin, et le signe de son statut.
 #[derive(Clone, Copy)]
@@ -1212,7 +1209,11 @@ impl Brush<'_> {
         let place = self.screen.drawing(rect, !self.moving);
         // Un relief dépasse de son dessin.
         let reach = if raised.is_some() { RELIEF } else { 0.0 };
-        let reach = if is_marked { f32::max(reach, MARKED) } else { reach };
+        let reach = if is_marked {
+            f32::max(reach, kyf_scene::sign::REACH as f32)
+        } else {
+            reach
+        };
         if !place.expand(reach).intersects(self.rect) {
             return None;
         }

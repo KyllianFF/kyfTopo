@@ -7,13 +7,13 @@ use super::pieces::{Note, Tone, label};
 use super::{Ask, Enter, Entry, Properties, Typed, entry_id};
 use crate::bar::{drop_down, menu_frame};
 use crate::canvas::signs;
-use crate::theme::{TEXT, regular};
+use crate::theme::{SMALL, TEXT, regular};
 use crate::widgets::{
-    Button, Field, Glyph, Line, Look, SMALL_HEIGHT, announce, bound, clip_node, enter_field,
+    Button, Field, Glyph, Line, Look, SMALL_HEIGHT, announce, bound, clip_node, enter_field, focus_ring,
 };
 use eframe::egui::{
-    self, Id, Key, Modifiers, Order, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2, accesskit::Role,
-    pos2, vec2,
+    self, Id, Key, Modifiers, Order, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo,
+    accesskit::Role, pos2, vec2,
 };
 use kyf_app::Command;
 use kyf_app::details::{self, Detail, DeviceText, Known, Together};
@@ -53,7 +53,7 @@ pub(super) struct Inventory {
     /// L'équipement dont elles parlent.
     noted: Option<(Work, ObjectId)>,
     numbers: Option<Numbers>,
-    shared: Option<(Work, Vec<ObjectId>, Version, Together)>,
+    shared: Option<(Work, Arc<[ObjectId]>, Version, Together)>,
     pub(super) list: Option<Proposals>,
     /// Échap vient de refermer la liste de ce champ : il garde le clavier, et ce qui y est tapé.
     back: Option<Entry>,
@@ -80,8 +80,8 @@ pub(super) struct Proposals {
 /// Un champ, et l'équipement dont il montre la valeur.
 struct Spot<'a> {
     device: &'a ObjectId,
-    /// Ceux qu'il règle.
-    devices: &'a [ObjectId],
+    /// Ceux qu'il règle, s'ils sont plusieurs.
+    devices: Option<&'a Arc<[ObjectId]>>,
     text: DeviceText,
     value: &'a str,
     hint: &'a str,
@@ -212,12 +212,12 @@ impl Properties {
             .inventory
             .shared
             .as_ref()
-            .is_some_and(|(work, own, seen, _)| *work == see.work && own == devices && *seen == version);
+            .is_some_and(|(work, own, seen, _)| *work == see.work && **own == *devices && *seen == version);
         if !is_known {
             let found = details::together(see.session.document(), devices);
-            self.inventory.shared = Some((see.work, devices.to_vec(), version, found));
+            self.inventory.shared = Some((see.work, devices.into(), version, found));
         }
-        let Some((.., found)) = self.inventory.shared.clone() else {
+        let Some((_, all, _, found)) = self.inventory.shared.clone() else {
             return;
         };
         if see.session.changes() {
@@ -232,7 +232,7 @@ impl Properties {
             |this: &mut Self, ui: &mut Ui, (text, (common, _)): (DeviceText, &(Option<String>, _))| {
                 let spot = Spot {
                     device: first,
-                    devices,
+                    devices: Some(&all),
                     text,
                     value: common.as_deref().unwrap_or_default(),
                     hint: match common {
@@ -426,7 +426,7 @@ impl Properties {
         }
         let spot = Spot {
             device,
-            devices: std::slice::from_ref(device),
+            devices: None,
             text,
             value,
             hint: details::hint(text, see.session.changes()),
@@ -465,9 +465,9 @@ impl Properties {
     /// Un champ, son libellé, ses phrases, et ce qu'il propose.
     fn field(&mut self, ui: &mut Ui, see: &See<'_>, spot: Spot<'_>, notes: Vec<Note>, asks: &mut Vec<Ask>) {
         let text = spot.text;
-        let field = match spot.devices {
-            [_] => Entry::Detail(text),
-            devices => Entry::Details(text, Arc::from(devices)),
+        let (field, devices) = match spot.devices {
+            None => (Entry::Detail(text), std::slice::from_ref(spot.device)),
+            Some(all) => (Entry::Details(text, Arc::clone(all)), &**all),
         };
         let id = entry_id(see.work, spot.device, &field);
         if self.inventory.back.take_if(|back| *back == field).is_some() {
@@ -478,11 +478,16 @@ impl Properties {
         let has_keyboard = ui.memory(|memory| memory.has_focus(id));
         let proposes = details::proposes(text) && see.session.changes();
         if proposes && has_keyboard {
-            self.walk(ui, see, id, &field, spot.devices);
+            self.walk(ui, see, id, &field, devices);
         }
         let typed = self.typed_in(&field).map(str::to_owned);
         let from = ui.cursor().top();
         label(ui, see.palette, field.label());
+        // Un champ qui dit « Différents » a de quoi se vider aussi.
+        let is_filled = !spot.value.is_empty() || spot.hint == details::DIFFERENT;
+        if spot.devices.is_some() && is_filled && see.session.changes() {
+            self.empties(ui, see, &field, (from, devices), asks);
+        }
         ui.add_space(UNDER_LABEL);
         let height = if text.is_long() {
             let shown = typed.as_deref().unwrap_or(spot.value);
@@ -514,12 +519,46 @@ impl Properties {
             return;
         }
         if response.changed() {
-            self.propose(see, &field, spot.devices);
+            self.propose(see, &field, devices);
         }
         if response.has_focus() {
             self.proposals(ui, see, &spot, &field, (&response, rect), asks);
         } else {
             self.inventory.list.take_if(|list| list.field == field);
+        }
+    }
+
+    /// « Vider pour les 3 », au bout du libellé qui commence à cette hauteur : laisser le champ vide n'efface rien. Le clavier va au champ.
+    fn empties(
+        &mut self,
+        ui: &Ui,
+        see: &See<'_>,
+        field: &Entry,
+        (top, devices): (f32, &[ObjectId]),
+        asks: &mut Vec<Ask>,
+    ) {
+        let Entry::Details(text, _) = field else { return };
+        let (name, ink) = (details::empty_all(devices.len()), see.palette.ink);
+        let galley = ui.painter().layout_no_wrap(name.clone(), regular(SMALL), ink);
+        let right = ui.max_rect().right();
+        let place = Rect::from_min_size(pos2(right - galley.size().x.ceil(), top), galley.size());
+        let id = Id::unique(("Vider pour tous", see.work, *text));
+        // Une cible assez haute pour le doigt, sans prendre sur le champ.
+        let response = ui.interact(place.expand2(vec2(3.0, UNDER_LABEL + 1.0)), id, Sense::click());
+        let spoken = format!("{name} : {}", field.label());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
+        clip_node(ui, &response);
+        self.own.push(id);
+        ui.painter().galley(place.min, galley, ink);
+        let line = Stroke::new(1.0, ink);
+        ui.painter().hline(place.x_range(), place.bottom() - 1.0, line);
+        focus_ring(ui, &response, place.expand2(vec2(3.0, 0.0)), see.palette);
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.enters = Some(Enter::Own(field.clone()));
+            asks.push(Ask::Play(Command::SetDetail {
+                objects: devices.to_vec(),
+                detail: Detail::Text(*text, String::new()),
+            }));
         }
     }
 

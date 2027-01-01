@@ -133,10 +133,9 @@ impl Active {
         self.typed.text == self.value && self.refusal.is_none()
     }
 
-    /// Ce qu'il faut écrire. Un nom vide reprend l'ancien.
+    /// Ce qu'il faut écrire. Un nom vide reprend l'ancien, et un champ vide n'efface rien chez plusieurs.
     fn done(self) -> Option<Typed> {
-        let is_blank = self.typed.field.is_needed() && one_line(&self.typed.text).is_empty();
-        (self.typed.text != self.value && !is_blank).then_some(self.typed)
+        (!self.typed.field.keeps(&self.value, &self.typed.text)).then_some(self.typed)
     }
 }
 
@@ -266,6 +265,8 @@ pub struct Properties {
     is_new: bool,
     /// Le corps repart du haut.
     resets: bool,
+    /// Ce qui avait le clavier à la dernière image.
+    focused: Option<Id>,
     /// De combien il a défilé.
     offset: f32,
     /// Quand il a commencé à monter du bas.
@@ -760,7 +761,7 @@ impl Properties {
         let typed = if then == Then::Stay {
             let is_blank = |active: &Active| active.typed.field.erases(&active.typed.text);
             if active.as_ref().is_some_and(is_blank) {
-                // Rien n'est tapé pour les ports choisis : le champ attend toujours.
+                // Rien n'est tapé pour ceux que l'on règle : le champ attend toujours.
                 self.active = active;
                 return None;
             }

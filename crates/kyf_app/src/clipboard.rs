@@ -3,7 +3,7 @@
 
 use crate::session::{Refused, Session};
 use crate::tools::{Taken, seen};
-use kyf_edit::{Clip, Command};
+use kyf_edit::{Clip, Command, Unique};
 use kyf_model::{Device, Position};
 use kyf_scene::{Point, Rect};
 use std::sync::Arc;
@@ -26,6 +26,11 @@ impl Clipboard {
         };
         self.pasted = 0;
         Ok(Some(self.clip.insert(Arc::new(clip))))
+    }
+
+    /// Ce que les originaux de la copie avaient, et qu'elle n'a pas.
+    pub fn left(&self) -> Unique {
+        self.clip.as_ref().map(|clip| clip.left()).unwrap_or_default()
     }
 
     /// Colle la copie au milieu de l'écran, un peu plus loin à chaque fois, ou à la place la plus proche où elle ne recouvre rien. Faux
@@ -54,21 +59,23 @@ impl Clipboard {
     }
 }
 
-/// Copie et colle d'un coup ce qui est choisi, à côté de l'original, sans toucher à la copie gardée. Faux sans équipement choisi.
+/// Copie et colle d'un coup ce qui est choisi, à côté de l'original, sans toucher à la copie gardée. Rend ce que les originaux avaient,
+/// et que la copie n'a pas ; `None` sans équipement choisi.
 ///
 /// # Errors
 /// Le schéma en aurait trop : rien ne change.
-pub(crate) fn duplicate(session: &mut Session) -> Result<bool, Refused> {
+pub(crate) fn duplicate(session: &mut Session) -> Result<Option<Unique>, Refused> {
     let Some(clip) = Clip::copy(session.document(), session.selection())? else {
-        return Ok(false);
+        return Ok(None);
     };
     let by = free_shift(&clip, clip.beside(session.document()), session);
+    let left = clip.left();
     let clip = Arc::new(clip);
     let is_done = session.play(&Command::Paste { clip, by })?.is_some();
     if is_done {
         session.show_selection();
     }
-    Ok(is_done)
+    Ok(is_done.then_some(left))
 }
 
 /// Le décalage le plus proche de `wanted` où la copie, d'un bloc, ne recouvre ni un équipement ni son nom.

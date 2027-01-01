@@ -153,6 +153,9 @@ impl Sign {
     }
 }
 
+/// Ce qu'un signe dépasse de son équipement, au plus, à tous les zooms, en pixels d'écran.
+pub const REACH: f64 = 32.0;
+
 impl Mark {
     /// La place que les noms laissent à ce signe, autour de l'équipement posé dans `rect`. Une pastille ne compte qu'à droite : au-dessus,
     /// voir [`Self::above`].

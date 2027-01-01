@@ -2,8 +2,9 @@
 //! dessin d'un autre programme n'a pas.
 
 use super::texts;
+use crate::details;
 use crate::texts::count;
-use kyf_model::{Document, PortVlans};
+use kyf_model::{Document, PortVlans, Status};
 use std::collections::BTreeSet;
 
 /// Les sortes que la phrase cite d'abord, au plus. Le reste se compte, et se lit en entier au survol.
@@ -21,6 +22,8 @@ enum Sort {
     Description,
     Machine,
     Tags,
+    Status,
+    Criticality,
     Own,
     Other,
 }
@@ -37,6 +40,8 @@ impl Sort {
             Self::Description => "les descriptions",
             Self::Machine => "les fabricants, modèles et systèmes",
             Self::Tags => "les étiquettes d'équipements",
+            Self::Status => "les statuts",
+            Self::Criticality => "les criticités",
             Self::Own => "les champs ajoutés",
             Self::Other => "les autres détails",
         }
@@ -72,6 +77,16 @@ pub(super) fn readable(document: &Document) -> Vec<&'static str> {
         if let Some(own) = &device.details {
             for (key, _, text) in own.texts() {
                 add(Sort::of(key), text);
+            }
+            // « En service » est ce que tout équipement est sans qu'on le dise.
+            if own.status != Status::Active {
+                add(Some(Sort::Status), details::status_name(own.status));
+            }
+            if own.criticality.is_some() {
+                add(
+                    Some(Sort::Criticality),
+                    details::criticality_name(own.criticality),
+                );
             }
             for member in &own.members {
                 // Son nom vaut celui d'un équipement.
