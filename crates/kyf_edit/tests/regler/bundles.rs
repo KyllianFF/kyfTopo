@@ -6,7 +6,7 @@ use kyf_edit::{
     free_bundle_name, member_choices, plan, vlan_owner,
 };
 use kyf_model::{
-    Aggregate, Device, Document, End, Interface, Link, MAX_MEMBERS, MAX_SHORT_TEXT, Medium, ObjectId,
+    Aggregate, Device, Document, End, Interface, Lacp, Link, MAX_MEMBERS, MAX_SHORT_TEXT, Medium, ObjectId,
     PortKind, PortMode, PortNature, PortVlans, Position,
 };
 use std::collections::HashSet;
@@ -64,7 +64,10 @@ fn end(device: &str, ports: &str, name: &str) -> BundleEnd {
 }
 
 fn bundle(ends: impl Into<Vec<BundleEnd>>) -> Command {
-    Command::Bundle { ends: ends.into() }
+    Command::Bundle {
+        ends: ends.into(),
+        lacp: Some(Lacp::Active),
+    }
 }
 
 /// Le document d'après. Annuler rend tout, au bit près.
@@ -139,6 +142,7 @@ fn des_cables_qui_ne_vont_pas_ensemble_disent_pourquoi() {
 #[test]
 fn un_agregat_prend_les_vlan_du_premier_port_qui_en_a() {
     let other = Some(PortVlans {
+        voice: None,
         mode: PortMode::Access,
         untagged: vlan(20),
         tagged: None,
@@ -427,4 +431,50 @@ fn chaque_port_dit_s_il_peut_entrer_ou_sortir() {
             assert_eq!(choice.block, refusal, "{bundle} {}", choice.name);
         }
     }
+}
+
+fn negotiate(bundle: &ObjectId, lacp: Option<Lacp>) -> Command {
+    Command::SetLacp {
+        bundle: bundle.clone(),
+        lacp,
+    }
+}
+
+#[test]
+fn la_negociation_vaut_aux_deux_bouts_puis_se_regle_a_chacun() {
+    let start = pair();
+    let own = |document: &Document| ["a", "b"].map(|device| named(document, device).lacp);
+    for lacp in [None, Some(Lacp::Active)] {
+        let found = ends(&start, "l9 l10").unwrap();
+        let next = made(
+            &start,
+            &Command::Bundle {
+                ends: found.into(),
+                lacp,
+            },
+        );
+        assert_eq!(own(&next), [lacp; 2]);
+        let one = named(&next, "a").id.clone();
+        let after = made(&next, &negotiate(&one, Some(Lacp::Passive)));
+        assert_eq!(own(&after), [Some(Lacp::Passive), lacp]);
+        idle(&after, &negotiate(&one, Some(Lacp::Passive)));
+        let after = made(&after, &negotiate(&one, None));
+        assert_eq!(own(&after), [None, lacp]);
+    }
+    assert!(matches!(
+        refused(&start, &negotiate(&id("absent"), None)),
+        Refusal::UnknownObject(_)
+    ));
+}
+
+/// Changer son nom ou ses ports ne touche pas à sa négociation.
+#[test]
+fn un_agregat_renomme_ou_agrandi_garde_sa_negociation() {
+    let next = made(&pair(), &bundle([end("a", "p9 p10", "Po1")]));
+    let one = named(&next, "a").id.clone();
+    let next = made(&next, &rename(one.as_str(), "Po7"));
+    let next = made(&next, &members(one.as_str(), "p9 p10 p11"));
+    let own = named(&next, "a");
+    assert_eq!((&*own.name, own.members.len()), ("Po7", 3));
+    assert_eq!(own.lacp, Some(Lacp::Active));
 }

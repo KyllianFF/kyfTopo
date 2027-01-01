@@ -3,7 +3,7 @@
 //! Une liste peut avoir des milliers de points, de hauteurs différentes. Chaque hauteur se mesure une fois par résultat et par largeur,
 //! un peu à chaque image ; seules les rangées qui se voient se dessinent et vont au lecteur d'écran.
 
-use super::{Ask, Review};
+use super::{Ask, Review, marks};
 use crate::theme::{Palette, RADIUS_PANEL, SMALL, TEXT, regular, strong};
 use crate::widgets::{Button, GAP, Glyph, announce, bound, bound_to, clip_node, scroll_edge, scroll_style};
 use eframe::egui::{
@@ -14,6 +14,7 @@ use eframe::egui::{
     text::LayoutJob,
     vec2,
 };
+use kyf_app::plan::Version;
 use kyf_app::review::{self as engine, Finding, texts};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,6 +34,8 @@ const REASON: f32 = 13.0;
 const UNDER: f32 = 2.0;
 /// Hauteurs de ligne : un titre, une raison, et le pied.
 const LINES: (f32, f32, f32) = (18.0, 18.0, 17.0);
+/// Entre son numéro et ses textes.
+const BESIDE_NUMBER: f32 = 10.0;
 /// Le trait du point choisi.
 const MARK: f32 = 3.0;
 /// Marges du pied, et entre ses deux paragraphes ; puis celles d'une page sans point, et entre ses paragraphes.
@@ -91,7 +94,7 @@ impl List {
     }
 
     fn measure(&mut self, ui: &Ui, all: &[Finding], rank: usize, width: f32) {
-        self.heights[rank] = Laid::new(ui, all, rank, width, Color32::PLACEHOLDER).height();
+        self.heights[rank] = Laid::new(ui, (all, rank), all.len(), width, Color32::PLACEHOLDER).height();
     }
 
     /// Mesure la suite, sans dépasser le temps d'une image. Ce qui se voit ne bouge pas : rend le défilement qui l'y garde.
@@ -135,21 +138,26 @@ impl List {
 struct Laid {
     /// Le titre du groupe, devant le premier.
     group: Option<Arc<Galley>>,
+    /// Ce que son numéro prend à gauche des textes.
+    indent: f32,
     title: Arc<Galley>,
     /// « Entre … », puis la raison.
     rest: Vec<Arc<Galley>>,
 }
 
 impl Laid {
-    fn new(ui: &Ui, all: &[Finding], rank: usize, width: f32, ink: Color32) -> Self {
+    /// `count` : combien de points a la liste entière. Les textes de tous commencent au même endroit.
+    fn new(ui: &Ui, (all, rank): (&[Finding], usize), count: usize, width: f32, ink: Color32) -> Self {
+        let indent = marks::width(&count.to_string()) + BESIDE_NUMBER;
         let finding = &all[rank];
         let topic = finding.rule.topic();
         let opens = rank == 0 || all[rank - 1].rule.topic() != topic;
         let room = width - PAD.0 - ASIDE;
-        let lay = |text: &str, font, line| wrapped(ui, &[(text, font, ink)], line, room);
+        let lay = |text: &str, font, line| wrapped(ui, &[(text, font, ink)], line, room - indent);
         let rest = [&finding.between, &finding.reason];
         let rest = rest.into_iter().filter(|text| !text.is_empty());
         Self {
+            indent,
             group: opens.then(|| lay(topic.name(), strong(SMALL), LINES.2)),
             title: lay(&finding.title, strong(TEXT), LINES.0),
             rest: rest.map(|text| lay(text, regular(REASON), LINES.1)).collect(),
@@ -217,7 +225,19 @@ fn outages(
 
 impl Review {
     /// Le pose s'il se voit. `rises` : de combien il est encore sous sa place. Rend ce qu'il demande.
-    pub fn show(&mut self, ui: &Ui, palette: &Palette, rises: f32, is_empty: bool) -> Option<Ask> {
+    /// `now` : la version du document.
+    pub fn show(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        rises: f32,
+        (is_empty, now): (bool, Version),
+    ) -> Option<Ask> {
+        let is_stale = self.checker.is_stale(now);
+        if is_stale {
+            // « Rien trouvé » ne se lit plus : ce n'est peut-être plus vrai.
+            self.said.clear();
+        }
         announce(ui, "revue", ui.max_rect().min, &self.said);
         let room = self.room?;
         let found = self.checker.found().filter(|_| !is_empty);
@@ -243,7 +263,7 @@ impl Review {
                 let body = rect.with_min_y(head.bottom());
                 match listed {
                     Some(review) => {
-                        let foot = foot(ui, palette, body, review, self.checker.is_stale());
+                        let foot = foot(ui, palette, body, review, is_stale);
                         let body = body.with_max_y(foot);
                         let chosen = if room.is_below {
                             self.single(ui, palette, body, review)
@@ -253,7 +273,7 @@ impl Review {
                         ask = ask.or(chosen.map(Ask::Choose));
                     }
                     None => {
-                        self.page(ui, palette, body, (found.as_deref(), is_empty));
+                        self.page(ui, palette, body, (found.as_deref(), is_empty, is_stale));
                         if self.enters && (found.is_some() || is_empty || self.checker.has_failed()) {
                             // Pas de liste où aller : la croix est le seul arrêt.
                             self.enters = false;
@@ -293,7 +313,9 @@ impl Review {
             let is_here = |at| rect.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id());
             self.is_pressed = at.is_some_and(is_here);
         }
-        let takes = self.is_pressed && (is_down || is_up) && !is_closing;
+        // Un numéro du plan aussi. Seulement ici : plus tôt, le clic le retirerait encore à la liste.
+        let returns = std::mem::take(&mut self.returns);
+        let takes = (self.is_pressed && (is_down || is_up) || returns) && !is_closing;
         let focused = ui.memory(|memory| memory.focused());
         if !takes || focused.is_some_and(|id| self.holds(id)) {
             return;
@@ -528,9 +550,15 @@ impl Review {
         // Dans une fenêtre étroite, le titre de son groupe se montre toujours.
         let alone = self.room.is_some_and(|room| room.is_below);
         let laid = if alone {
-            Laid::new(ui, std::slice::from_ref(finding), 0, width, Color32::PLACEHOLDER)
+            Laid::new(
+                ui,
+                (std::slice::from_ref(finding), 0),
+                all.len(),
+                width,
+                Color32::PLACEHOLDER,
+            )
         } else {
-            Laid::new(ui, all, rank, width, Color32::PLACEHOLDER)
+            Laid::new(ui, (all, rank), all.len(), width, Color32::PLACEHOLDER)
         };
         let (height, start) = (laid.height(), laid.group_height());
         if let Some(group) = &laid.group {
@@ -568,7 +596,11 @@ impl Review {
             }
             (palette.ink, palette.second)
         };
-        let mut at = row.min + vec2(PAD.0, PAD.1);
+        let number = (rank + 1).to_string();
+        let size = vec2(marks::width(&number), marks::SIDE);
+        let square = Rect::from_min_size(row.min + vec2(PAD.0, PAD.1), size);
+        marks::paint(ui.painter(), square, &number, palette);
+        let mut at = row.min + vec2(PAD.0 + laid.indent, PAD.1);
         let bottom = at.y + laid.title.size().y;
         ui.painter().galley(at, laid.title, ink);
         at.y = bottom;
@@ -593,7 +625,7 @@ impl Review {
         ui: &mut Ui,
         palette: &Palette,
         rect: Rect,
-        (found, is_empty): (Option<&engine::Review>, bool),
+        (found, is_empty, is_stale): (Option<&engine::Review>, bool, bool),
     ) {
         let builder = UiBuilder::new().max_rect(rect.shrink2(vec2(1.0, 1.0)));
         let mut child = ui.new_child(builder.scope_id(Id::unique("Page de la revue")));
@@ -613,7 +645,7 @@ impl Review {
                     let [first, next] = texts::EMPTY;
                     title(ui, first);
                     plain(ui, next);
-                } else if found.is_some() && self.checker.is_stale() {
+                } else if found.is_some() && is_stale {
                     // Après un changement, « Rien trouvé » n'est plus sûr, même un instant.
                     plain(ui, texts::BUSY);
                 } else if let Some(review) = found {

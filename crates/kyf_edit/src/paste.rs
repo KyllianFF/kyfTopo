@@ -4,9 +4,11 @@ use crate::add::{ROOM, STEP};
 use crate::shift::{self, Carried};
 use crate::{Counted, Ids, Refusal, Transaction, add};
 use kyf_model::{
-    Aggregate, Device, Document, End, Interface, Link, MAX_NAME, ObjectId, Position, one_line, shorten,
+    Aggregate, Device, Document, End, Interface, Link, MAX_NAME, ObjectId, PortDetails, Position, noted,
+    one_line, shorten,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Tours de la recherche d'une place pour une copie double, au plus. Après, elle sort du rectangle de tout le schéma.
 const TURNS: u32 = 100;
@@ -30,8 +32,9 @@ impl Clip {
     /// Copie les équipements choisis, les câbles dont les deux bouts le sont, et tous leurs agrégats. `None` sans équipement : la
     /// copie d'avant est à garder.
     ///
-    /// Les adresses et le verrou n'y sont pas : deux équipements à la même adresse seraient une erreur de réseau. Un port câblé sur une
-    /// autre page y est libre : ce câble n'est pas copié.
+    /// Les adresses, le verrou et le groupe n'y sont pas : deux équipements à la même adresse seraient une erreur de réseau. Un port
+    /// câblé sur une autre page y est libre : ce câble n'est pas copié. Les pages non plus : tout se colle sur la première, à la place
+    /// et avec le tracé que chacun a sur la sienne. Pour copier une page, donner celle que rend [`Document::on_page`].
     ///
     /// # Errors
     /// Un objet inconnu.
@@ -43,12 +46,16 @@ impl Clip {
             .map(|device| Device {
                 address: None,
                 locked: false,
+                group: None,
+                page: None,
+                elsewhere: Vec::new(),
                 interfaces: device
                     .interfaces
                     .iter()
                     .map(|port| Interface {
                         address: None,
                         wired_elsewhere: false,
+                        details: details(device, port),
                         ..port.clone()
                     })
                     .collect(),
@@ -76,6 +83,8 @@ impl Clip {
             .map(|link| Link {
                 a: end(&link.a),
                 b: end(&link.b),
+                page: None,
+                elsewhere: Vec::new(),
                 ..link.clone()
             });
         let aggregates = document.aggregates().iter();
@@ -94,6 +103,17 @@ impl Clip {
             links,
             aggregates,
         }))
+    }
+
+    /// Ses équipements, à leur place d'origine.
+    pub fn devices(&self) -> &[Device] {
+        &self.devices
+    }
+
+    /// Le plus petit et le plus grand décalage qui la laissent dans le plan, sur chaque axe.
+    pub fn range(&self) -> (Position, Position) {
+        let far = |x| self.carried().reach(Position { x, y: x });
+        (far(f64::NEG_INFINITY), far(f64::INFINITY))
     }
 
     /// Le nombre d'équipements : « Copié (3) ». Jamais zéro.
@@ -127,8 +147,8 @@ impl Clip {
 
     /// Le décalage d'une copie double : à droite, sinon dessous, sinon à gauche, sinon au-dessus, puis de plus en plus loin, là où aucun
     /// équipement n'en gêne un autre. Le groupe se déplace d'une pièce, d'un nombre entier de cases, et sort toujours du rectangle de
-    /// l'original. Si tout le plan est pris, à côté, comme un collage.
-    pub(crate) fn beside(&self, document: &Document) -> Position {
+    /// l'original. Si tout le plan est pris, à côté, comme un collage. Les noms ne comptent pas : ce document ne sait pas où ils s'écrivent.
+    pub fn beside(&self, document: &Document) -> Position {
         let carried = self.carried();
         let taken = Taken::new(document.devices());
         let is_free = |by: &Position| {
@@ -260,9 +280,16 @@ pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Re
             new_ports.insert((&device.id, &port.id), id.clone());
             Interface { id, ..port.clone() }
         });
+        let mut interfaces: Vec<Interface> = interfaces.collect();
+        for details in interfaces.iter_mut().filter_map(|port| port.details.as_mut()) {
+            // La copie ne cite que des interfaces qu'elle a.
+            if let Some(parent) = details.parent.clone() {
+                Arc::make_mut(details).parent = new_ports.get(&(&device.id, &parent)).cloned();
+            }
+        }
         devices.push(Device {
             id,
-            interfaces: interfaces.collect(),
+            interfaces,
             name: names.copy(&device.name),
             position: shift::place(device.position, by),
             ..device.clone()
@@ -296,6 +323,22 @@ pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Re
     });
     let aggregates = aggregates.collect();
     Ok(add::arrive(document, devices, links, aggregates))
+}
+
+/// Ce que la copie garde d'une interface : ni ses autres adresses, ni une interface absente dont elle serait une part.
+fn details(device: &Device, port: &Interface) -> Option<Arc<PortDetails>> {
+    let own = port.details.as_ref()?;
+    let is_here = |id: &ObjectId| device.interfaces.iter().any(|port| port.id == *id);
+    let parent = own.parent.as_ref().filter(|id| is_here(id));
+    if own.macs.is_empty() && own.more_addresses.is_empty() && parent == own.parent.as_ref() {
+        return Some(Arc::clone(own));
+    }
+    noted(PortDetails {
+        macs: Vec::new(),
+        more_addresses: Vec::new(),
+        parent: parent.cloned(),
+        ..PortDetails::clone(own)
+    })
 }
 
 /// Les noms pris, et le prochain numéro à essayer pour chaque nom copié : coller mille équipements du même nom reste rapide.

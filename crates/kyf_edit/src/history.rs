@@ -104,14 +104,14 @@ impl<T: Extra> History<T> {
 
     /// Joint au dernier pas une différence déjà appliquée, pour que les deux s'annulent ensemble. Seuls les réglages du schéma se
     /// joignent : ils ne touchent aucun objet du pas. Rend la différence si ce n'est pas possible : il faut alors en faire un pas.
-    pub fn join(&mut self, patch: Patch) -> Result<(), Patch> {
+    pub fn join(&mut self, patch: Patch) -> Result<(), Box<Patch>> {
         let only = Patch {
             settings: patch.settings.clone(),
             ..Patch::default()
         };
         let is_last = self.done > 0 && self.done == self.steps.len();
         let Some(step) = self.steps.back_mut().filter(|_| is_last && patch == only) else {
-            return Err(patch);
+            return Err(Box::new(patch));
         };
         let before = self.weight - step.weight();
         step.patch.settings = match (step.patch.settings.take(), patch.settings) {

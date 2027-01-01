@@ -9,8 +9,8 @@ use kyf_edit::{
     member_choices, plan, port_of, vlan_owner,
 };
 use kyf_model::{
-    Aggregate, Document, End, Interface, Link, MAX_MEMBERS, MAX_SHORT_TEXT, Medium, ObjectId, PortVlans,
-    Speed, one_line,
+    Aggregate, Document, End, Interface, Lacp, Link, MAX_MEMBERS, MAX_SHORT_TEXT, Medium, ObjectId,
+    PortVlans, Speed, one_line,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -28,6 +28,17 @@ pub const BUNDLES: &str = "Agrégats";
 pub const MEMBERS: &str = "Ports";
 /// Le bouton qui en défait un.
 pub const UNBUNDLE: &str = "Défaire l'agrégat";
+
+/// Comment un agrégat se négocie.
+pub const NEGOTIATION: &str = "Négociation";
+/// Les choix d'un agrégat à faire : LACP l'écrit « actif » aux deux bouts.
+pub const NEW_NEGOTIATIONS: [(Option<Lacp>, &str); 2] = [(Some(Lacp::Active), "LACP"), (None, "Statique")];
+/// Les choix d'un agrégat fait. Un fichier qui n'en dit rien : statique.
+pub const NEGOTIATIONS: [(Option<Lacp>, &str); 3] = [
+    (Some(Lacp::Active), "LACP actif"),
+    (Some(Lacp::Passive), "LACP passif"),
+    (None, "Statique"),
+];
 
 /// Un câble parmi ceux que l'on a choisis.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,14 +117,17 @@ impl Union {
         &self.notes[usize::from(both)]
     }
 
-    /// La commande qui la fait, avec un nom par bout. Un bout sans nom n'est pas réuni.
-    pub fn command(&self, names: &[String]) -> Command {
+    /// La commande qui la fait, avec un nom par bout et une même négociation. Un bout sans nom n'est pas réuni.
+    pub fn command(&self, names: &[String], lacp: Option<Lacp>) -> Command {
         let ends = self.ends.iter().zip(names);
         let ends = ends.map(|(own, name)| BundleEnd {
             name: name.clone(),
             ..own.end.clone()
         });
-        Command::Bundle { ends: ends.collect() }
+        Command::Bundle {
+            ends: ends.collect(),
+            lacp,
+        }
     }
 
     /// Le premier nom qui ne va pas, et pourquoi.
@@ -132,7 +146,8 @@ impl Union {
 
 /// Ce que ferait cette réunion, sans la faire.
 fn try_it(document: &Document, ends: Vec<BundleEnd>) -> Result<(), Refusal> {
-    plan(document, &Command::Bundle { ends }, &mut Ids::seeded(0)).map(|_| ())
+    let command = Command::Bundle { ends, lacp: None };
+    plan(document, &command, &mut Ids::seeded(0)).map(|_| ())
 }
 
 /// Ces câbles, tels que le tiroir les liste.
@@ -368,6 +383,8 @@ pub struct BundleLine {
     pub ports: String,
     /// Où il mène : « SW-Etage1 · Po1 ». Vide sans câble.
     pub towards: String,
+    /// Comment il se négocie.
+    pub lacp: Option<Lacp>,
 }
 
 impl BundleLine {
@@ -407,6 +424,7 @@ pub fn bundles(document: &Document, device: &ObjectId) -> Vec<BundleLine> {
             size: ports_count(one.members.len()),
             ports: names(document, device, &one.members, ", "),
             towards: towards(document, &far),
+            lacp: one.lacp,
         }
     })
     .collect()

@@ -388,7 +388,7 @@ impl Vlans {
         for (rank, rect) in seen_rows(ui, range, Some(stop)) {
             let Some(line) = lines.get(rank) else { continue };
             let id = row_id(line.number);
-            if let Some(step) = arrows(ui, id, 1, false) {
+            if let Some(step) = arrows(ui, id) {
                 goes = Some(step.from(rank, lines.len()));
             }
             self.line(ui, palette, (rect, line, pill), (rank, lines.len(), stop));
@@ -756,7 +756,7 @@ impl Vlans {
                 continue;
             }
             let id = carried_id(line.number);
-            if let Some(step) = arrows(ui, id, 1, false) {
+            if let Some(step) = arrows(ui, id) {
                 goes = Some(step.from(rank, lines.len()));
             }
             let place = Rect::from_center_size(rect.center(), vec2(wide, ROW - 6.0));

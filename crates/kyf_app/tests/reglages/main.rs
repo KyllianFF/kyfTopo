@@ -4,6 +4,7 @@
 mod bundles;
 mod content;
 mod files;
+mod front;
 mod port_list;
 mod typed;
 
@@ -23,6 +24,7 @@ fn vlans(mode: PortMode, untagged: Option<u16>, tagged: Option<&str>) -> Option<
         mode,
         untagged: untagged.map(|number| VlanId::new(number).unwrap()),
         tagged: tagged.map(|text| VlanList::parse(text).unwrap()),
+        voice: None,
     })
 }
 

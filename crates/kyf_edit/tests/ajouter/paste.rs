@@ -4,7 +4,7 @@ use crate::{at, copy, done, empty, id, ids, line, named, names, refused};
 use kyf_edit::{Clip, Command, Counted, Ids, MAX_STEPS, Refusal};
 use kyf_model::{
     Aggregate, Device, Document, End, Interface, Landing, Link, MAX_ALL_WAYPOINTS, MAX_COORDINATE, MAX_NAME,
-    MAX_OBJECTS, MAX_WAYPOINTS, Medium, ObjectId,
+    MAX_OBJECTS, MAX_WAYPOINTS, Medium, ObjectId, PortDetails, noted,
 };
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -93,6 +93,17 @@ fn une_copie_a_ses_cables_et_ses_agregats_mais_pas_ses_adresses() {
     assert!(new.is_disjoint(&all_ids(&start)));
 }
 
+/// Sinon, choisir l'original choisirait aussi sa copie.
+#[test]
+fn une_copie_n_est_pas_dans_le_groupe_de_l_original() {
+    let mut device = Device::new(id("a"), "switch", "SW 1", at(0.0, 0.0));
+    device.group = Some(id("g"));
+    let start = Document::new("", vec![device], Vec::new()).unwrap();
+    let (next, _) = done(&start, &duplicate("a"), &mut Ids::seeded(1));
+    let groups = next.devices().iter().map(|device| device.group.clone());
+    assert_eq!(groups.collect::<Vec<_>>(), [Some(id("g")), None]);
+}
+
 /// Critère 8.
 #[test]
 fn la_copie_se_colle_au_centre_puis_de_28_en_28() {
@@ -176,6 +187,55 @@ fn une_copie_ne_cite_rien_d_absent() {
     // Un agrégat sans interface n'existe pas.
     assert_eq!(next.aggregates().len(), 3);
     assert_eq!(next.aggregates()[2].members.len(), 1);
+}
+
+/// Une sous-interface copiée est une part du port copié ; ses adresses restent à l'original.
+#[test]
+fn une_copie_cite_ses_propres_ports_et_n_a_aucune_adresse() {
+    let port = |name: &str, parent: &str, description: &str| Interface {
+        details: noted(PortDetails {
+            description: description.to_owned(),
+            macs: vec!["02:00:00:00:00:01".to_owned()],
+            more_addresses: vec!["192.0.2.9/24".to_owned()],
+            parent: Some(id(parent)),
+            ..PortDetails::default()
+        }),
+        ..Interface::new(id(name), name)
+    };
+    let mut devices = named(&["A"]).devices().to_vec();
+    // Le premier cite un port qui vient après lui, le dernier un port absent.
+    devices[0].interfaces = vec![
+        port("i1", "i2", "x"),
+        port("i2", "perdue", "y"),
+        port("i3", "perdue", ""),
+    ];
+    let start = Document::new("Essai", devices, vec![]).unwrap();
+    let next = done(&start, &duplicate("n0"), &mut Ids::seeded(1)).0;
+    let ports = &next.devices()[1].interfaces;
+    let details = |rank: usize| ports[rank].details.as_deref().cloned();
+    let only = |description: &str, parent: Option<&ObjectId>| PortDetails {
+        description: description.to_owned(),
+        parent: parent.cloned(),
+        ..PortDetails::default()
+    };
+    assert_eq!(details(0), Some(only("x", Some(&ports[1].id))));
+    assert_eq!(details(1), Some(only("y", None)));
+    assert_eq!(details(2), None);
+}
+
+/// Un point ignoré qui cite un objet parti ne se met pas à parler d'un nouveau.
+#[test]
+fn un_identifiant_cite_par_un_point_ignore_est_pris() {
+    let cited = kyf_model::Cited {
+        object: id("parti"),
+        port: Some(id("port")),
+    };
+    let ignored = kyf_model::Ignored {
+        rule: "regle".to_owned(),
+        objects: vec![cited],
+    };
+    let taken = Ids::taken(&empty().with_ignored(vec![ignored]).unwrap());
+    assert!(taken.contains(&id("parti")) && taken.contains(&id("port")));
 }
 
 #[test]

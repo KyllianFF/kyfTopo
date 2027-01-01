@@ -24,6 +24,15 @@ const PAD: f32 = 9.0;
 /// Combien d'autres bouts se lisent, pour un port qui a plusieurs câbles.
 const MOST_ENDS: usize = 4;
 
+/// Un VLAN à déclarer, et où.
+struct Offer {
+    unknown: Option<UnknownVlans>,
+    /// Le nom de son bouton pour egui.
+    button: &'static str,
+    /// Celui qui se propose ailleurs dans l'onglet : sa déclaration reste ouverte.
+    other: Option<VlanId>,
+}
+
 /// La déclaration d'un VLAN : son nom se tape ici, et part avec le bouton, Entrée, ou en allant ailleurs.
 pub(super) struct Form {
     key: (Work, ObjectId),
@@ -33,6 +42,8 @@ pub(super) struct Form {
     color: usize,
     /// Le clavier y était à l'image d'avant.
     had_keyboard: bool,
+    /// Le bouton qui l'a ouverte.
+    button: &'static str,
 }
 
 impl Form {
@@ -95,11 +106,9 @@ impl Ports {
     /// Échap : ce qui se referme sous le clavier, et où il va ensuite.
     pub(super) fn escape(&mut self) -> Option<Enter> {
         match self.holder {
-            Holder::Form => {
-                self.form = None;
-                Some(Enter::Press(details::DECLARE))
-            }
+            Holder::Form => self.form.take().map(|form| Enter::Press(form.button)),
             Holder::Bulk => {
+                self.draft = None;
                 let name = match self.bulk.take()? {
                     Bulk::Access => details::ACCESS_FOR,
                     Bulk::Trunk => details::TRUNK_FOR,
@@ -212,9 +221,23 @@ impl Properties {
             inner.add_space(5.0);
             note.show(inner, palette);
         }
-        // Les ports choisis viennent de l'écrire : c'est chez eux qu'il se déclare.
-        if !self.ports.offers {
-            self.offer(inner, see, key, said.unknown, asks);
+        let band = self.band_unknown(see, key).map(|unknown| unknown.first);
+        match &said.unknown {
+            // Les ports choisis viennent de l'écrire : c'est chez eux qu'il se déclare.
+            Some(own) if band == Some(own.first) => {
+                if !self.ports.is_chosen(port) {
+                    inner.add_space(5.0);
+                    Note::new(Tone::Warning, own.note()).show(inner, palette);
+                }
+            }
+            _ => {
+                let offer = Offer {
+                    unknown: said.unknown,
+                    button: "Déclarer le VLAN du port déplié",
+                    other: band,
+                };
+                self.offer(inner, see, key, offer, asks);
+            }
         }
 
         if changes {
@@ -352,26 +375,25 @@ impl Properties {
         // Ses libellés et ses phrases sont sur le fond de la bande.
         (lit.second, lit.surface, lit.ink) = (lit.on_active, lit.active, lit.on_active);
         (lit.warning, lit.on_ink) = (lit.on_active, lit.active);
-        self.ports.is_offering = false;
-        if self.ports.offers {
-            let first = self.ports.chosen().into_iter().next();
-            let own = first.and_then(|port| details::port_details(see.session.document(), &key.1, &port));
-            if let Some(unknown) = own.and_then(|own| own.unknown) {
-                let see = See {
-                    palette: &lit,
-                    work: see.work,
-                    session: see.session,
-                };
-                self.offer(ui, &see, key, Some(unknown), asks);
-                self.ports.is_offering = true;
-            }
+        let see = See {
+            palette: &lit,
+            work: see.work,
+            session: see.session,
+        };
+        let unknown = self.band_unknown(&see, key);
+        self.ports.is_offering = unknown.is_some();
+        if let Some(unknown) = unknown {
+            let open = self.ports.open.as_ref();
+            let open = open.and_then(|port| details::port_details(see.session.document(), &key.1, port));
+            let open = open.and_then(|own| own.unknown).map(|unknown| unknown.first);
+            let offer = Offer {
+                unknown: Some(unknown),
+                button: "Déclarer le VLAN des ports choisis",
+                other: open,
+            };
+            self.offer(ui, &see, key, offer, asks);
         }
         if self.ports.bulk == Some(Bulk::Unite) {
-            let see = See {
-                palette: &lit,
-                work: see.work,
-                session: see.session,
-            };
             self.unite_ports(ui, &see, key, asks);
             return;
         }
@@ -388,27 +410,54 @@ impl Properties {
             font: regular(TEXT),
             field: field.clone(),
         };
-        let see = See {
-            palette: &lit,
-            work: see.work,
-            session: see.session,
-        };
-        let notes = match &field {
-            Entry::PortsAccess(ports) | Entry::PortsTrunk(ports) => {
-                details::port_notes(see.session.document(), &key.1, ports)
-            }
-            _ => Vec::new(),
-        };
-        let notes = notes.into_iter().map(|text| Note::new(Tone::Plain, text));
+        let notes = self.ports.shared_notes(&see, &key.1).into_iter();
+        let notes = notes.map(|text| Note::new(Tone::Plain, text)).collect();
         let arrives = matches!(&self.enters, Some(Enter::Own(own)) if *own == field);
-        self.entry(ui, &see, row, notes.collect(), asks);
+
+        // Une autre saisie peut être en cours pendant que celle-ci attend.
+        let other = self.active.take_if(|active| active.typed.field != field);
+        if self.active.is_none() {
+            self.active = self.ports.draft.take();
+        }
+        label(ui, &lit, row.name);
+        ui.add_space(UNDER_LABEL);
+        let (_, line) = ui.allocate_space(vec2(ui.available_width(), SMALL_HEIGHT));
+        let apply = Button::text(details::APPLY, Look::Primary).small();
+        let place = line.with_min_x(line.right() - apply.needs(ui));
+        let rect = line.with_max_x(place.left() - BETWEEN);
+        let (response, notes) = self.input(ui, &see, &row, rect, notes, asks);
+        let has_keyboard = response.has_focus();
+        let typed = self.active.as_ref().map(|active| &active.typed);
+        let is_ready = typed.is_some_and(|typed| !field.erases(&typed.text));
+        let apply = self.button(ui, &lit, (details::APPLY, apply.enabled(is_ready)), place);
+        self.explain(ui, &lit, &response, notes, asks);
+        if apply.clicked() && is_ready {
+            let active = self.active.take();
+            asks.extend(active.map(|active| Ask::Write(self.ports.for_chosen(active.typed))));
+        } else if !has_keyboard && !arrives {
+            self.ports.draft = self.active.take();
+        }
+        if let Some(other) = other {
+            // Le clavier vient d'arriver ici : ce qui s'écrivait ailleurs est fini.
+            let own = self.active.replace(other);
+            if own.is_some() {
+                asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
+                self.active = own;
+            }
+        }
+
         if arrives {
             ui.scroll_to_rect(ui.min_rect().expand2(vec2(0.0, 8.0)), None);
         }
-        let id = entry_id(see.work, &key.1, &field);
-        if ui.memory(|memory| memory.has_focus(id)) {
+        if has_keyboard || apply.has_focus() {
             self.ports.holder = Holder::Bulk;
         }
+    }
+
+    /// Le VLAN pas encore déclaré que les ports choisis viennent de recevoir : il se déclare chez eux.
+    fn band_unknown(&self, see: &See<'_>, key: &(Work, ObjectId)) -> Option<UnknownVlans> {
+        let first = self.ports.first_chosen().filter(|_| self.ports.offers)?;
+        details::port_details(see.session.document(), &key.1, first)?.unknown
     }
 
     /// Un VLAN que le schéma ne déclare pas : une phrase, et le bouton qui ouvre sa déclaration.
@@ -417,12 +466,13 @@ impl Properties {
         ui: &mut Ui,
         see: &See<'_>,
         key: &(Work, ObjectId),
-        unknown: Option<UnknownVlans>,
+        offer: Offer,
         asks: &mut Vec<Ask>,
     ) {
-        let Some(unknown) = unknown else {
+        let is_over = |form: &mut Form| Some(form.number) != offer.other;
+        let Some(unknown) = offer.unknown else {
             // Annulé, ou déclaré ailleurs : il n'y a plus rien à nommer.
-            self.ports.form = None;
+            self.ports.form.take_if(is_over);
             return;
         };
         ui.add_space(5.0);
@@ -435,11 +485,11 @@ impl Properties {
             self.declare(ui, see, form, asks);
             return;
         }
-        self.ports.form = None;
+        self.ports.form.take_if(is_over);
         let text = unknown.offer();
         let button = Button::text(&text, Look::Framed).small();
         let place = Rect::from_min_size(ui.cursor().min, vec2(button.needs(ui), SMALL_HEIGHT));
-        let response = self.button(ui, see.palette, (details::DECLARE, button), place);
+        let response = self.button(ui, see.palette, (offer.button, button), place);
         ui.advance_cursor_after_rect(place);
         if response.clicked() {
             self.ports.form = Some(Form {
@@ -448,6 +498,7 @@ impl Properties {
                 name: String::new(),
                 color: details::next_color(see.session.document()),
                 had_keyboard: false,
+                button: offer.button,
             });
             self.enters = Some(Enter::Own(Entry::NewVlan(unknown.first, None)));
             ui.ctx().request_repaint();

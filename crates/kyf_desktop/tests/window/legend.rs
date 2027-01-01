@@ -54,6 +54,7 @@ fn own_vlan(window: &mut Window, count: u16) {
                     mode: PortMode::Access,
                     untagged: VlanId::new(vlan),
                     tagged: None,
+                    voice: None,
                 });
                 port
             })

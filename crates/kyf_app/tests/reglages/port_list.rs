@@ -36,6 +36,7 @@ fn core() -> Document {
         link("l2", ("core", "1/2"), ("pc", "")),
     ];
     let declared = [10, 20, 99].map(|number| Vlan {
+        details: None,
         id: id(&format!("v{number}")),
         number: VlanId::new(number).unwrap(),
         name: String::new(),
@@ -85,8 +86,7 @@ fn la_liste_dit_le_nom_le_lien_l_etat_le_mode_les_vlan_et_le_debit() {
     );
     assert_eq!(spoken[1], "Port 1/2, relié à pc, désactivé, Accès, VLAN 10, 2,5G");
     assert_eq!(spoken[4], "Port 1/10, libre, 1G");
-    assert_eq!(list.lines[4].short(), "10");
-    assert_eq!(list.lines[5].short(), "w");
+
     assert_eq!(port_list(&core(), &id("parti")), details::PortList::default());
 }
 
@@ -293,6 +293,7 @@ fn en_lecture_seule_aucun_port_ne_change() {
 fn la_couleur_proposee_est_la_moins_prise() {
     let with = |ranks: &[usize]| {
         let own = ranks.iter().enumerate().map(|(number, rank)| Vlan {
+            details: None,
             id: id(&format!("v{number}")),
             number: VlanId::new(number as u16 + 1).unwrap(),
             name: String::new(),

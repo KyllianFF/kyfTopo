@@ -97,6 +97,7 @@ fn un_port_partage_ou_deja_regle_se_dit() {
         mode: PortMode::Access,
         untagged: VlanId::new(77),
         tagged: None,
+        voice: None,
     };
     for (shared, vlans, known) in [
         (true, None, " (partagé)"),
@@ -262,7 +263,7 @@ fn sans_pointeur_il_tombe_ou_l_apercu_le_montre() {
     let mut bench = Bench::new(wired(), 1.0);
     bench.select("a");
     for _ in 0..3 {
-        let told = landing(None, &bench.session);
+        let told = landing(None, Some(&id("a")), &bench.session);
         let from = id("a");
         bench.tools.attach(kind("pc"), None, &from, &mut bench.session);
         let place = bench.session.selected().unwrap().position;

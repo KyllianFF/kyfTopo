@@ -206,17 +206,18 @@ impl Drop for Making {
 pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> bool) -> Result<Made, Unmade> {
     let saving = &subject.saving;
     let original = saving.document();
-    let mut mask = Mask::new(original, wish.hidden);
+    // GARDE : un nom d'une page que l'on ne voit pas peut se lire sur celle-ci. Le masque les connaît donc tous.
+    let whole = saving.whole.as_ref().unwrap_or(original);
+    let mut mask = Mask::new(whole, wish.hidden);
     let document = mask.document(original).map_err(Unmade::Model)?;
-    let ports = original.devices().iter().flat_map(|device| &device.interfaces);
-    let own = |address: &Option<String>| address.as_deref().is_some_and(|text| !text.trim().is_empty());
+
     let mut names = original.devices().len();
     // Ce que l'on compte et ce que l'on propose de masquer se reconnaissent de la même façon.
     let all = Hidden {
         names: false,
         addresses: true,
     };
-    let mut probe = Mask::new(original, all);
+    let mut probe = Mask::new(whole, all);
     let addresses;
     // Où ce format écrit un texte.
     let mut places: HashSet<Place> = HashSet::new();
@@ -224,19 +225,17 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let (mut shot, mut warns) = (None, wish.format != Format::Kyftopo);
     let mut session = None;
     let has_numbers;
-    let (bytes, changes) = match wish.format {
+    let (bytes, mut changes) = match wish.format {
         Format::Kyftopo => {
-            let fields = original.devices().iter().map(|device| &device.address);
-            let fields = fields
-                .chain(ports.map(|port| &port.address))
-                .filter(|address| own(address));
+            let fields = mask::addresses(original).filter(|text| !text.trim().is_empty());
             let fields = fields.count();
             addresses = fields
                 + mask::free_texts(original)
                     .filter(|(_, text)| probe.has_address(text))
                     .count();
             // Une adresse qui sert de nom, elle, se voit sur le plan.
-            let hides = fields > 0 && !wish.hidden.addresses && !original.labels().addresses;
+            let is_unseen = !original.labels().addresses || mask::has_unseen_address(original);
+            let hides = fields > 0 && !wish.hidden.addresses && is_unseen;
             for (place, _) in mask::free_texts(original).filter(|(_, text)| !text.trim().is_empty()) {
                 has_types |= place.is_none();
                 places.extend(place);
@@ -247,8 +246,11 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             } else {
                 saving.copied().map_err(unmade)?
             };
-            let has_more = *saving.kept != Kept::default();
-            (bytes, texts::kept(wish.hidden.any(), has_more, hides))
+            // GARDE : verrouillé sans être plus récent, il n'a peut-être rien d'inconnu.
+            let is_newer = saving.kept.is_locked() && saving.not_yet.is_none();
+            let has_more = is_newer || saving.kept.has_unknown();
+            let has_images = original.notes().iter().any(|note| note.image.is_some());
+            (bytes, texts::kept(wish.hidden.any(), has_more, hides, has_images))
         }
         Format::DrawIo | Format::Visio => {
             let layout = kyf_layout::layout_after(&document, &saving.memory);
@@ -279,7 +281,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             addresses = count;
             names = report.shown.devices;
             has_numbers = report.shown.numbers > 0;
-            (bytes, texts::changes(&report))
+            let mut changes = texts::changes(&report);
+            changes.extend(has_details(original).then(|| texts::NO_DETAILS.to_owned()));
+            (bytes, changes)
         }
         Format::Svg | Format::Png => {
             // Les étiquettes se placent d'après leur texte masqué : leur largeur ne dit rien du vrai.
@@ -294,6 +298,13 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             (drawn.bytes, drawn.changes)
         }
     };
+    // GARDE : sans masque, le fichier de kyfTopo est l'original, entier.
+    if wish.format != Format::Kyftopo || wish.hidden.any() {
+        changes.extend(saving.whole.as_deref().map(crate::guard::left_out));
+    }
+    if wish.format != Format::Kyftopo {
+        changes.extend(crate::relations::left_out(original));
+    }
     // Le nom proposé est un texte comme un autre : ce qui y reste se dit aussi.
     let name = safe_stem(&mask.text(&subject.name));
     let mut left = mask.left();
@@ -304,6 +315,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         (places.contains(&Place::PortName), "de ports"),
         (places.contains(&Place::AggregateName), "d'agrégats"),
         (places.contains(&Place::VlanName), "de VLAN"),
+        (places.contains(&Place::PageName), "de pages"),
+        (places.contains(&Place::AreaName), "de zones"),
+        (places.contains(&Place::RelationName), "de relations"),
         (has_types, "de types inconnus"),
     ];
     let names_left: Vec<&str> = names_left
@@ -318,7 +332,15 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     } else {
         document.title()
     };
-    let stays = texts::stays(title, &names_left, has_numbers, has_addresses);
+    let has_notes = places.contains(&Place::NoteText);
+    let has_details = places.contains(&Place::Details);
+    let stays = texts::stays(
+        title,
+        &names_left,
+        (has_notes, has_details),
+        has_numbers,
+        has_addresses,
+    );
     let session = session
         .unwrap_or_else(|| Session::reopened(document, &saving.memory, Kept::default(), Access::Write));
     Ok(Made {
@@ -336,6 +358,16 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     })
 }
 
+/// Vrai si le schéma dit d'un objet ce qu'aucun dessin ne porte.
+fn has_details(document: &kyf_model::Document) -> bool {
+    let has_ports = |device: &kyf_model::Device| device.interfaces.iter().any(|port| port.details.is_some());
+    let mut devices = document.devices().iter();
+    devices.any(|device| device.details.is_some() || has_ports(device))
+        || document.links().iter().any(|link| link.details.is_some())
+        || document.vlans().iter().any(|vlan| vlan.details.is_some())
+        || !document.description().is_empty()
+}
+
 fn unmade(error: FormatError) -> Unmade {
     Unmade::Format(Arc::new(error))
 }
@@ -345,12 +377,14 @@ fn unmade(error: FormatError) -> Unmade {
 fn masked(saving: &Saving, document: &kyf_model::Document) -> Result<Vec<u8>, Unmade> {
     let renamed = Renamed::new(document).map_err(Unmade::Model)?;
     let document = &renamed.document;
-    let routes = saving.drawn_routes().into_iter();
-    let routes = routes
-        .filter_map(|(id, route)| Some((renamed.links.get(&id)?.clone(), route)))
-        .collect();
+    let mut routes = kyf_format::Routes::new();
+    for (page, id, route) in saving.drawn_routes().iter() {
+        if let Some(id) = renamed.links.get(id) {
+            routes.set(page, id.clone(), *route);
+        }
+    }
     let bytes = kyf_format::write(document, &Kept::default(), &routes, None).map_err(unmade)?;
-    if kyf_format::read(&bytes).map_err(unmade)?.document != *document {
+    if kyf_format::read(&bytes).map_err(unmade)?.document != *document.explicit() {
         return Err(unmade(FormatError::NotWritten));
     }
     Ok(bytes)

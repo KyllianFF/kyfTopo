@@ -7,26 +7,29 @@ mod aggregate;
 mod bundle;
 mod cable;
 mod device;
+mod front;
 mod port_list;
 mod ports;
+mod socket;
 mod typed;
 mod vlans;
 
 pub use aggregate::port_notes;
 pub use bundle::{
-    BUNDLE_NAME, BUNDLES, BundleLine, CableLine, Cables, MEMBERS, Member, NOT_NOW, UNBUNDLE, UNITE,
-    UNITE_NOW, Union, UnionEnd, United, already, bundles, cables, entry_notice, members, turn_member,
-    unbundled, unite_cables, unite_ports, united,
+    BUNDLE_NAME, BUNDLES, BundleLine, CableLine, Cables, MEMBERS, Member, NEGOTIATION, NEGOTIATIONS,
+    NEW_NEGOTIATIONS, NOT_NOW, UNBUNDLE, UNITE, UNITE_NOW, Union, UnionEnd, United, already, bundles, cables,
+    entry_notice, members, turn_member, unbundled, unite_cables, unite_ports, united,
 };
 pub use cable::{
     CableDetails, CableEnd, CableVlans, NamedVlan, PortSpeed, Shared, WRITES_BOTH, cable, more_vlans,
 };
 pub use device::{DeviceDetails, PortAddress, address_doubt, device};
+pub use front::{Column, Front, Series, Socket, front};
 pub use port_list::{
-    ABSENT, ACCESS_EXAMPLE, ACCESS_FOR, ADD_PORT, ALL_PORTS, COLOR, COLORS, COLUMNS, DECLARE, DISABLE,
+    ABSENT, ACCESS_EXAMPLE, ACCESS_FOR, ADD_PORT, ALL_PORTS, APPLY, COLOR, COLORS, COLUMNS, DECLARE, DISABLE,
     DISABLED, ENABLE, FRONT, MODE, PortDetails, PortLine, PortList, REMOVE_PORT, TAGGED_EXAMPLE,
     TOO_MANY_PORTS, TRUNK_FOR, Towards, UNCHECK, UnknownVlans, checked, declared, mode_notice, next_color,
-    port_added, port_details, port_list, port_removed, shade,
+    port_added, port_details, port_list, port_removed, shade, untagged_notice,
 };
 pub use ports::{BarePort, bare_ports};
 pub use typed::{Field, FieldError};
@@ -169,6 +172,16 @@ pub fn not_kept(text: &str) -> String {
 /// Une saisie faite pendant que le schéma passait en lecture seule.
 pub fn not_kept_read_only(text: &str) -> String {
     format!("« {} » n'a pas été gardé : lecture seule.", quoted(text))
+}
+
+/// Un réglage tapé pour plusieurs ports, et jamais validé : on est allé ailleurs, ou le schéma est passé en lecture seule.
+pub fn not_applied(ports: usize, is_read_only: bool) -> String {
+    let what = match ports {
+        1 => "d'un port".to_owned(),
+        ports => format!("de {} ports", crate::texts::count(ports)),
+    };
+    let why = if is_read_only { " : lecture seule" } else { "" };
+    format!("Le réglage {what} n'a pas été appliqué{why}.")
 }
 
 /// Pourquoi un réglage est refusé. `None` : ce refus n'est pas d'ici.

@@ -4,10 +4,15 @@ use crate::error::FormatError;
 use crate::json::{Json, Object};
 use crate::kept::{Extra, Opened, Room};
 use crate::{FORMAT, MAX_MANIFEST, Newer, entry};
+use kyf_model::Document;
 use std::borrow::Cow;
 
-/// Les fonctions qu'un fichier peut demander et que cette version a. Aucune : le format 1 n'en a pas.
-const KNOWN: [&str; 0] = [];
+/// Un schéma de plusieurs pages : sans elles, tout se dessinerait au même endroit.
+const PAGES: &str = "pages";
+/// Des relations : sans elles, un équipement se supprimerait en laissant les siennes.
+const RELATIONS: &str = "relations";
+/// Les fonctions qu'un fichier peut demander et que cette version a.
+const KNOWN: [&str; 2] = [PAGES, RELATIONS];
 
 /// Ce que dit `manifest.json`.
 pub struct Manifest {
@@ -51,11 +56,19 @@ pub fn read(text: &str) -> Result<Manifest, FormatError> {
     })
 }
 
-pub fn write(extra: &Extra) -> String {
+/// Ce que ce document demande à qui le lit. Un schéma d'une page, sans relation, ne demande rien.
+fn requires(document: &Document) -> impl Iterator<Item = &'static str> {
+    let pages = (document.pages().len() > 1).then_some(PAGES);
+    let relations = (!document.relations().is_empty()).then_some(RELATIONS);
+    pages.into_iter().chain(relations)
+}
+
+pub fn write(document: &Document, extra: &Extra) -> String {
     let mut json = Json::default();
     json.0.push('{');
     json.raw("format", &FORMAT.to_string());
-    json.raw("requires", "[]");
+    json.key("requires");
+    json.row(requires(document), Json::text);
     json.text_field("writer", env!("CARGO_PKG_VERSION"));
     extra.write(&mut json);
     json.0.push_str("}\n");

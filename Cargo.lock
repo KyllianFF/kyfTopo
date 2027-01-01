@@ -1702,6 +1702,7 @@ dependencies = [
  "kyf_model",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -4262,6 +4263,7 @@ dependencies = [
  "kyf_model",
  "kyf_render",
  "kyf_scene",
+ "resvg",
  "serde",
  "serde_json",
 ]

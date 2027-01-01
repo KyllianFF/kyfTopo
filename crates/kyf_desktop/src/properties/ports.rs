@@ -7,7 +7,7 @@ use super::addresses::shortened;
 use super::panel::{BODY_PAD, See};
 use super::pieces::{Note, Tone};
 use super::port_fields::Form;
-use super::{Ask, Enter, Entry, Properties};
+use super::{Active, Ask, Enter, Entry, Properties, Typed};
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, regular, strong};
 use crate::widgets::{
     Button, Field, Glyph, Look, MOST_SEARCHED, SMALL_HEIGHT, announce, bound_to, clip_node, focus_ring,
@@ -19,7 +19,7 @@ use eframe::egui::{
     accesskit::{Role, Toggled},
     pos2, vec2,
 };
-use kyf_app::details::{self, PortDetails, PortLine, PortList, Towards};
+use kyf_app::details::{self, Front, PortDetails, PortLine, PortList, Towards};
 use kyf_app::files::Work;
 use kyf_app::model::{MAX_INTERFACES, ObjectId};
 use kyf_app::plan::Version;
@@ -30,12 +30,9 @@ use std::sync::Arc;
 
 /// Entre deux morceaux de l'onglet.
 pub(super) const ROWS: f32 = 9.0;
-/// Une case de la façade : sa hauteur, l'écart avec la suivante, et ce qu'elle laisse autour de son nom.
-const CELL: (f32, f32, f32) = (22.0, 3.0, 6.0);
-/// Combien de cases par rangée, au plus et au moins.
-const ACROSS: (usize, usize) = (14, 3);
-/// Au-delà, la façade serait plus longue que la liste : elle ne se montre pas.
-const MOST_CELLS: usize = 56;
+/// Deux switchs empilés, de 48 ports et quatre montants chacun. Au-delà, la façade remplirait plusieurs fois le tiroir avant la liste : elle
+/// ne se montre pas.
+const MOST_CELLS: usize = 104;
 /// Le filtre vient avec plus de ports que cela : en dessous, tous se voient.
 const FEW_PORTS: usize = 12;
 /// La place de la loupe dans son champ, et son milieu.
@@ -72,13 +69,13 @@ pub(super) struct Ports {
     key: Option<(Work, ObjectId)>,
     seen: Option<Arc<Seen>>,
     filter: String,
-    checked: HashSet<ObjectId>,
+    pub(super) checked: HashSet<ObjectId>,
     /// Le port déplié, et s'il vient de l'être : il se montre alors en entier.
-    open: Option<ObjectId>,
+    pub(super) open: Option<ObjectId>,
     reveals: bool,
     /// La ligne, puis la case, où s'arrête le clavier.
     row: Option<ObjectId>,
-    cell: Option<ObjectId>,
+    pub(super) cell: Option<ObjectId>,
     /// La hauteur de leur bande, si elle reste en haut du tiroir, et si la liste a de quoi défiler pour elle.
     band: f32,
     is_pinned: bool,
@@ -87,6 +84,10 @@ pub(super) struct Ports {
     pub(super) shift: f32,
     /// Le champ ouvert sous les ports choisis.
     pub(super) bulk: Option<Bulk>,
+    /// Ce qui y est tapé, quand le clavier est ailleurs : cela vaudra pour les ports choisis au moment de valider.
+    pub(super) draft: Option<Active>,
+    /// Ce que disait ce champ de ces ports, tant que ni eux ni le schéma ne changent.
+    pub(super) shared: Option<(Version, HashSet<ObjectId>, Vec<String>)>,
     /// Ce champ a servi : il se ferme.
     pub(super) is_done: bool,
     /// Les derniers VLAN écrits l'ont été pour les ports choisis : ce qui n'est pas déclaré se dit chez eux.
@@ -127,6 +128,8 @@ pub(super) enum Bulk {
 struct Seen {
     version: Version,
     list: PortList,
+    /// `None` : trop de ports.
+    front: Option<Front>,
     /// Les plus larges : un nom, puis des VLAN, puis un débit.
     widest: [f32; 4],
     /// Le filtre qui a donné `found`, et le port déplié alors : il se montre toujours.
@@ -169,7 +172,7 @@ pub(super) fn part(ui: &mut Ui, place: Rect, name: impl std::hash::Hash + std::f
     ui.new_child(UiBuilder::new().max_rect(place).scope_id(Id::unique(name)))
 }
 
-fn breadth(ui: &Ui, text: &str, font: FontId) -> f32 {
+pub(super) fn breadth(ui: &Ui, text: &str, font: FontId) -> f32 {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
@@ -180,7 +183,7 @@ fn row_id(key: &(Work, ObjectId), port: &ObjectId) -> Id {
     Id::unique(("Port", key.0, &key.1, port))
 }
 
-fn cell_id(key: &(Work, ObjectId), port: &ObjectId) -> Id {
+pub(super) fn cell_id(key: &(Work, ObjectId), port: &ObjectId) -> Id {
     Id::unique(("Case d'un port", key.0, &key.1, port))
 }
 
@@ -213,6 +216,37 @@ impl Ports {
         own.map(|line| line.id.clone()).collect()
     }
 
+    pub(super) fn is_chosen(&self, port: &ObjectId) -> bool {
+        self.checked.contains(port)
+    }
+
+    /// Le premier d'entre eux.
+    pub(super) fn first_chosen(&self) -> Option<&ObjectId> {
+        let mut lines = self.seen.iter().flat_map(|seen| &seen.list.lines);
+        let own = lines.find(|line| self.checked.contains(&line.id));
+        own.map(|line| &line.id)
+    }
+
+    /// Cette saisie, pour les ports choisis maintenant si elle en règle plusieurs.
+    pub(super) fn for_chosen(&self, mut typed: Typed) -> Typed {
+        if typed.field.is_shared() {
+            typed.field = typed.field.with_ports(&self.chosen());
+        }
+        typed
+    }
+
+    /// Ce que dit le champ des ports choisis : à quels agrégats il vaut. Avec des milliers de ports, ce n'est pas à refaire à chaque image.
+    pub(super) fn shared_notes(&mut self, see: &See<'_>, device: &ObjectId) -> Vec<String> {
+        let version = see.session.version();
+        let known = self.shared.as_ref();
+        if let Some((.., notes)) = known.filter(|(own, ports, _)| *own == version && *ports == self.checked) {
+            return notes.clone();
+        }
+        let notes = details::port_notes(see.session.document(), device, &self.chosen());
+        self.shared = Some((version, self.checked.clone(), notes.clone()));
+        notes
+    }
+
     /// Les autres bouts des câbles de ce port.
     pub(super) fn towards(&self, port: &ObjectId) -> Vec<Towards> {
         let lines = self.seen.iter().flat_map(|seen| &seen.list.lines);
@@ -233,7 +267,7 @@ impl Ports {
         lines.filter(|line| self.checked.contains(&line.id)).collect()
     }
 
-    fn turn(&mut self, port: &ObjectId) {
+    pub(super) fn turn(&mut self, port: &ObjectId) {
         if !self.checked.remove(port) {
             self.checked.insert(port.clone());
         }
@@ -278,6 +312,10 @@ impl Ports {
                     widest(&|line| &line.speed),
                 ],
                 version,
+                // Sans aucune prise, la liste vient seule.
+                front: (1..=MOST_CELLS)
+                    .contains(&list.lines.iter().filter(|line| line.is_socket).count())
+                    .then(|| details::front(&list.lines)),
                 text: String::new(),
                 open: None,
                 found: Vec::new(),
@@ -308,7 +346,10 @@ impl Properties {
             };
         }
         let changes = see.session.changes();
-        if !changes {
+        if !changes && self.ports.draft.is_some() {
+            // À l'image suivante, la fenêtre dira que cette saisie est perdue.
+            ui.ctx().request_repaint();
+        } else if !changes {
             self.ports.checked.clear();
             (self.ports.bulk, self.ports.form) = (None, None);
         }
@@ -325,9 +366,8 @@ impl Properties {
         if count == 0 {
             Note::new(Tone::Plain, details::NO_PORTS.to_owned()).show(ui, see.palette);
         } else {
-            if count <= MOST_CELLS {
-                ui.add_space(ROWS);
-                self.front(ui, see, &key, &seen.list.lines);
+            if let Some(front) = &seen.front {
+                self.front(ui, see, &key, (front, &seen.list.lines));
             }
             if count > FEW_PORTS {
                 ui.add_space(ROWS);
@@ -443,13 +483,18 @@ impl Properties {
         if self.enters != Some(Enter::First) {
             return;
         }
-        let first = self.ports.row.clone().or_else(|| {
-            let seen = self.ports.seen.as_ref()?;
-            seen.line(0).map(|line| line.id.clone())
+        let seen = self.ports.seen.as_deref();
+        // Le filtre peut cacher la ligne où il était : ce sera la première que l'on voit.
+        let row = seen.and_then(|seen| {
+            let own = self.ports.row.as_ref();
+            let own = own.and_then(|port| seen.lines().find(|line| line.id == *port));
+            own.or_else(|| seen.line(0))
         });
-        self.enters = Some(first.map_or(Enter::Press(details::ADD_PORT), |port| {
-            Enter::At(row_id(key, &port))
-        }));
+        self.enters = Some(match row {
+            Some(line) => Enter::At(row_id(key, &line.id)),
+            None if !self.ports.filter.is_empty() => Enter::At(filter_id(key)),
+            None => Enter::Press(details::ADD_PORT),
+        });
     }
 
     /// « 23 libres · 5 trunks », et le bouton qui ajoute un port.
@@ -508,117 +553,6 @@ impl Properties {
             response.request_focus();
         }
         response
-    }
-
-    /// La façade : une case par port. Pleine, il est relié ; en pointillés, il est coupé.
-    fn front(&mut self, ui: &mut Ui, see: &See<'_>, key: &(Work, ObjectId), lines: &[PortLine]) {
-        let (height, gap, pad) = CELL;
-        let width = ui.available_width();
-        let widest = lines.iter().map(|line| breadth(ui, line.short(), strong(SMALL)));
-        let need = widest.fold(0.0, f32::max) + pad;
-        let fits = ((width + gap) / (need + gap)) as usize;
-        let across = fits.clamp(ACROSS.1, ACROSS.0);
-        let side = (width - gap * (across - 1) as f32) / across as f32;
-        let down = lines.len().div_ceil(across);
-        let (_, whole) = ui.allocate_space(vec2(width, down as f32 * (height + gap) - gap));
-        let builder = UiBuilder::new()
-            .max_rect(whole)
-            .scope_id(Id::unique("Façade des ports"))
-            .accessibility_role(Role::ListBox)
-            .accessibility_label(details::FRONT);
-        let ui = &mut ui.new_child(builder);
-        bound_to(ui, whole.intersect(ui.clip_rect()));
-        ui.ctx()
-            .accesskit_node_builder(ui.unique_id(), |node| node.set_multiselectable());
-        let changes = see.session.changes();
-        let stop = self.ports.cell.clone();
-        let stop = stop.or_else(|| lines.first().map(|line| line.id.clone()));
-        let mut goes = None;
-        for (rank, line) in lines.iter().enumerate() {
-            let corner = vec2(
-                (rank % across) as f32 * (side + gap),
-                (rank / across) as f32 * (height + gap),
-            );
-            let cell = Rect::from_min_size(whole.min + corner, vec2(side, height));
-            let id = cell_id(key, &line.id);
-            let moved = arrows(ui, id, across, true);
-            let is_on = self.ports.checked.contains(&line.id);
-            let response = option(ui, cell, id, stop.as_ref() == Some(&line.id));
-            self.own.push(id);
-            named(ui, &response, line, is_on, (rank, lines.len()));
-            if response.clicked() {
-                self.ports.cell = Some(line.id.clone());
-                ui.memory_mut(|memory| memory.request_focus(id));
-                if changes {
-                    self.ports.turn(&line.id);
-                } else {
-                    self.ports.unfold(line.id.clone());
-                }
-            }
-            if let Some(step) = moved {
-                goes = lines.get(step.from(rank, lines.len()));
-            }
-            self.cell(ui, see.palette, cell, (line, is_on), &response);
-            if response.hovered() {
-                response.on_hover_text(line.spoken());
-            }
-        }
-        if let Some(line) = goes {
-            self.ports.cell = Some(line.id.clone());
-            ui.memory_mut(|memory| memory.request_focus(cell_id(key, &line.id)));
-        }
-    }
-
-    fn cell(
-        &self,
-        ui: &Ui,
-        palette: &Palette,
-        rect: Rect,
-        (line, is_on): (&PortLine, bool),
-        response: &Response,
-    ) {
-        let painter = ui.painter();
-        // Choisi, il a un second trait autour de lui : jamais le magenta, qui est pour le plan et le clavier.
-        let inner = if is_on { rect.shrink(3.0) } else { rect };
-        let (fill, ink) = match (line.is_wired, response.hovered()) {
-            (true, _) => (palette.ink, palette.on_ink),
-            (false, true) => (palette.active, palette.on_active),
-            (false, false) => (palette.field, palette.ink),
-        };
-        painter.rect_filled(inner, RADIUS_TOUCH, fill);
-        if line.is_disabled {
-            // Coupé et relié : le fond plein reste, et les pointillés passent autour.
-            let edge = if line.is_wired { rect } else { inner }.shrink(0.5);
-            let corners = [
-                edge.left_top(),
-                edge.right_top(),
-                edge.right_bottom(),
-                edge.left_bottom(),
-                edge.left_top(),
-            ];
-            let color = if line.is_wired {
-                palette.surface
-            } else {
-                palette.border
-            };
-            painter.extend(Shape::dashed_line(&corners, Stroke::new(1.0, color), 3.0, 3.0));
-        } else if !line.is_wired {
-            let edge = Stroke::new(1.0, palette.border);
-            painter.rect_stroke(inner, RADIUS_TOUCH, edge, StrokeKind::Inside);
-        }
-        if is_on {
-            let edge = Stroke::new(2.0, palette.ink);
-            painter.rect_stroke(rect, RADIUS_TOUCH, edge, StrokeKind::Inside);
-        }
-        let font = if is_on { strong(SMALL) } else { regular(SMALL) };
-        let galley = painter.layout_no_wrap(line.short().to_owned(), font.clone(), ink);
-        if galley.size().x <= inner.width() {
-            painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
-        } else {
-            let at = inner.min + vec2(2.0, 0.0);
-            written(ui, line.short(), font, ink, at, inner.size() - vec2(3.0, 0.0));
-        }
-        focus_ring(ui, response, rect, palette);
     }
 
     fn filter(&mut self, ui: &mut Ui, palette: &Palette, key: &(Work, ObjectId)) {
@@ -728,7 +662,7 @@ impl Properties {
         if response.clicked() {
             asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
             self.ports.checked.clear();
-            (self.ports.bulk, self.ports.offers) = (None, false);
+            (self.ports.bulk, self.ports.draft, self.ports.offers) = (None, None, false);
             self.enters = Some(Enter::First);
         }
         let mut left = if fits {
@@ -752,7 +686,7 @@ impl Properties {
             if own.is_some() {
                 asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
                 self.ports.bulk = own.filter(|own| bulk != Some(*own));
-                self.ports.form = None;
+                (self.ports.draft, self.ports.form) = (None, None);
                 if let Some(field) = self.bulk_field() {
                     self.enters = Some(Enter::Own(field));
                 }
@@ -784,12 +718,11 @@ impl Properties {
         ui.painter().set(under, fill);
     }
 
-    /// Le champ des ports choisis, s'il est ouvert.
+    /// Le champ des ports choisis, s'il est ouvert. Il reste le même quand le choix change.
     pub(super) fn bulk_field(&self) -> Option<Entry> {
-        let ports = || self.ports.chosen().into();
         Some(match self.ports.bulk? {
-            Bulk::Access => Entry::PortsAccess(ports()),
-            Bulk::Trunk => Entry::PortsTrunk(ports()),
+            Bulk::Access => Entry::PortsAccess([].into()),
+            Bulk::Trunk => Entry::PortsTrunk([].into()),
             Bulk::Unite => return None,
         })
     }
@@ -918,7 +851,7 @@ impl Properties {
             let top = whole.top() + (rank - range.start) as f32 * ROW;
             let rect = Rect::from_min_size(pos2(whole.left(), top), vec2(whole.width(), ROW));
             let id = row_id(key, &line.id);
-            let moved = arrows(ui, id, 1, false);
+            let moved = arrows(ui, id);
             if let Some(step) = moved {
                 goes = Some(step.from(rank, seen.found.len()));
             }
@@ -1105,7 +1038,13 @@ pub(super) fn option(ui: &Ui, rect: Rect, id: Id, is_stop: bool) -> Response {
 }
 
 /// Ce qu'en dit le lecteur d'écran.
-fn named(ui: &Ui, response: &Response, line: &PortLine, is_on: bool, (rank, count): (usize, usize)) {
+pub(super) fn named(
+    ui: &Ui,
+    response: &Response,
+    line: &PortLine,
+    is_on: bool,
+    (rank, count): (usize, usize),
+) {
     let spoken = line.spoken();
     response.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, is_on, &spoken));
     ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -1135,30 +1074,25 @@ impl Step {
     }
 }
 
-/// Les flèches, Début et Fin, prises à l'objet qui a le clavier. `across` : combien en saute une flèche verticale.
-pub(super) fn arrows(ui: &Ui, id: Id, across: usize, is_grid: bool) -> Option<Step> {
+/// Les flèches, Début et Fin, prises à la ligne qui a le clavier.
+pub(super) fn arrows(ui: &Ui, id: Id) -> Option<Step> {
     if !ui.memory(|memory| memory.has_focus(id)) {
         return None;
     }
     let filter = EventFilter {
-        horizontal_arrows: is_grid,
         vertical_arrows: true,
         ..EventFilter::default()
     };
     ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
-    let across = across as isize;
     let keys = [
-        (Key::ArrowDown, Step::By(across)),
-        (Key::ArrowUp, Step::By(-across)),
-        (Key::PageDown, Step::By(10 * across)),
-        (Key::PageUp, Step::By(-10 * across)),
+        (Key::ArrowDown, Step::By(1)),
+        (Key::ArrowUp, Step::By(-1)),
+        (Key::PageDown, Step::By(10)),
+        (Key::PageUp, Step::By(-10)),
         (Key::Home, Step::First),
         (Key::End, Step::Last),
-        (Key::ArrowRight, Step::By(1)),
-        (Key::ArrowLeft, Step::By(-1)),
     ];
-    let count = if is_grid { keys.len() } else { keys.len() - 2 };
-    let mut keys = keys.into_iter().take(count);
+    let mut keys = keys.into_iter();
     ui.input_mut(|input| keys.find(|(key, _)| input.consume_key(Modifiers::NONE, *key)))
         .map(|(_, step)| step)
 }

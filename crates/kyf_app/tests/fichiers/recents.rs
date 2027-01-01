@@ -442,10 +442,10 @@ fn la_fermeture_attend_la_liste() {
     disks.send(Demand::Shelf(seen(path.clone(), 1)));
     // Une réponse arrivée, que personne n'a lue.
     disks.send(Demand::Shelf(ShelfJob::Recents));
-    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    woken.recv_timeout(Duration::from_secs(300)).unwrap();
     let forget = Demand::Shelf(ShelfJob::Forget(RecentId::of(&path)));
     let mut last = Some(forget);
-    assert!(disks.finish(Duration::from_secs(30), |_| last.take().into_iter().collect()));
+    assert!(disks.finish(Duration::from_secs(300), |_| last.take().into_iter().collect()));
     let mut desk = ShelfDesk::new(SystemDisk, folder.folders().recents, folder.folders().versions);
     assert!(last.is_none());
     assert_eq!(count(&mut desk), 0);

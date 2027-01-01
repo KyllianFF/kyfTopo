@@ -20,7 +20,6 @@ mod setting;
 mod shift;
 mod view;
 
-pub use add::{free_place, free_place_in};
 pub use arrange::{Arrange, side};
 pub use attach::{Junction, junction};
 pub use bundle::{
@@ -40,8 +39,8 @@ pub use ports::{
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Color, Device, DeviceSize, Document, LabelSettings, MAX_MEMBERS, MAX_NAME, MAX_SHORT_TEXT,
-    MAX_VLANS, Medium, ObjectId, Patch, PortMode, Position, Speed, VlanId, VlanList,
+    CableShape, Color, Device, DeviceSize, Document, LabelSettings, Lacp, MAX_MEMBERS, MAX_NAME,
+    MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode, Position, Speed, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -236,6 +235,8 @@ pub enum Command {
     Bundle {
         /// Les agrégats à faire : voir [`bundle_ends`], [`bundle_ports`] et [`far_end`].
         ends: Vec<BundleEnd>,
+        /// Comment ils se négocient, le même choix à tous les bouts. `None` : statiques.
+        lacp: Option<Lacp>,
     },
     /// Change le nom d'un agrégat. Deux agrégats d'un équipement n'ont pas le même.
     RenameBundle {
@@ -250,6 +251,13 @@ pub enum Command {
         bundle: ObjectId,
         /// Tous ses ports.
         ports: Vec<ObjectId>,
+    },
+    /// Change la façon dont un agrégat se négocie. Celui d'en face garde la sienne.
+    SetLacp {
+        /// L'agrégat.
+        bundle: ObjectId,
+        /// Ce qu'il fait. `None` : il est statique.
+        lacp: Option<Lacp>,
     },
     /// Défait un agrégat : ses VLAN s'écrivent sur ses ports, qui gardent leurs câbles.
     Unbundle {
@@ -729,7 +737,8 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::DeclareVlans { vlans } => view::declare_all(document, vlans, ids),
         Command::SetVlan { number, change } => view::set_vlan(document, *number, change),
         Command::RemoveVlan { number } => Ok(view::remove_vlan(document, *number)),
-        Command::Bundle { ends } => bundle::create(document, ends, ids),
+        Command::Bundle { ends, lacp } => bundle::create(document, ends, *lacp, ids),
+        Command::SetLacp { bundle, lacp } => bundle::negotiate(document, bundle, *lacp),
         Command::RenameBundle { bundle, name } => bundle::rename(document, bundle, name),
         Command::SetMembers { bundle, ports } => bundle::set_members(document, bundle, ports),
         Command::Unbundle { bundle } => bundle::undo(document, bundle),

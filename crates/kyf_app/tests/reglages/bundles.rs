@@ -6,7 +6,7 @@ use kyf_app::session::{Refused, Session};
 use kyf_app::shortcuts::Action;
 use kyf_app::texts::Notice;
 use kyf_edit::Command;
-use kyf_model::{Aggregate, Document, MAX_MEMBERS, ObjectId, PortKind, PortMode, PortVlans};
+use kyf_model::{Aggregate, Document, Lacp, MAX_MEMBERS, ObjectId, PortKind, PortMode, PortVlans};
 
 /// Trois câbles de SW-Core à SW-Etage1, dont un dessiné dans l'autre sens, et un vers SW-Etage2. Le port 1/6 n'a pas de câble.
 fn office() -> Document {
@@ -118,9 +118,9 @@ fn deux_cables_se_reunissent_aux_deux_bouts_en_un_seul_pas() {
     );
     let names = ["Po1".to_owned(), "Po1".to_owned()];
     assert_eq!(union.refusal(session.document(), &names), None);
-    let command = union.command(&names);
+    let command = union.command(&names, Some(Lacp::Active));
     let report = session.play(&command).unwrap().unwrap();
-    let Command::Bundle { ends } = &command else {
+    let Command::Bundle { ends, .. } = &command else {
         panic!()
     };
     let said = details::united(session.document(), &report, ends);
@@ -156,9 +156,9 @@ fn deux_cables_se_reunissent_aux_deux_bouts_en_un_seul_pas() {
 fn un_nom_different_a_chaque_bout_se_dit() {
     let mut session = Session::new(office());
     let union = details::unite_cables(session.document(), &ids(&["l1", "l2"])).unwrap();
-    let command = union.command(&["Po1".to_owned(), "Po3".to_owned()]);
+    let command = union.command(&["Po1".to_owned(), "Po3".to_owned()], Some(Lacp::Active));
     let report = session.play(&command).unwrap().unwrap();
-    let Command::Bundle { ends } = &command else {
+    let Command::Bundle { ends, .. } = &command else {
         panic!()
     };
     assert_eq!(
@@ -311,9 +311,9 @@ fn des_ports_offrent_l_autre_bout_quand_il_peut_suivre() {
 
     let mut session = Session::new(start.clone());
     let alone = own(&["1/3", "1/6"]).unwrap();
-    let command = alone.command(&["Po1".to_owned()]);
+    let command = alone.command(&["Po1".to_owned()], Some(Lacp::Active));
     let report = session.play(&command).unwrap().unwrap();
-    let Command::Bundle { ends } = &command else {
+    let Command::Bundle { ends, .. } = &command else {
         panic!()
     };
     let said = details::united(session.document(), &report, ends);
@@ -376,7 +376,7 @@ fn defaire_dit_ce_que_gardent_les_ports_et_s_annule() {
         let union = details::unite_cables(session.document(), &ids(&["l1", "l2"])).unwrap();
         play(
             &mut session,
-            &union.command(&["Po1".to_owned(), "Po1".to_owned()]),
+            &union.command(&["Po1".to_owned(), "Po1".to_owned()], Some(Lacp::Active)),
         );
         let made = session.document().aggregates()[0].id.clone();
         assert_eq!(text(&undo(&mut session, made.as_str())), wanted);
@@ -509,7 +509,7 @@ fn reunir_puis_defaire_rend_les_memes_ports() {
         let mut session = Session::new(start.clone());
         play(
             &mut session,
-            &union.command(&["Po1".to_owned(), "Po1".to_owned()]),
+            &union.command(&["Po1".to_owned(), "Po1".to_owned()], Some(Lacp::Active)),
         );
         let bundle = session.document().aggregates()[0].clone();
         // Un port de plus, puis le même de moins.
@@ -610,6 +610,7 @@ fn un_cable_nomme_ses_vlan_declares() {
         ];
         let known = [(99, "Gestion"), (10, "Bureaux"), (10, "Autre"), (20, "")];
         let known = known.iter().enumerate().map(|(rank, (number, name))| Vlan {
+            details: None,
             id: id(&format!("v{rank}")),
             number: VlanId::new(*number).unwrap(),
             name: (*name).to_owned(),
@@ -659,4 +660,40 @@ fn les_bouts_differents_disent_en_quoi() {
     let hybrid = vlans(PortMode::Hybrid, None, Some("10"));
     assert_eq!(of(trunk(None, "10"), hybrid), ["Différents : trunk et hybride."]);
     assert!(of(trunk(None, "10"), trunk(None, "10")).is_empty());
+}
+
+/// Réunir donne la même négociation aux deux bouts ; la changer ensuite ne vaut que pour celui que l'on règle.
+#[test]
+fn la_negociation_se_choisit_puis_se_regle_bout_par_bout() {
+    for (lacp, name) in details::NEW_NEGOTIATIONS {
+        let start = office();
+        let mut session = Session::new(start.clone());
+        let union = details::unite_cables(&start, &ids(&["l1", "l2"])).unwrap();
+        play(
+            &mut session,
+            &union.command(&["Po1".to_owned(), "Po1".to_owned()], lacp),
+        );
+        let said = |session: &Session, device: &str| {
+            let line = details::bundles(session.document(), &id(device)).remove(0);
+            let mut all = details::NEGOTIATIONS.into_iter();
+            (line.id, all.find(|(own, _)| *own == line.lacp).unwrap().1)
+        };
+        let wanted = if name == "LACP" { "LACP actif" } else { "Statique" };
+        let (bundle, here) = said(&session, "SW-Core");
+        assert_eq!([here, said(&session, "SW-Etage1").1], [wanted; 2]);
+        let passive = Some(Lacp::Passive);
+        play(
+            &mut session,
+            &Command::SetLacp {
+                bundle,
+                lacp: passive,
+            },
+        );
+        assert_eq!(said(&session, "SW-Core").1, "LACP passif");
+        assert_eq!(said(&session, "SW-Etage1").1, wanted);
+        session.undo().unwrap();
+        assert_eq!(said(&session, "SW-Core").1, wanted);
+        session.undo().unwrap();
+        assert_eq!(*session.document(), start);
+    }
 }

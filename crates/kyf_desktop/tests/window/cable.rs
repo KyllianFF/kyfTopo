@@ -9,7 +9,7 @@ use super::properties::{
 use super::swap::{choose, link, port};
 use super::*;
 use kyf_app::focus::Target;
-use kyf_app::model::{Document, Medium, PortMode};
+use kyf_app::model::{Document, Lacp, Medium, PortMode};
 use kyf_app::session::Session;
 
 const UNTAGGED: &str = "VLAN non tagué";
@@ -254,6 +254,16 @@ fn les_vlan_se_reglent_aux_deux_bouts() {
         assert_eq!(vlans(&window, name).2, "10,40", "{name}");
     }
     undo(&mut window);
+    // Un numéro répété ne s'écrit qu'une fois : la liste se range, aux deux bouts.
+    enter(&mut window, TAGGED);
+    retype(&mut window, "10,10,9-11");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    for name in ["SW-Core", "SW-Etage2"] {
+        assert_eq!(vlans(&window, name).2, "9-11", "{name}");
+    }
+    assert_eq!(value(&window, TAGGED), "9-11");
+    undo(&mut window);
     assert_eq!(document(&window), before);
     press(&mut window, Role::RadioButton, "Hybride");
     for name in ["SW-Core", "SW-Etage2"] {
@@ -415,6 +425,82 @@ fn deux_cables_se_reunissent_depuis_le_tiroir() {
     }
 }
 
+fn is_on(window: &Window, name: &str) -> bool {
+    let node = find(window, Role::RadioButton, name).unwrap();
+    node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+fn lacps(window: &Window) -> [Option<Lacp>; 2] {
+    let all = document(window);
+    ["SW-Core", "SW-Etage1"].map(|name| {
+        let device = id(window, name);
+        let mut own = all.aggregates().iter().filter(|one| one.device == device);
+        own.next().unwrap().lacp
+    })
+}
+
+/// LACP est proposé, « actif » aux deux bouts. « Statique » se choisit avant, chaque bout se règle après, un pas chacun.
+#[test]
+fn la_negociation_se_choisit_avant_et_se_regle_apres() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        for (choice, wanted) in [(None, Some(Lacp::Active)), (Some("Statique"), None)] {
+            let mut window = sized(size, Sample::Siege);
+            twin(&mut window);
+            let start = document(&window);
+            let names = twins_of_core(&window);
+            pair(&mut window);
+            alt_enter(&mut window);
+            press(&mut window, Role::Button, UNITE);
+            assert!(is_on(&window, "LACP") && !is_on(&window, "Statique"));
+            if let Some(choice) = choice {
+                press(&mut window, Role::RadioButton, choice);
+                assert!(is_on(&window, choice) && !is_on(&window, "LACP"));
+                assert_eq!(document(&window), start, "rien ne se crée encore");
+            }
+            press(&mut window, Role::Button, NOW);
+            assert_eq!(lacps(&window), [wanted; 2], "{size:?}");
+            undo(&mut window);
+            assert_eq!(document(&window), start, "{size:?}");
+            // Depuis les ports, la même question ; puis l'agrégat déplié.
+            chosen_ports(&mut window, &names.iter().map(|name| &**name).collect::<Vec<_>>());
+            press(&mut window, Role::Button, UNITE);
+            if let Some(choice) = choice {
+                press(&mut window, Role::RadioButton, choice);
+            }
+            press(&mut window, Role::Button, NOW);
+            assert_eq!(lacps(&window), [wanted; 2], "{size:?}");
+            let made = document(&window);
+            press(&mut window, Role::RadioButton, "LACP passif");
+            assert_eq!(lacps(&window), [Some(Lacp::Passive), wanted], "{size:?}");
+            assert!(is_on(&window, "LACP passif"));
+            undo(&mut window);
+            assert_eq!(document(&window), made, "{size:?}");
+            window.state_mut().session_mut().freeze(true);
+            settle(&mut window);
+            press(&mut window, Role::RadioButton, "LACP passif");
+            assert_eq!(document(&window), made, "lecture seule");
+        }
+    }
+}
+
+/// Le clavier : les flèches changent la négociation, Échap y referme la question, Entrée sur « Réunir » la garde.
+#[test]
+fn la_negociation_se_change_aux_fleches() {
+    let mut window = wide();
+    both(&mut window);
+    press(&mut window, Role::Button, UNITE);
+    for _ in 0..2 {
+        key(&mut window, Key::Tab);
+    }
+    assert_eq!(focused(&window).as_deref(), Some("LACP"));
+    key(&mut window, Key::ArrowRight);
+    assert_eq!(focused(&window).as_deref(), Some("Statique"));
+    assert!(is_on(&window, "Statique"));
+    key(&mut window, Key::Escape);
+    assert!(is_open(&window) && !shown(&window, "Nom sur "));
+    assert!(document(&window).aggregates().is_empty());
+}
+
 /// Un nom pris ou vide se refuse sur place, le bouton grisé. Entrée crée, Échap referme la question puis le tiroir.
 #[test]
 fn la_question_se_refuse_et_se_referme_sans_rien_changer() {
@@ -528,7 +614,7 @@ fn un_cable_reuni_regle_ses_agregats() {
     assert_eq!(document(&window), before);
 }
 
-/// Contraste élevé : la bande est inversée, et son bouton plein se lit quand même.
+/// Contraste élevé : la bande est inversée, et son bouton plein et la négociation se lisent quand même.
 #[test]
 fn reunir_se_lit_dans_la_bande_en_contraste_eleve() {
     let app = App::with(Sample::Siege, "Carte d'essai".to_owned());
@@ -539,25 +625,34 @@ fn reunir_se_lit_dans_la_bande_en_contraste_eleve() {
     let names = twins_of_core(&window);
     chosen_ports(&mut window, &names.iter().map(|name| &**name).collect::<Vec<_>>());
     press(&mut window, Role::Button, UNITE);
-    let place = find(&window, Role::Button, NOW).unwrap().rect();
-    let mut fill = None;
-    let mut ink = None;
-    for clipped in &window.output().shapes {
-        match &clipped.shape {
-            Shape::Rect(rect) if rect.rect.contains(place.center()) && rect.fill.a() == 255 => {
-                fill = Some(rect.fill);
-            }
-            Shape::Text(text) if text.galley.text() == NOW => {
-                ink = text.galley.job.sections.first().map(|part| part.format.color);
-                ink = text.override_text_color.or(ink);
-                if ink == Some(egui::Color32::PLACEHOLDER) {
-                    ink = Some(text.fallback_color);
+    for (role, name) in [
+        (Role::Button, NOW),
+        (Role::RadioButton, "LACP"),
+        (Role::RadioButton, "Statique"),
+    ] {
+        let place = find(&window, role, name).unwrap().rect();
+        let mut fill = None;
+        let mut ink = None;
+        for clipped in &window.output().shapes {
+            match &clipped.shape {
+                Shape::Rect(rect) if rect.rect.contains(place.center()) && rect.fill.a() == 255 => {
+                    fill = Some(rect.fill);
                 }
+                Shape::Text(text) if text.galley.text() == name => {
+                    ink = text.galley.job.sections.first().map(|part| part.format.color);
+                    ink = text.override_text_color.or(ink);
+                    if ink == Some(egui::Color32::PLACEHOLDER) {
+                        ink = Some(text.fallback_color);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
+        assert!(
+            fill.is_some() && ink.is_some() && fill != ink,
+            "{name} {fill:?} {ink:?}"
+        );
     }
-    assert!(fill.is_some() && ink.is_some() && fill != ink, "{fill:?} {ink:?}");
 }
 
 /// Chaque raison se lit sous le bouton grisé.

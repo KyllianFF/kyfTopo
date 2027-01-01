@@ -4,8 +4,8 @@ use crate::archive::Entry;
 use crate::error::{FormatError, short};
 use crate::json::{Json, Object, compact, is_sound};
 use crate::words::Word;
-use kyf_model::ObjectId;
-use std::collections::HashMap;
+use kyf_model::{ImageName, ObjectId};
+use std::collections::{BTreeMap, HashMap};
 
 /// Ce qu'une version ne connaît pas d'un fichier, rangé par identifiant à part du document : une commande n'en sait rien, un
 /// objet rendu par « Annuler » le retrouve, et une copie ne le reçoit pas.
@@ -15,12 +15,18 @@ pub struct Kept {
     pub(crate) root: Extra,
     pub(crate) cabling: Extra,
     pub(crate) labels: Extra,
-    /// Des VLAN, des équipements, des câbles et des agrégats : leurs identifiants sont tous différents.
+    /// Des pages, des VLAN, des équipements, des câbles, des agrégats, des zones, des notes et des relations : leurs identifiants sont
+    /// tous différents.
     pub(crate) objects: HashMap<ObjectId, Extra>,
     /// Des interfaces, par équipement.
     pub(crate) ports: HashMap<ObjectId, HashMap<ObjectId, Extra>>,
+    /// De ce qu'un équipement ou un câble a sur une autre page que la sienne : par objet, puis par page.
+    pub(crate) elsewhere: HashMap<ObjectId, HashMap<ObjectId, Extra>>,
     /// Les entrées de l'archive, dans leur ordre.
     pub(crate) entries: Vec<Entry>,
+    /// Les images que les notes montrent, ou ont montrées. Le document les cite : elles ne sont pas inconnues, mais ne se comptent et ne se
+    /// gardent qu'avec le reste.
+    pub(crate) images: BTreeMap<ImageName, Entry>,
     /// Vrai pour un fichier en lecture seule.
     pub(crate) is_locked: bool,
 }
@@ -31,27 +37,47 @@ impl Kept {
         *self == Self::default()
     }
 
+    /// Vrai si le fichier a quelque chose que cette version ne connaît pas. Une image qu'une note montre n'en est pas.
+    pub fn has_unknown(&self) -> bool {
+        // Un mot remplacé peut laisser une place vide.
+        !self.extras().all(Extra::is_empty) || !self.entries.is_empty()
+    }
+
+    fn extras(&self) -> impl Iterator<Item = &Extra> {
+        let whole = [&self.manifest, &self.root, &self.cabling, &self.labels];
+        let ports = self.ports.values().flat_map(HashMap::values);
+        let elsewhere = self.elsewhere.values().flat_map(HashMap::values);
+        let extras = whole.into_iter().chain(self.objects.values());
+        extras.chain(ports).chain(elsewhere)
+    }
+
     /// Vrai pour un fichier en lecture seule : [`crate::write`] refusera.
     pub fn is_locked(&self) -> bool {
         self.is_locked
     }
 
-    /// Mémoire estimée, en octets.
-    pub fn weight(&self) -> usize {
-        let whole = [&self.manifest, &self.root, &self.cabling, &self.labels];
-        let ports = self.ports.values().flat_map(HashMap::values);
-        let extras = whole.into_iter().chain(self.objects.values()).chain(ports);
-        let entries = self.entries.iter().map(Entry::weight);
-        size_of::<Self>() + extras.map(Extra::weight).sum::<usize>() + entries.sum::<usize>()
+    /// Interdit de réécrire ce fichier : ce qui l'ouvre n'en montre ou n'en garde qu'une partie.
+    pub fn lock(&mut self) {
+        self.is_locked = true;
     }
 
-    /// Les noms des entrées gardées, dans leur ordre.
+    /// Mémoire estimée, en octets.
+    pub fn weight(&self) -> usize {
+        let entries = self.entries.iter().chain(self.images.values()).map(Entry::weight);
+        size_of::<Self>() + self.extras().map(Extra::weight).sum::<usize>() + entries.sum::<usize>()
+    }
+
+    /// Les noms des entrées inconnues, dans leur ordre.
     pub fn entries(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|entry| &*entry.name)
     }
 
     pub(crate) fn port(&self, device: &ObjectId, port: &ObjectId) -> Option<&Extra> {
         self.ports.get(device)?.get(port)
+    }
+
+    pub(crate) fn on_page(&self, object: &ObjectId, page: &ObjectId) -> Option<&Extra> {
+        self.elsewhere.get(object)?.get(page)
     }
 }
 
@@ -64,21 +90,53 @@ pub struct Extra {
     unknown: Vec<(&'static str, String)>,
     /// Ce qui est inconnu dans les objets qu'il contient.
     nested: Vec<(&'static str, Extra)>,
+    /// Ce qui est inconnu dans les objets de ses listes qui n'ont pas d'identifiant.
+    items: Vec<Item>,
+}
+
+/// Ce qui est inconnu dans un objet sans identifiant. On le reconnaît à ce qu'il dit : modifié, il le perd ; « Annuler » le lui rend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Item {
+    list: &'static str,
+    /// Ses champs connus, tels qu'ils s'écrivent.
+    known: String,
+    extra: Extra,
 }
 
 impl Extra {
     pub fn is_empty(&self) -> bool {
-        self.fields.is_empty() && self.unknown.is_empty() && self.nested.is_empty()
+        let Self {
+            fields,
+            unknown,
+            nested,
+            items,
+        } = self;
+        fields.is_empty() && unknown.is_empty() && nested.is_empty() && items.is_empty()
     }
 
     fn weight(&self) -> usize {
         let fields = self.fields.iter().map(|(key, value)| key.len() + value.len());
         let unknown = self.unknown.iter().map(|(_, value)| value.len());
         let nested = self.nested.iter().map(|(_, extra)| extra.weight());
+        let items = self.items.iter().map(|item| {
+            let around = size_of::<Item>() - size_of::<Self>();
+            around + item.known.len() + item.extra.weight()
+        });
         let lines = self.fields.len() + self.unknown.len();
         size_of::<Self>()
             + lines * size_of::<(String, String)>()
-            + fields.chain(unknown).chain(nested).sum::<usize>()
+            + fields.chain(unknown).chain(nested).chain(items).sum::<usize>()
+    }
+
+    /// Ce qu'un objet de la liste `list` a d'inconnu, s'il dit `known`. Deux objets qui disent la même chose reprennent chacun le leur, dans
+    /// l'ordre : `used` retient ceux qui sont déjà repris.
+    pub fn of_item(&self, list: &str, known: &str, used: &mut Vec<usize>) -> Option<&Self> {
+        let mut items = self.items.iter().enumerate();
+        let is_own =
+            |rank: usize, item: &Item| item.list == list && item.known == known && !used.contains(&rank);
+        let (rank, item) = items.find(|(rank, item)| is_own(*rank, item))?;
+        used.push(rank);
+        Some(&item.extra)
     }
 
     pub fn nested(&self, key: &str) -> Option<&Self> {
@@ -133,6 +191,7 @@ pub struct Opened<'a> {
     pub object: Object<'a>,
     unknown: Vec<(&'static str, String)>,
     nested: Vec<(&'static str, Extra)>,
+    items: Vec<Item>,
 }
 
 impl<'a> Opened<'a> {
@@ -141,11 +200,25 @@ impl<'a> Opened<'a> {
             object,
             unknown: Vec::new(),
             nested: Vec::new(),
+            items: Vec::new(),
         }
     }
 
     pub fn word<W: Word>(&mut self, key: &'static str) -> Result<Option<W>, FormatError> {
         self.object.word(key, &mut self.unknown)
+    }
+
+    /// Le nom d'une image. D'une autre forme, il se garde comme un mot inconnu : ce sera peut-être une autre sorte d'image.
+    pub fn image(&mut self) -> Result<Option<ImageName>, FormatError> {
+        let Some(raw) = self.object.raw("image") else {
+            return Ok(None);
+        };
+        let text: String = serde_json::from_str(raw.get()).map_err(|_| self.object.invalid("image"))?;
+        let name = ImageName::parse(&text);
+        if name.is_none() {
+            self.keep("image", raw.get());
+        }
+        Ok(name)
     }
 
     /// Garde telle quelle la valeur d'un champ connu.
@@ -159,10 +232,16 @@ impl<'a> Opened<'a> {
         }
     }
 
+    /// Garde ce qu'un objet sans identifiant a d'inconnu : voir [`Extra::of_item`].
+    pub fn keep_item(&mut self, list: &'static str, known: String, extra: Extra) {
+        self.items.push(Item { list, known, extra });
+    }
+
     /// Ce qui reste d'inconnu, une fois les champs connus pris.
     pub fn finish(self, room: &mut Room) -> Result<Extra, FormatError> {
         let mut extra = Extra {
             nested: self.nested,
+            items: self.items,
             ..Extra::default()
         };
         for (key, raw) in self.object.rest() {
@@ -197,6 +276,19 @@ impl Room {
             left: most,
             is_full: false,
         }
+    }
+
+    /// Compte ce qui entoure l'inconnu d'une autre page : il peut s'écrire seul, sans rien que le document compte.
+    pub fn take_page(&mut self, page: &ObjectId) {
+        let mut id = Json::default();
+        id.text(page.as_str());
+        self.take("elsewhere", "[{},]");
+        self.take("page", &id.0);
+    }
+
+    /// Compte un objet qui peut ne contenir que de l'inconnu.
+    pub fn take_empty(&mut self, key: &str) {
+        self.take(key, "{}");
     }
 
     /// Compte un champ, tel qu'il s'écrira. Faux s'il ne tient pas.

@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 /// Rien d'autre ne change : ni un équipement, ni un câble qui a sa forme, ni un tracé posé à la main, ni le rangement en peigne.
 pub fn plan(document: &Document, setting: ViewSetting) -> Transaction {
-    let before = settings(document);
+    let before = Settings::of(document);
     let mut after = before.clone();
     match setting {
         ViewSetting::Labels(labels) => after.labels = labels,
@@ -55,7 +55,7 @@ fn add(
     new: impl IntoIterator<Item = (VlanId, String, Option<Color>)>,
     ids: &mut Ids,
 ) -> Result<Transaction, Refusal> {
-    let before = settings(document);
+    let before = Settings::of(document);
     let mut after = before.clone();
     let mut taken = Ids::taken(document);
     after
@@ -65,6 +65,7 @@ fn add(
             number,
             name,
             color,
+            details: None,
         }));
     // Un fichier peut déclarer deux fois un numéro : la place peut manquer avant les numéros.
     if after.vlans.len() > MAX_VLANS && after != before {
@@ -75,7 +76,7 @@ fn add(
 
 /// Le nom ou la couleur d'un VLAN. De deux du même numéro, c'est le premier qui change : c'est lui que montrent le plan et la légende.
 pub fn set_vlan(document: &Document, number: VlanId, change: &VlanChange) -> Result<Transaction, Refusal> {
-    let before = settings(document);
+    let before = Settings::of(document);
     let mut after = before.clone();
     let own = after.vlans.iter_mut().find(|vlan| vlan.number == number);
     let own = own.ok_or(Refusal::UnknownVlan(number))?;
@@ -88,7 +89,7 @@ pub fn set_vlan(document: &Document, number: VlanId, change: &VlanChange) -> Res
 
 /// Un VLAN de moins dans la liste. Un câble ou un port qui le porte le porte encore.
 pub fn remove_vlan(document: &Document, number: VlanId) -> Transaction {
-    let before = settings(document);
+    let before = Settings::of(document);
     let mut after = before.clone();
     after.vlans.retain(|vlan| vlan.number != number);
     replaced(before, after)
@@ -100,15 +101,6 @@ fn vlan_name(name: &str) -> Result<String, Refusal> {
         return Err(Refusal::VlanNameTooLong);
     }
     Ok(name)
-}
-
-fn settings(document: &Document) -> Settings {
-    Settings {
-        title: document.title().to_owned(),
-        vlans: document.vlans().to_vec(),
-        cabling: document.cabling(),
-        labels: document.labels(),
-    }
 }
 
 fn replaced(before: Settings, after: Settings) -> Transaction {

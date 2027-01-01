@@ -575,6 +575,9 @@ impl App {
         self.insert.calm(ui.ctx());
         let taken = std::mem::take(&mut self.start.places);
         self.canvas.taken = taken;
+        self.canvas.numbers = self.review.places().to_vec();
+        let named = self.review.named();
+        self.session_mut().always_name(&named);
         self.tools.show_only(self.is_pointed());
         let desk = self.open.desk();
         let effects = self
@@ -617,6 +620,7 @@ impl App {
         }
         self.follow(ui, &whole, before);
         self.start_here(ui, &palette, &bars);
+        self.mark_review(ui, &palette, &bars);
 
         // Avant les barres : Tab y mène juste après le plan.
         let version = self.session().version();
@@ -1369,6 +1373,8 @@ impl App {
         let (width, size, below) = START;
         let mut all = ui.max_rect();
         all.max.x -= bars.right();
+        // La légende est sur le plan : l'invite se pose à côté.
+        all.min.x += bars.left();
         let width = width.min(all.width() - 4.0 * EDGE);
         let text = Keyed::new(ui.painter(), START_TEXT, size, width, Align::Center);
         let at = pos2(all.center().x, all.top() + bars.top() + below);

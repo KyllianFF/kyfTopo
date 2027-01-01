@@ -2,7 +2,9 @@
 
 use crate::{done, id, idle, office, refused, vlan};
 use kyf_edit::{Command, Refusal, VlanChange};
-use kyf_model::{Color, Document, MAX_SHORT_TEXT, MAX_VLANS, Vlan, VlanId};
+use kyf_model::{Color, Document, MAX_SHORT_TEXT, MAX_VLANS, Vlan, VlanDetails, VlanId};
+
+use std::sync::Arc;
 
 const RED: Option<Color> = Some(Color([200, 0, 0]));
 const GREY: Option<Color> = Some(Color([90, 90, 90]));
@@ -43,6 +45,7 @@ fn said(document: &Document) -> Vec<(u16, &str, Option<Color>)> {
 
 fn with(vlans: impl IntoIterator<Item = (u16, &'static str)>) -> Document {
     let vlans = vlans.into_iter().enumerate().map(|(rank, (own, name))| Vlan {
+        details: None,
         id: id(&format!("vlan{rank}")),
         number: number(own),
         name: name.to_owned(),
@@ -126,4 +129,29 @@ fn un_schema_ne_declare_pas_plus_de_vlan_qu_il_n_en_existe() {
     idle(&full, &all(&[1, 2]));
     let next = done(&full, &remove(1));
     assert_eq!(done(&next, &all(&[1, most])).vlans().len(), MAX_VLANS);
+}
+
+/// Un nom, une couleur ou un retrait ne touche ni à la description du schéma, ni aux détails d'un VLAN.
+#[test]
+fn regler_ou_retirer_un_vlan_garde_la_description_et_les_details() {
+    let mut vlans = with([(10, "Bureaux"), (20, "Serveurs")]).vlans().to_vec();
+    for (vlan, subnet) in vlans.iter_mut().zip(["10.0.10.0/24", "10.0.20.0/24"]) {
+        vlan.details = Some(Arc::new(VlanDetails {
+            usage: "data".to_owned(),
+            subnets: vec![subnet.to_owned()],
+            ..VlanDetails::default()
+        }));
+    }
+    let start = office().with_vlans(vlans).unwrap();
+    let start = start.with_description("Siège, deux étages").unwrap();
+    let all = [rename(20, "Calcul"), recolor(20, GREY), remove(10), all(&[30])];
+    for command in all {
+        let next = done(&start, &command);
+        assert_eq!(next.description(), "Siège, deux étages", "{command:?}");
+        let (old, new) = (
+            &start.vlans()[1],
+            &next.vlans().iter().find(|own| own.number == number(20)),
+        );
+        assert_eq!(new.unwrap().details, old.details, "{command:?}");
+    }
 }

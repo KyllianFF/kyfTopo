@@ -3,8 +3,9 @@ use crate::files::open;
 use crate::samples::{Template, bundles, generated, siege, template};
 use kyf_edit::Command;
 use kyf_model::{
-    Aggregate, Device, Document, End, Interface, LabelSettings, Link, Medium, ObjectId, PortVlans, Position,
-    Vlan, VlanId, VlanLabels,
+    Aggregate, Cited, Device, DeviceDetails, Document, End, Ignored, Interface, LabelSettings, Link,
+    LinkDetails, Medium, Member, ObjectId, PortDetails, PortVlans, Position, Property, Status, View, Vlan,
+    VlanDetails, VlanId, VlanLabels, noted,
 };
 use std::io::Read as _;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -81,6 +82,7 @@ fn telling() -> Document {
         number: VlanId::new(12).unwrap(),
         name: said(2),
         color: None,
+        details: None,
     };
     let labels = LabelSettings {
         ports: true,
@@ -209,6 +211,165 @@ fn une_valeur_masquee_n_est_nulle_part_dans_le_fichier() {
     }
 }
 
+/// Un schéma dont chaque détail, identifiants compris, répète un nom ou une adresse.
+fn told() -> Document {
+    let whole = telling();
+    let said = || {
+        "SW-Témoin par 10.77.12.1, hôte srv-fennec, pile tapir-nord, 0277.AA00.1122\nvers 10.88.2.1"
+            .to_owned()
+    };
+    let mut details = DeviceDetails {
+        status: Status::Planned,
+        tags: vec!["sw-témoin".to_owned()],
+        members: vec![Member {
+            name: "TAPIR-Nord".to_owned(),
+            model: said(),
+            serial: said(),
+        }],
+        properties: vec![Property {
+            name: "SW-Témoin".to_owned(),
+            value: said(),
+        }],
+        ..DeviceDetails::default()
+    };
+    for (_, _, text) in details.texts_mut() {
+        *text = said();
+    }
+    details.hostname = "SRV-Fennec.zorille.lan".to_owned();
+    (details.gateway, details.dns) = ("10.88.1.254".to_owned(), "10.88.1.53, 10.88.1.54".to_owned());
+    let mut devices = whole.devices().to_vec();
+    devices[0].details = noted(details);
+    for (rank, port) in devices[0].interfaces.iter_mut().enumerate() {
+        port.details = noted(PortDetails {
+            description: said(),
+            poe: "pour sw-témoin".to_owned(),
+            macs: vec!["02:77:AA:00:11:22".to_owned()],
+            more_addresses: vec!["2001:db8:88::1/64".to_owned()],
+            parent: Some(id(["port-10-77-12-1-1", "port quokka absent"][rank])),
+        });
+    }
+    let mut links = whole.links().to_vec();
+    let mut cable = LinkDetails {
+        length: Some(3.5),
+        ..LinkDetails::default()
+    };
+    for (_, _, text) in cable.texts_mut() {
+        *text = said();
+    }
+    links[0].details = noted(cable);
+    let mut vlans = whole.vlans().to_vec();
+    vlans[0].details = noted(VlanDetails {
+        usage: "pour SW-Témoin".to_owned(),
+        description: said(),
+        subnets: vec!["10.88.2.0/24".to_owned()],
+    });
+    let cited = |object: &str, port: Option<&str>| Cited {
+        object: id(object),
+        port: port.map(id),
+    };
+    let ignored = Ignored {
+        rule: "règle de SW-Témoin".to_owned(),
+        objects: vec![
+            cited("sw-témoin-0", Some("port-10-77-12-1-1")),
+            cited("sw-témoin-1", Some("port quokka absent")),
+            cited("câble pc_quokka 7 0", None),
+            cited("groupe 10.77.13.254", None),
+            cited("vlan r&d <zèbre>", None),
+            cited("zèbre absent", None),
+        ],
+    };
+    Document::new(whole.title(), devices, links)
+        .and_then(|made| made.with_aggregates(whole.aggregates().to_vec()))
+        .and_then(|made| made.with_vlans(vlans))
+        .and_then(|made| made.with_description(said()))
+        .and_then(|made| made.with_ignored(vec![ignored]))
+        .unwrap()
+        .with_view(View::Logical)
+        .with_labels(whole.labels())
+}
+
+/// Aucun détail n'échappe au masque : ni un texte, ni une adresse, ni ce qu'un point ignoré cite.
+#[test]
+fn les_details_se_masquent_dans_le_fichier() {
+    let names = ["témoin", "zèbre", "quokka", "fennec", "zorille", "tapir"];
+    let addresses = ["10.77", "10-77", "10.88", "db8", "0277.aa00", "02:77:aa"];
+    for hidden in [NOTHING, NAMES, ADDRESSES, BOTH] {
+        let made = made(told(), Format::Kyftopo, hidden);
+        for (values, is_hidden) in [(&names[..], hidden.names), (&addresses[..], hidden.addresses)] {
+            for value in values {
+                // Les identifiants, neufs dès que l'on masque, étaient seuls à dire « 10-77 ».
+                let is_gone = is_hidden || hidden.any() && *value == "10-77";
+                assert_eq!(!holds(&made.bytes, value), is_gone, "{hidden:?} : {value}");
+            }
+        }
+        let opened = kyf_format::read(&made.bytes).unwrap().document;
+        let own = opened.devices()[0].details.as_ref().unwrap();
+        assert_eq!((own.status, opened.view()), (Status::Planned, View::Logical));
+        assert_eq!(own.members[0].name == "Membre 1", hidden.names);
+        // Les lignes demeurent.
+        assert_eq!(own.notes.lines().count(), 2, "{}", own.notes);
+        let ports = &opened.devices()[0].interfaces;
+        let parent = |rank: usize| ports[rank].details.as_ref().unwrap().parent.clone().unwrap();
+        assert_eq!(parent(0), ports[1].id);
+        assert!(ports.iter().all(|port| port.id != parent(1)));
+        let cited = &opened.ignored()[0].objects;
+        let (devices, links) = (opened.devices(), opened.links());
+        assert_eq!(
+            (&cited[0].object, cited[0].port.as_ref()),
+            (&devices[0].id, Some(&ports[1].id))
+        );
+        assert_eq!(
+            (&cited[1].object, &cited[2].object),
+            (&devices[1].id, &links[0].id)
+        );
+        assert_eq!(
+            (&cited[3].object, &cited[4].object),
+            (&opened.aggregates()[0].id, &opened.vlans()[0].id)
+        );
+        assert!(
+            made.left.is_empty(),
+            "{:?}",
+            made.left
+                .iter()
+                .map(|one| (&one.text, &one.example))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+/// Un dessin ne porte pas les détails, et le dit ; le fichier de kyfTopo dit qu'ils se lisent encore.
+#[test]
+fn les_details_qui_manquent_ou_qui_restent_se_disent() {
+    let whole = told();
+    for format in drawings() {
+        let made = made(whole.clone(), format, BOTH);
+        let says = made.changes.iter().any(|line| line == texts::NO_DETAILS);
+        let is_ours = format == Format::Kyftopo;
+        assert_eq!(says, !is_ours, "{format:?}");
+        assert_eq!(
+            made.stays.contains("les numéros de série"),
+            is_ours,
+            "{}",
+            made.stays
+        );
+        // Le plan montre toutes les adresses d'équipement, mais pas une passerelle ni un sous-réseau.
+        let made = self::made(whole.clone(), format, NOTHING);
+        assert_eq!(
+            made.changes.iter().any(|line| line == texts::HIDDEN),
+            is_ours,
+            "{format:?}"
+        );
+        let bare = self::made(telling(), format, NOTHING);
+        assert!(
+            !bare
+                .changes
+                .iter()
+                .any(|line| line == texts::NO_DETAILS || line == texts::HIDDEN)
+        );
+        assert!(!is_ours || made.addresses > bare.addresses);
+    }
+}
+
 /// Un très grand schéma se masque sans faire attendre.
 #[test]
 fn deux_mille_equipements_se_masquent_vite() {
@@ -264,6 +425,124 @@ fn sans_masque_le_fichier_est_celui_que_kyftopo_enregistre() {
     assert_eq!(made.changes[0], "rien ne se perd");
 }
 
+/// GARDE : le fichier de kyfTopo sort entier s'il ne masque rien ; tout le reste n'a que la première page, et le dit.
+#[test]
+fn un_schema_de_plusieurs_pages_dit_ce_qui_n_en_sort_pas() {
+    let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
+    let session = open(pages).unwrap_or_else(|_| panic!("illisible")).session;
+    let said = crate::guard::left_out(session.whole.as_ref().unwrap());
+    assert!(said.contains("3 pages"), "{said}");
+    for format in Format::ALL {
+        for hidden in [NOTHING, NAMES] {
+            let subject = Subject {
+                saving: session.saving(),
+                name: "Plan".to_owned(),
+            };
+            let made = make(&subject, wish(format, hidden)).unwrap_or_else(|why| panic!("{why:?}"));
+            let is_whole = format == Format::Kyftopo && !hidden.any();
+            assert_eq!(made.changes.contains(&said), !is_whole, "{format:?}");
+            if is_whole {
+                assert_eq!(*made.bytes, *pages);
+            }
+        }
+    }
+}
+
+/// Trois pages, lisibles ou non par cette version : ce qui manque se dit toujours, avec son nombre.
+#[test]
+fn les_pages_qui_manquent_se_disent_meme_dans_un_fichier_plus_recent() {
+    let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
+    let requires = kyf_format::Newer::Requires(vec!["calques".to_owned()]);
+    for access in [
+        Access::Write,
+        Access::TooMuchUnknown,
+        Access::Newer(requires),
+        Access::Newer(kyf_format::Newer::Format(2)),
+    ] {
+        let mut opened = kyf_format::read(pages).unwrap();
+        if access != Access::Write {
+            opened.kept.lock();
+        }
+        opened.access = access.clone();
+        let session = crate::files::shown(pages, opened).session;
+        for format in [Format::DrawIo, Format::Svg, Format::Kyftopo] {
+            let subject = Subject {
+                saving: session.saving(),
+                name: "Plan".to_owned(),
+            };
+            let made = make(&subject, wish(format, NAMES)).unwrap_or_else(|why| panic!("{why:?}"));
+            let said = made.changes.iter().any(|line| line.contains("3 pages"));
+            assert!(said, "{access:?}, {format:?} : {:?}", made.changes);
+        }
+    }
+}
+
+/// Aucun écran ne montre encore les zones, les notes ni les relations : un dessin qui ne les a pas le dit, le fichier de kyfTopo les a.
+#[test]
+fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
+    let zones = include_bytes!("../../../../testdata/format/format-1-zones.kyftopo");
+    let session = open(zones).unwrap_or_else(|_| panic!("illisible")).session;
+    let missing = "les zones, les notes et les relations entre équipements n'y sont pas";
+    for format in Format::ALL {
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Plan".to_owned(),
+        };
+        let made = make(&subject, wish(format, BOTH)).unwrap_or_else(|why| panic!("{why:?}"));
+        let says = |text: &str| made.changes.iter().any(|line| line.contains(text));
+        let is_own = format == Format::Kyftopo;
+        assert_eq!(says(missing), !is_own, "{format:?} : {:?}", made.changes);
+        assert_eq!(says("les images n'y sont pas"), is_own, "{:?}", made.changes);
+        assert!(says("2 pages"), "{:?}", made.changes);
+        if is_own {
+            let again = kyf_format::read(&made.bytes).unwrap();
+            let counts = |document: &Document| {
+                let (areas, notes) = (document.areas().len(), document.notes().len());
+                [areas, notes, document.relations().len()]
+            };
+            assert_eq!(counts(&again.document), counts(session.document()));
+            assert!(!again.kept.has_unknown());
+        }
+    }
+}
+
+/// Un nom ou une adresse de la deuxième page, répété sur la première : il ne sort d'aucun export, et rien ne reste à dire.
+#[test]
+fn une_valeur_d_une_page_que_l_on_ne_voit_pas_se_masque() {
+    let page = |name: &str| kyf_model::Page {
+        id: id(name),
+        name: name.to_owned(),
+    };
+    let mut first = Device::new(id("a"), "switch", "SW-Quokka", Position::default());
+    first.interfaces = vec![Interface::new(id("i"), "vers FW-Lyrane")];
+    let mut cable = Link::new(id("l"), id("a"), id("c"), Medium::Copper);
+    cable.a.interface = Some(id("i"));
+    let other = Device::new(id("c"), "switch", "SW-Voisin", Position { x: 400.0, y: 0.0 });
+    let mut hidden = Device::new(id("b"), "pare-feu", "FW-Lyrane", Position::default());
+    hidden.page = Some(id("p2"));
+    let pages = vec![page("p1"), page("p2")];
+    let document = Document::paged(
+        "Autour de FW-Lyrane",
+        pages,
+        vec![first, other, hidden],
+        vec![cable],
+    );
+    let routes = kyf_format::Routes::new();
+    let bytes = kyf_format::write(&document.unwrap(), &Kept::default(), &routes, None).unwrap();
+    let session = open(&bytes).unwrap_or_else(|_| panic!("illisible")).session;
+    assert_eq!(session.document().devices().len(), 2);
+    for format in Format::ALL {
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Plan de FW-Lyrane".to_owned(),
+        };
+        let made = make(&subject, wish(format, BOTH)).unwrap_or_else(|why| panic!("{why:?}"));
+        let text = format!("{:?} {}", made.session.document(), made.name).to_lowercase();
+        assert!(!text.contains("lyrane"), "{format:?} : {text}");
+        assert!(made.left.is_empty(), "{format:?} : {:?}", made.left.len());
+    }
+}
+
 #[test]
 fn exporter_ne_change_ni_le_schema_ni_son_histoire() {
     let mut session = Session::new(telling());
@@ -300,6 +579,7 @@ fn les_comptes_disent_ce_que_le_fichier_montre() {
         number: VlanId::new(10).unwrap(),
         name: "LAN 10.77.12.0/24".to_owned(),
         color: None,
+        details: None,
     };
     let device = Device::new(id("a"), "switch", "SW", Position::default());
     let own = Document::new("Plan", vec![device], Vec::new())

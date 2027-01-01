@@ -555,7 +555,7 @@ impl Properties {
             let Some(line) = lines.get(rank) else { continue };
             let corner = whole.min + vec2(0.0, LINE * rank as f32);
             let rect = Rect::from_min_size(corner, vec2(whole.width(), LINE));
-            if let Some(step) = arrows(ui, id(rank), 1, false) {
+            if let Some(step) = arrows(ui, id(rank)) {
                 goes = Some(step.from(rank, count));
             }
             let response = option(ui, rect, id(rank), rank == self.links.row);

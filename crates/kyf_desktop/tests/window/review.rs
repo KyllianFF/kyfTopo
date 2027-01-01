@@ -6,6 +6,7 @@ use super::ports::{click_on, id, key};
 use super::properties::{DRAWER, alt_enter, calm, show};
 use super::*;
 use kyf_app::Command;
+use kyf_app::exporting::{Backdrop, Format, Sight, Subject, Wish, make};
 use kyf_app::model::{Device, Document, Interface, Link, Medium, Position, VlanList};
 use kyf_app::review::{Outages, Review, review, texts};
 use kyf_app::tools::Grip;
@@ -352,7 +353,7 @@ fn les_raccourcis_ne_changent_pas_le_schema() {
             let before = document(&window);
             window.event(Event::Copy);
             window.run();
-            for press in [Key::D, Key::V, Key::X] {
+            for press in [Key::D, Key::V, Key::X, Key::A] {
                 window.key_press_modifiers(Modifiers::COMMAND, press);
                 window.run();
                 settle(&mut window);
@@ -361,6 +362,7 @@ fn les_raccourcis_ne_changent_pas_le_schema() {
                     "{size:?} Ctrl+{press:?}"
                 );
             }
+            assert_eq!(names_chosen(&window), ["SW-Core"], "{size:?} Ctrl+A");
             for event in [Event::Paste("x".to_owned()), Event::Cut] {
                 window.event(event);
                 window.run();
@@ -740,6 +742,418 @@ fn l_ouvrir_au_clavier_garde_la_saisie() {
     }
 }
 
+/// Les numéros du plan, et leur place.
+fn marks(window: &Window) -> Vec<(String, egui::Rect)> {
+    let buttons = window.query_all_by_role(Role::Button);
+    let marks = buttons.filter_map(|button| {
+        let name = button.accesskit_node().label()?;
+        let name = name.strip_prefix("Montrer le point ")?.to_owned();
+        Some((name, button.rect()))
+    });
+    marks.collect()
+}
+
+/// Ce qui s'écrit à l'écran, et où.
+fn painted(window: &Window) -> Vec<(String, egui::Rect)> {
+    let shapes = window.output().shapes.iter();
+    let texts = shapes.filter_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(text) => {
+            let place = text.galley.rect.translate(text.pos.to_vec2());
+            clipped
+                .clip_rect
+                .intersects(place)
+                .then(|| (text.galley.text().to_owned(), place))
+        }
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// Zoome au milieu de ce qui reste du plan.
+fn zoom(window: &mut Window, zoom: f64) {
+    let session = window.state_mut().session_mut();
+    session.fit(Default::default());
+    let size = session.size();
+    session.zoom_to(zoom, kyf_scene::Point::new(size.x / 3.0, size.y / 3.0));
+    settle(window);
+}
+
+/// La liste a ses numéros, et le plan les mêmes, seulement quand elle est ouverte. Cliquer un numéro du plan choisit son point, et rien ne
+/// change dans le schéma.
+#[test]
+fn un_numero_du_plan_choisit_son_point() {
+    for size in [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+        let mut window = sized(size, planche());
+        window.state_mut().session_mut().fit(Default::default());
+        zoom(&mut window, 0.5);
+        assert!(marks(&window).is_empty(), "{size:?} : fermée");
+        let before = document(&window);
+        enter(&mut window);
+        let count = said(&window).len();
+        let panel = area(&window, REVIEW);
+        let listed = painted(&window).into_iter();
+        let listed =
+            listed.filter(|(text, place)| panel.contains_rect(*place) && text.parse::<usize>().is_ok());
+        assert_eq!(listed.count(), count, "{size:?} : la liste");
+        let all = marks(&window);
+        assert!(!all.is_empty(), "{size:?}");
+        for (name, _) in all {
+            // Choisir un point a pu faire glisser le plan.
+            let Some((_, place)) = marks(&window).into_iter().find(|(own, _)| *own == name) else {
+                continue;
+            };
+            click(&mut window, place.center(), Modifiers::NONE);
+            settle(&mut window);
+            let point = chosen(&window).unwrap();
+            assert!(point.starts_with(&format!("{name}, ")), "{size:?} {name} {point}");
+            on_list(&window);
+            key(&mut window, Key::Delete);
+            assert!(Arc::ptr_eq(&before, &document(&window)), "{size:?} {name}");
+        }
+        key(&mut window, Key::Escape);
+        settle(&mut window);
+        assert!(marks(&window).is_empty(), "{size:?} : refermée");
+    }
+}
+
+/// Un numéro ne couvre ni nom, ni étiquette, ni dessin, ni un autre numéro, et ne va pas sous les barres.
+#[test]
+fn un_numero_ne_couvre_rien_de_ce_qui_se_lit() {
+    let (mut seen, mut over) = (0, 0);
+    for size in [[620.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+        for near in [0.4, 0.74, 1.0, 1.4] {
+            for rank in 0..4 {
+                let mut window = sized(size, planche());
+                enter(&mut window);
+                for _ in 0..rank {
+                    key(&mut window, if rank == 1 { Key::Home } else { Key::ArrowDown });
+                }
+                zoom(&mut window, near);
+                let panel = area(&window, REVIEW);
+                let session = window.state().session();
+                let all = marks(&window);
+                for (at, (name, place)) in all.iter().enumerate() {
+                    seen += 1;
+                    let told = format!("{size:?} {near} {rank} : {name} {place:?}");
+                    assert!(!panel.intersects(*place), "{told}");
+                    let point = |at: egui::Pos2| kyf_scene::Point::new(at.x.into(), at.y.into());
+                    let zone = kyf_scene::Rect::from_points(point(place.min), point(place.max));
+                    for item in session.visible(0.0) {
+                        let is_read = matches!(
+                            item.shape,
+                            kyf_scene::Shape::Label(_) | kyf_scene::Shape::Icon { .. }
+                        );
+                        let own = item.on_screen(&session.view()).unwrap();
+                        if is_read && own.intersects(&zone) {
+                            println!("{told} {}", item.object);
+                            over += 1;
+                        }
+                    }
+                    for (_, other) in &all[at + 1..] {
+                        assert!(!other.intersects(*place), "{told}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen > 100 && over * 20 < seen, "{over} sur {seen}");
+}
+
+/// Un agrégat n'a qu'un numéro, sur le premier de ses câbles, et ses équipements n'en ont pas.
+#[test]
+fn un_agregat_n_a_qu_un_numero() {
+    fn compute(document: &Arc<Document>) -> Review {
+        let mut all = review(document);
+        all.findings.retain(|finding| !finding.links.is_empty());
+        let links = document.links().iter().map(|link| link.id.clone());
+        all.findings[0].links = links.take(3).collect();
+        all
+    }
+    let mut window = sized([1280.0, 800.0], planche());
+    window.state_mut().review_with(compute);
+    enter(&mut window);
+    zoom(&mut window, 0.5);
+    let all = marks(&window);
+    assert_eq!(all.len(), 1, "{all:?}");
+}
+
+/// Un objet de plusieurs points n'a qu'un repère : le premier numéro, et « + ».
+#[test]
+fn un_objet_n_a_qu_un_numero() {
+    let mut window = sized(
+        [1280.0, 800.0],
+        changed(&planche(), "SW-Core", |device| {
+            device.address = Some("10.0.10.101/24".to_owned());
+        }),
+    );
+    enter(&mut window);
+    zoom(&mut window, 0.5);
+    let found = review(window.state().session().shared());
+    let core = id(&window, "SW-Core");
+    let own = found
+        .findings
+        .iter()
+        .filter(|finding| finding.links.is_empty() && finding.devices.contains(&core));
+    assert_eq!(own.count(), 2);
+    let all = marks(&window);
+    let firsts: Vec<_> = all.iter().filter(|(name, _)| name.starts_with("1")).collect();
+    assert_eq!(firsts.len(), 1, "{all:?}");
+    assert_eq!(firsts[0].0, "1, le premier de cet objet");
+    let place = firsts[0].1;
+    let texts = painted(&window);
+    assert!(
+        texts
+            .iter()
+            .any(|(text, at)| text == "1+" && place.contains_rect(*at)),
+        "{texts:?}"
+    );
+    // Un équipement supprimé n'en a plus, dès l'image suivante.
+    let session = window.state_mut().session_mut();
+    session.select(Some(core));
+    session.delete_selection().unwrap();
+    window.step();
+    assert!(!marks(&window).iter().any(|(name, _)| name.starts_with("1")));
+}
+
+/// De loin, le plan n'écrit aucun nom : ceux du point choisi se lisent quand même. Et aucun rond ne dit que l'on modifie.
+#[test]
+fn le_point_choisi_a_toujours_ses_noms() {
+    for size in [[470.0, 540.0], [620.0, 540.0], [1280.0, 800.0]] {
+        for far in [0.15, 0.3, 0.36, 0.5] {
+            let mut window = sized(size, planche());
+            enter(&mut window);
+            for (press, names) in [
+                (Key::Home, &["SW-Core"][..]),
+                (Key::ArrowDown, &["SW-Core", "SW-Etage2"]),
+                (Key::ArrowDown, &["PC-101", "PC-201"]),
+            ] {
+                key(&mut window, press);
+                zoom(&mut window, far);
+                let all = window.ctx.content_rect();
+                let panel = area(&window, REVIEW);
+                let texts = painted(&window);
+                for name in names {
+                    let place = at(&window, name);
+                    if !all.shrink(70.0).contains(place) || panel.expand(20.0).contains(place) {
+                        continue;
+                    }
+                    let is_read = texts
+                        .iter()
+                        .any(|(text, at)| text.contains(name) && at.distance_to_pos(place) < 60.0);
+                    assert!(is_read, "{size:?} {far} {name}");
+                }
+                assert!(
+                    window.state().tools().grips().is_empty(),
+                    "{size:?} {far} {names:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Un plan serré tait des noms pour rester lisible : pas ceux du point choisi.
+#[test]
+fn les_noms_du_point_choisi_s_ecrivent_dans_un_plan_serre() {
+    let same = [44, 45, 46, 54, 55, 56, 64, 65, 66];
+    let devices = (0..100).map(|rank| {
+        let (id, name) = (
+            ObjectId::new(format!("d{rank}")),
+            format!("Serveur-numero-{rank:03}"),
+        );
+        let (x, y) = (f64::from(rank % 10) * 40.0, f64::from(rank / 10) * 40.0);
+        let mut device = Device::new(id, "pc", name, Position { x, y });
+        let own = if same.contains(&rank) { 44 } else { rank };
+        device.address = Some(format!("10.0.0.{}/24", own + 1));
+        device
+    });
+    let document = Document::new("Serré", devices.collect(), Vec::new()).unwrap();
+    let mut window = sized([1280.0, 800.0], document);
+    zoom(&mut window, 0.5);
+    let count = |window: &Window| {
+        // La liste les dit aussi : seul compte un nom écrit sur le plan, parfois sur deux lignes.
+        let texts = painted(window);
+        let names = same.map(|rank| format!("numero-{rank:03}"));
+        let names = names
+            .iter()
+            .filter(|name| texts.iter().any(|(text, _)| text.ends_with(*name)));
+        names.count()
+    };
+    enter(&mut window);
+    assert_eq!(count(&window), 0, "l'essai ne prouverait rien");
+    key(&mut window, Key::Home);
+    zoom(&mut window, 0.5);
+    assert_eq!(said(&window).len(), 1);
+    assert_eq!(count(&window), same.len());
+}
+
+/// Cent équipements très serrés, deux par adresse : choisir un point déplace les numéros des autres.
+fn packed() -> Document {
+    let devices = (0..100).map(|rank| {
+        let (id, name) = (ObjectId::new(format!("d{rank}")), format!("Serveur-{rank:03}"));
+        let (x, y) = (f64::from(rank % 10) * 40.0, f64::from(rank / 10) * 40.0);
+        let mut device = Device::new(id, "pc", name, Position { x, y });
+        device.address = Some(format!("10.0.0.{}/24", rank / 2 + 1));
+        device
+    });
+    Document::new("Serré", devices.collect(), Vec::new()).unwrap()
+}
+
+/// Un double clic sur un numéro choisit son point, et rien d'autre : pas le nom d'un voisin, pas un autre point, et la liste garde le
+/// clavier, même quand le premier clic a déplacé les numéros.
+#[test]
+fn un_double_clic_sur_un_numero_ne_touche_pas_au_plan() {
+    let mut window = sized([1280.0, 800.0], packed());
+    enter(&mut window);
+    let (mut seen, mut moved) = (0, 0);
+    for near in [0.36, 0.5] {
+        zoom(&mut window, near);
+        let view = window.state().session().view();
+        for (name, place) in marks(&window).into_iter().step_by(2) {
+            window.state_mut().session_mut().set_view(view);
+            settle(&mut window);
+            let now = marks(&window);
+            if !now.iter().any(|(own, at)| *own == name && *at == place) {
+                continue;
+            }
+            let before = document(&window);
+            click(&mut window, place.center(), Modifiers::NONE);
+            // Deux numéros qui se touchent : celui du dessus.
+            let first = chosen(&window);
+            assert!(first.is_some());
+            moved += usize::from(!marks(&window).iter().any(|(_, at)| at.contains(place.center())));
+            click(&mut window, place.center(), Modifiers::NONE);
+            let told = format!("{near} {name}");
+            assert!(!window.ctx.text_edit_focused(), "{told}");
+            settle(&mut window);
+            assert_eq!(chosen(&window), first, "{told}");
+            on_list(&window);
+            typed(&window, "xyz");
+            key(&mut window, Key::Delete);
+            assert!(Arc::ptr_eq(&before, &document(&window)), "{told}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 20 && moved > 0, "{seen} {moved}");
+}
+
+/// Une image lente reçoit le premier relâchement et le second appui ensemble : le point se choisit quand même.
+#[test]
+fn un_double_clic_dans_une_image_lente_choisit_son_point() {
+    let mut window = sized([1280.0, 800.0], planche());
+    enter(&mut window);
+    zoom(&mut window, 0.7);
+    let all = marks(&window);
+    let (_, place) = all.iter().find(|(name, _)| name == "2").unwrap();
+    let pos = place.center();
+    window.event(Event::PointerMoved(pos));
+    window.step();
+    for events in [vec![true], vec![false, true], vec![false]] {
+        for pressed in events {
+            // Directement : `event` donnerait une image à chacun.
+            let event = button(PointerButton::Primary, pos, pressed);
+            window.input_mut().events.push(event);
+        }
+        window.step();
+    }
+    settle(&mut window);
+    assert!(chosen(&window).is_some_and(|point| point.starts_with("2, ")));
+    assert!(!window.ctx.text_edit_focused());
+}
+
+/// Un numéro reste sous le pointeur qui l'atteint : rien ne se survole dessous.
+#[test]
+fn un_numero_reste_sous_le_pointeur() {
+    let mut window = sized([1280.0, 800.0], packed());
+    enter(&mut window);
+    zoom(&mut window, 0.36);
+    let mut seen = 0;
+    for (name, place) in marks(&window) {
+        // D'abord loin de tout.
+        window.event(Event::PointerMoved(pos2(300.0, 600.0)));
+        settle(&mut window);
+        if !marks(&window).contains(&(name.clone(), place)) {
+            continue;
+        }
+        window.event(Event::PointerMoved(place.center()));
+        window.step();
+        settle(&mut window);
+        assert!(marks(&window).contains(&(name.clone(), place)), "{name}");
+        seen += 1;
+    }
+    assert!(seen > 20, "{seen}");
+}
+
+/// Un double clic sur un équipement ouvre toujours son nom, même si un numéro vient sous le pointeur.
+#[test]
+fn un_double_clic_sur_un_equipement_ouvre_son_nom() {
+    let mut window = sized([1280.0, 800.0], planche());
+    enter(&mut window);
+    zoom(&mut window, 0.7);
+    let place = at(&window, "FW-1");
+    for _ in 0..2 {
+        click(&mut window, place, Modifiers::NONE);
+    }
+    assert!(window.ctx.text_edit_focused());
+}
+
+/// Le plan glisse d'un numéro comme de partout ailleurs : bouton du milieu, outil main, ou Espace tenue. Un simple clic de la main
+/// choisit encore.
+#[test]
+fn le_plan_glisse_depuis_un_numero() {
+    let by = vec2(60.0, 30.0);
+    for way in ["milieu", "main", "espace"] {
+        let mut window = sized([1280.0, 800.0], planche());
+        enter(&mut window);
+        zoom(&mut window, 0.6);
+        let before = document(&window);
+        let held = match way {
+            "milieu" => PointerButton::Middle,
+            "main" => {
+                click_on(&mut window, "Internet");
+                typed(&window, "h");
+                window.run();
+                PointerButton::Primary
+            }
+            _ => {
+                let empty = at(&window, "Internet") + vec2(150.0, 0.0);
+                click(&mut window, empty, Modifiers::NONE);
+                window.key_down(Key::Space);
+                PointerButton::Primary
+            }
+        };
+        settle(&mut window);
+        let all = marks(&window);
+        let (_, place) = all.iter().find(|(name, _)| name == "1").unwrap();
+        let (from, origin) = (place.center(), window.state().session().view().origin);
+        let told = chosen(&window);
+        window.event(Event::PointerMoved(from));
+        window.event(button(held, from, true));
+        window.step();
+        for part in [0.5, 1.0] {
+            window.event(Event::PointerMoved(from + by * part));
+            window.step();
+        }
+        window.event(button(held, from + by, false));
+        window.step();
+        settle(&mut window);
+        let view = window.state().session().view();
+        let moved = vec2(
+            (origin.x - view.origin.x) as f32,
+            (origin.y - view.origin.y) as f32,
+        ) * view.zoom as f32;
+        assert!((moved - by).length() < 1.0, "{way} {moved:?}");
+        assert_eq!(chosen(&window), told, "{way}");
+        assert!(Arc::ptr_eq(&before, &document(&window)), "{way}");
+        if way == "main" {
+            let (_, place) = marks(&window).into_iter().find(|(name, _)| name == "2").unwrap();
+            click(&mut window, place.center(), Modifiers::NONE);
+            settle(&mut window);
+            assert!(chosen(&window).unwrap().starts_with("2, "));
+            on_list(&window);
+        }
+    }
+}
+
 /// Un schéma en lecture seule se relit comme un autre.
 #[test]
 fn en_lecture_seule_aussi() {
@@ -768,6 +1182,15 @@ fn en_lecture_seule_aussi() {
         );
         assert!(window.state().tools().cable().is_none(), "{pressed:?}");
     }
+    assert!(Arc::ptr_eq(&before, &document(&window)));
+    // Ses numéros aussi choisissent leur point, sur le plan.
+    zoom(&mut window, 0.5);
+    let all = marks(&window);
+    let (name, place) = all.iter().find(|(name, _)| name == "2").unwrap();
+    click(&mut window, place.center(), Modifiers::NONE);
+    settle(&mut window);
+    assert!(chosen(&window).unwrap().starts_with(&format!("{name}, ")));
+    assert!(window.state().tools().grips().is_empty());
     assert!(Arc::ptr_eq(&before, &document(&window)));
 }
 
@@ -854,6 +1277,11 @@ fn des_milliers_de_points_ne_ralentissent_pas() {
     let panel = area(&window, REVIEW);
     let place = window.get_by_role_and_label(Role::ListBoxOption, &last).rect();
     assert!(panel.contains_rect(place), "{panel:?} {place:?}");
+    // Les numéros du plan sont bornés, et n'alourdissent pas l'image.
+    for near in [0.05, 0.35, 1.0] {
+        zoom(&mut window, near);
+        assert!(marks(&window).len() <= 300);
+    }
 }
 
 /// Ce que l'on exporte ne dépend pas de la revue.
@@ -861,11 +1289,28 @@ fn des_milliers_de_points_ne_ralentissent_pas() {
 fn elle_n_entre_pas_dans_l_export() {
     let mut window = sized([1280.0, 800.0], planche());
     let scene = |window: &Window| format!("{:?}", window.state().session().plan().scene());
-    let before = scene(&window);
+    let bytes = |window: &Window, format: Format| {
+        let session = window.state().session();
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Essai".to_owned(),
+        };
+        let wish = Wish {
+            format,
+            hidden: Default::default(),
+            backdrop: Backdrop::Light,
+        };
+        make(&subject, wish, Sight::default(), &|| false).unwrap().bytes
+    };
+    let all =
+        |window: &Window| [Format::Svg, Format::DrawIo, Format::Kyftopo].map(|format| bytes(window, format));
+    let (before, files) = (scene(&window), all(&window));
     enter(&mut window);
     key(&mut window, Key::End);
     settle(&mut window);
+    assert!(!marks(&window).is_empty());
     assert_eq!(before, scene(&window));
+    assert!(files == all(&window), "un export a changé");
 }
 
 /// Sur un schéma vide, l'invite se range à côté d'elle.
@@ -880,6 +1325,32 @@ fn l_invite_d_un_schema_vide_reste_a_cote() {
             let name = format!("Partir du modèle « {} »", sample.name());
             let card = window.get_by_label(&name);
             assert!(card.rect().right() <= panel.left(), "{size:?} {}", sample.name());
+        }
+    }
+}
+
+/// À gauche, elle se range à côté de la légende.
+#[test]
+fn l_invite_d_un_schema_vide_evite_la_legende() {
+    for size in [[900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+        for reviews in [false, true] {
+            let mut window = sized(size, Document::new("Vide", Vec::new(), Vec::new()).unwrap());
+            open_legend(&mut window);
+            if reviews {
+                enter(&mut window);
+            }
+            let legend = area(&window, LEGEND);
+            let mut places = vec![window.get_by_label_contains("Commencez par").rect()];
+            for sample in Sample::MODELS {
+                let name = format!("Partir du modèle « {} »", sample.name());
+                places.push(window.get_by_label(&name).rect());
+            }
+            for place in places {
+                assert!(
+                    !legend.intersects(place),
+                    "{size:?} {reviews} {legend:?} {place:?}"
+                );
+            }
         }
     }
 }
@@ -1100,6 +1571,33 @@ fn rien_d_ancien_ne_se_lit() {
     }
 }
 
+/// Glisser un équipement change le schéma au milieu d'une image : celle-là ne dit déjà plus « Rien trouvé ».
+#[test]
+fn rien_d_ancien_ne_se_lit_apres_un_glissement() {
+    let mut window = sized([1280.0, 800.0], fair());
+    enter(&mut window);
+    let before = document(&window);
+    assert!(read(&window).contains("Rien trouvé."));
+    let (from, to) = (at(&window, "FW-1"), at(&window, "FW-1") + vec2(48.0, 0.0));
+    super::modify::drag(&mut window, from, to);
+    window.event(button(PointerButton::Primary, to, false));
+    for _ in 0..12 {
+        window.step();
+        if !Arc::ptr_eq(&before, &document(&window)) {
+            let nodes = window.root().children_recursive();
+            let texts = nodes.flat_map(|node| {
+                let node = node.accesskit_node();
+                [node.label(), node.value()]
+            });
+            let all = texts.flatten().collect::<Vec<_>>().join(" ");
+            assert!(!all.contains("Rien trouvé"), "{all}");
+        }
+    }
+    assert!(!Arc::ptr_eq(&before, &document(&window)));
+    wait(&mut window);
+    assert!(read(&window).contains("Rien trouvé."));
+}
+
 /// Un schéma dont une partie est sur une autre page : la revue dit qu'elle ne voit que celle-ci.
 #[test]
 fn une_page_parmi_d_autres_se_dit() {
@@ -1177,7 +1675,24 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 8] = [
+        let scenes: [(&str, Act); 11] = [
+            ("9-adresses", |window| {
+                window.state_mut().session_mut().fit(Default::default());
+                enter(window);
+                key(window, Key::End);
+            }),
+            ("10-plusieurs", |window| {
+                let core = |device: &mut Device| device.address = Some("10.0.10.101/24".to_owned());
+                put(window, changed(&planche(), "SW-Core", core));
+                zoom(window, 0.6);
+                enter(window);
+                key(window, Key::Home);
+            }),
+            ("11-vide-legende", |window| {
+                put(window, Document::new("Vide", Vec::new(), Vec::new()).unwrap());
+                unfold(window);
+                enter(window);
+            }),
             ("1-ouverte", enter),
             ("2-choisie", |window| {
                 enter(window);

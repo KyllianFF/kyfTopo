@@ -140,7 +140,7 @@ fn une_declaration_se_joint_au_pas_du_port() {
     history.push(patch.clone());
     assert_eq!(
         history.join(patch.clone()),
-        Err(patch),
+        Err(Box::new(patch)),
         "un objet ne se joint pas"
     );
     let (one, patch) = apply(&wired, &declare(42, "Vidéo"));
@@ -201,4 +201,13 @@ fn un_port_ajoute_continue_la_serie_des_noms() {
         let last = document.devices()[0].interfaces.last().unwrap();
         assert_eq!(last.name, wanted, "{names:?}");
     }
+}
+
+/// Un VLAN déclaré ne touche à aucun autre réglage du schéma.
+#[test]
+fn un_vlan_declare_garde_la_description_du_schema() {
+    let document = with(&[]).with_description("Siège, deux étages").unwrap();
+    let after = done(&document, &declare(42, "Vidéo"));
+    assert_eq!(after.vlans().len(), document.vlans().len() + 1);
+    assert_eq!(after.description(), "Siège, deux étages");
 }

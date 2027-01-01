@@ -1,10 +1,10 @@
-//! Les agrégats d'un équipement, en tête de l'onglet Ports (planche 2M, figure 10) : chacun se déplie pour changer de nom ou de ports, ou se
-//! défait. À venir, sous ses ports : « Négociation », quand le fichier saura la garder.
+//! Les agrégats d'un équipement, en tête de l'onglet Ports (planche 2M, figure 10) : chacun se déplie pour changer de nom, de ports
+//! ou de négociation, ou se défait.
 
 use super::addresses::shortened;
 use super::cable::{Deed, heading};
 use super::panel::{ROWS, Row, See, UNDER_LABEL};
-use super::pieces::label;
+use super::pieces::{choice, label};
 use super::ports::{BETWEEN, part};
 use super::{Ask, Enter, Entry, Properties};
 use crate::bar::menu_frame;
@@ -16,6 +16,7 @@ use eframe::egui::{
     Color32, Id, Popup, PopupCloseBehavior, Rect, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder,
     WidgetInfo, accesskit::Role, pos2, vec2,
 };
+use kyf_app::Command;
 use kyf_app::details::{self, BundleLine};
 use kyf_app::files::Work;
 use kyf_app::model::ObjectId;
@@ -188,7 +189,7 @@ impl Properties {
         }
     }
 
-    /// Son nom, ses ports, et de quoi le défaire.
+    /// Son nom, ses ports, sa négociation, et de quoi le défaire.
     fn unfolded_bundle(
         &mut self,
         ui: &mut Ui,
@@ -231,7 +232,26 @@ impl Properties {
         self.members(&mut second, see, line, asks);
         let bottom = first.min_rect().bottom().max(second.min_rect().bottom());
         inner.advance_cursor_after_rect(Rect::from_min_max(place.min, pos2(place.right(), bottom)));
-        if see.session.changes() {
+        inner.add_space(ROWS);
+        label(inner, palette, details::NEGOTIATION);
+        inner.add_space(UNDER_LABEL);
+        let chosen = details::NEGOTIATIONS
+            .iter()
+            .position(|(lacp, _)| *lacp == line.lacp);
+        let parts = details::NEGOTIATIONS.map(|(_, name)| name);
+        let what = (
+            details::NEGOTIATION,
+            Id::unique(("Négociation d'un agrégat", &line.id)),
+        );
+        let changes = see.session.changes();
+        let asked = choice(inner, palette, what, &parts, chosen, changes, &mut self.own);
+        if let Some((lacp, _)) = asked.and_then(|rank| details::NEGOTIATIONS.get(rank)) {
+            asks.push(Ask::Play(Command::SetLacp {
+                bundle: line.id.clone(),
+                lacp: *lacp,
+            }));
+        }
+        if changes {
             inner.add_space(ROWS);
             let button = Button::text(details::UNBUNDLE, Look::Danger).small();
             let place = Rect::from_min_size(inner.cursor().min, vec2(button.needs(inner), SMALL_HEIGHT));

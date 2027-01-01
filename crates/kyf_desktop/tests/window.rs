@@ -180,9 +180,12 @@ fn settle(window: &mut Window) {
     window.run_steps(12);
     window.run();
     let start = Instant::now();
+    let mut frames = 0;
     while !window.state().is_settled() {
         assert!(start.elapsed() < Duration::from_secs(60), "le plan n'arrive pas");
-        std::thread::sleep(Duration::from_millis(1));
+        // Chaque image avance l'horloge de la fenêtre : trop d'images, et un message s'efface avant d'être lu.
+        std::thread::sleep(Duration::from_millis(if frames < 60 { 1 } else { 50 }));
+        frames += 1;
         window.step();
     }
     window.run();

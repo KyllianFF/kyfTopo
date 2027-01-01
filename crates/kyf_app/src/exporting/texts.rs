@@ -43,6 +43,8 @@ pub const WRITING: &str = "Écriture du fichier…";
 pub const PART: &str = "Une partie du plan, à faire glisser";
 /// Quand rien ne se masque.
 pub const NOTHING: &str = "Ni adresse, ni nom d'équipement.";
+/// Dans un dessin d'un autre programme, quand des objets ont des détails.
+pub const NO_DETAILS: &str = "les descriptions, les numéros de série et les autres détails n'y sont pas";
 /// Un autre nom.
 const OTHER_NAME: Button = Button::SaveAs("Choisir un autre nom…");
 /// Les noms que l'on cite, au plus : les autres se comptent.
@@ -100,7 +102,8 @@ pub fn names(number: usize) -> String {
 }
 
 /// Ce qu'il faut savoir d'un fichier de kyfTopo. `hides` : il a des adresses que son plan ne montre pas.
-pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool) -> Vec<String> {
+/// `has_images` : ses notes ont des images.
+pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool, has_images: bool) -> Vec<String> {
     let mut all = Vec::new();
     if hides {
         all.push(HIDDEN.to_owned());
@@ -111,6 +114,9 @@ pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool) -> Vec<String> 
         );
         if has_more {
             all.push("ce qu'une version plus récente de kyfTopo y a ajouté n'est pas repris".to_owned());
+        }
+        if has_images {
+            all.push("les images n'y sont pas\u{a0}: elles peuvent montrer ce que vous masquez".to_owned());
         }
     } else {
         all.push("rien ne se perd".to_owned());
@@ -309,7 +315,14 @@ pub fn left_aloud(all: &[Left]) -> String {
 }
 
 /// Sous les cases, dès que l'une est cochée : ce qui n'est pas masqué. `names` : de quoi des noms restent, « de ports ».
-pub(super) fn stays(title: &str, names: &[&str], has_numbers: bool, has_addresses: bool) -> String {
+/// `has_notes` et `has_details` : il a des notes ou des détails, dont le texte se lit encore, valeurs masquées à part.
+pub(super) fn stays(
+    title: &str,
+    names: &[&str],
+    (has_notes, has_details): (bool, bool),
+    has_numbers: bool,
+    has_addresses: bool,
+) -> String {
     let title = title.trim();
     let mut all = Vec::new();
     if !title.is_empty() {
@@ -318,6 +331,13 @@ pub(super) fn stays(title: &str, names: &[&str], has_numbers: bool, has_addresse
     all.push("le nom du fichier".to_owned());
     if !names.is_empty() {
         all.push(format!("les noms {}", listed(names, true)));
+    }
+    if has_notes {
+        all.push("les textes des notes".to_owned());
+    }
+    if has_details {
+        let details = ["les descriptions", "les numéros de série", "les autres détails"];
+        all.extend(details.map(str::to_owned));
     }
     if has_numbers {
         all.push("les numéros de VLAN".to_owned());

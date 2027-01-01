@@ -38,6 +38,7 @@ fn declares(document: Document, vlans: impl IntoIterator<Item = (u16, String, Op
         .into_iter()
         .enumerate()
         .map(|(rank, (own, name, color))| Vlan {
+            details: None,
             id: ObjectId::new(format!("vlan{rank}")),
             number: number(own),
             name,

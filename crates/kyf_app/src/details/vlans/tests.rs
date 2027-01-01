@@ -15,6 +15,7 @@ fn vlan(number: u16) -> VlanId {
 
 fn noted(mode: PortMode, untagged: Option<u16>, list: &str) -> Option<PortVlans> {
     Some(PortVlans {
+        voice: None,
         mode,
         untagged: untagged.map(vlan),
         tagged: VlanList::parse(list),
@@ -43,6 +44,7 @@ fn document(ends: &[[Option<PortVlans>; 2]], declared: &[(u16, &str, Option<Colo
         .iter()
         .enumerate()
         .map(|(rank, (number, name, color))| Vlan {
+            details: None,
             id: id(&format!("v{rank}")),
             number: vlan(*number),
             name: (*name).to_owned(),

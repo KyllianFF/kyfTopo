@@ -8,8 +8,8 @@ use crate::port::Edit;
 use crate::ports::{Usage, natural};
 use crate::{Ids, PortBlock, Refusal, Report, Side, Transaction, add, device, port_of, vlan_owner};
 use kyf_model::{
-    Aggregate, Change, Counted, Device, Document, End, Interface, MAX_MEMBERS, MAX_SHORT_TEXT, ObjectId,
-    PortKind, PortNature, one_line,
+    Aggregate, Change, Counted, Device, Document, End, Interface, Lacp, MAX_MEMBERS, MAX_SHORT_TEXT,
+    ObjectId, PortKind, PortNature, one_line,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -132,7 +132,12 @@ pub fn far_end(document: &Document, own: &BundleEnd) -> Option<BundleEnd> {
 }
 
 /// Un agrégat par bout, d'un seul pas.
-pub fn create(document: &Document, ends: &[BundleEnd], ids: &mut Ids) -> Result<Transaction, Refusal> {
+pub fn create(
+    document: &Document,
+    ends: &[BundleEnd],
+    lacp: Option<Lacp>,
+    ids: &mut Ids,
+) -> Result<Transaction, Refusal> {
     let mut edit = Edit::new(document);
     let mut taken = Ids::taken(document);
     let mut new: Vec<Aggregate> = Vec::new();
@@ -158,6 +163,7 @@ pub fn create(document: &Document, ends: &[BundleEnd], ids: &mut Ids) -> Result<
         let name = checked_name(&end.name, own, others)?;
         new.push(Aggregate {
             vlans,
+            lacp,
             ..Aggregate::new(ids.draw("g", &mut taken), own.id.clone(), name, ports)
         });
     }
@@ -179,6 +185,17 @@ pub fn rename(document: &Document, id: &ObjectId, name: &str) -> Result<Transact
     let name = checked_name(name, whose, others)?;
     let mut edit = Edit::new(document);
     edit.aggregates.insert(rank, Aggregate { name, ..own.clone() });
+    Ok(edit.finish())
+}
+
+/// Un seul bout change : l'équipement d'en face se règle chez lui.
+pub fn negotiate(document: &Document, id: &ObjectId, lacp: Option<Lacp>) -> Result<Transaction, Refusal> {
+    let (rank, own) = bundle(document, id)?;
+    if own.lacp == lacp {
+        return Ok(Transaction::default());
+    }
+    let mut edit = Edit::new(document);
+    edit.aggregates.insert(rank, Aggregate { lacp, ..own.clone() });
     Ok(edit.finish())
 }
 

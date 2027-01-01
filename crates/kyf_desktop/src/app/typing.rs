@@ -35,6 +35,16 @@ impl App {
         self.properties
             .step_aside(self.review.is_open() || self.vlans.is_open());
         let typed = self.properties.settle(ui, whole, (work, session), hands);
+        let changes = session.changes();
+        // En fermant kyfTopo, plus rien ne se dit : la sortie n'attend pas. Et un schéma qui vient de changer efface les messages à l'image
+        // suivante : celui-ci l'attend.
+        if !self.leaves()
+            && self.is_same_plan()
+            && let Some((ports, typed)) = self.properties.lose_shared(changes)
+        {
+            let is_read_only = work == Some(typed.work) && !changes;
+            self.lose(details::not_applied(ports, is_read_only), typed);
+        }
         let now = self.side_room();
         if before != now {
             self.drawer.fill(now);
@@ -90,7 +100,10 @@ impl App {
 
     /// Vrai si « Annuler » n'a qu'à abandonner la saisie en cours, qui n'écrit rien. Un lecteur d'écran appuie sans quitter le champ.
     pub(super) fn gives_up(&mut self, ctx: &Context) -> bool {
-        if self.properties.give_up_form() || self.vlans.give_up() {
+        if self.properties.give_up_form()
+            || self.properties.give_up_shared(self.gives_up)
+            || self.vlans.give_up()
+        {
             return true;
         }
         let is_typing = self.properties.is_typing() || self.rename.is_typing();
@@ -211,6 +224,13 @@ impl App {
                 Ask::Do(action) => self.act(action, bars, ui),
                 Ask::Lock(locked) => self.set(DeviceSetting::Locked(locked), ui.ctx()),
                 Ask::Size(size) => self.set(DeviceSetting::Size(size), ui.ctx()),
+                // Les ports choisis : on vient de le demander, comme avec Entrée.
+                Ask::Write(typed) if typed.field.is_shared() => {
+                    let field = typed.field.clone();
+                    if self.write(typed, true, ui.ctx()) {
+                        self.properties.stay(field);
+                    }
+                }
                 Ask::Write(typed) => _ = self.write(typed, false, ui.ctx()),
                 Ask::Clear(port) => self.clear_address(port, ui.ctx()),
                 Ask::Play(command) => self.play_ports(&command, ui.ctx()),
@@ -382,7 +402,14 @@ impl App {
     fn after_vlans(&mut self, typed: &Typed, before: Option<details::PortDetails>) {
         use details::Field::{NewVlan, PortTagged, PortUntagged, PortsAccess, PortsTrunk};
         let after = match &typed.field {
-            PortsAccess(_) | PortsTrunk(_) => None,
+            PortsAccess(_) => None,
+            PortsTrunk(ports) => {
+                let notice = details::untagged_notice(self.session().document(), &typed.device, ports);
+                if let Some(notice) = notice {
+                    self.say(notice);
+                }
+                None
+            }
             PortTagged(_) | PortUntagged(_) => {
                 let pair = before.zip(self.port_of(typed));
                 pair.and_then(|(before, after)| details::mode_notice(&before, &after))

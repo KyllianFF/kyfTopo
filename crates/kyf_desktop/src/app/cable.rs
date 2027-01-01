@@ -69,7 +69,7 @@ impl App {
 
     /// Réunit, dit ce qui est fait, et montre l'agrégat de l'équipement que l'on réglait.
     fn play_union(&mut self, command: &Command, ctx: &eframe::egui::Context) {
-        let Command::Bundle { ends } = command else {
+        let Command::Bundle { ends, .. } = command else {
             return;
         };
         let report = match self.session_mut().play(command) {

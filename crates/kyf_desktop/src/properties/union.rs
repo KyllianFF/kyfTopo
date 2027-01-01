@@ -1,16 +1,15 @@
-//! Réunir en agrégat (planche 2M, figures 9, 11, 12 et 16) : le bouton et ses raisons, puis les noms à donner. Le même formulaire sert aux
+//! Réunir en agrégat (planche 2M, figures 9, 11, 12 et 16) : le bouton et ses raisons, puis les noms et la négociation. Le même formulaire sert aux
 //! câbles choisis sur le plan et aux ports choisis dans la liste.
 //!
-//! Rien ne se crée tant que l'on n'appuie pas sur « Réunir » : aller ailleurs abandonne la question, et le schéma n'a pas bougé. À venir,
-//! sous les noms : « Négociation », quand le fichier saura la garder.
+//! Rien ne se crée tant que l'on n'appuie pas sur « Réunir » : aller ailleurs abandonne la question, et le schéma n'a pas bougé.
 
 use super::cable::{Deed, Links};
 use super::panel::{ROWS, See, UNDER_LABEL, forget, is_step};
-use super::pieces::{Note, Tone, cut_label};
+use super::pieces::{Note, Tone, choice, cut_label};
 use super::ports::{BETWEEN, Bulk, check, part};
 use super::{Ask, Enter, Properties};
 use crate::catalog::is_repeated;
-use crate::theme::{RADIUS_TOUCH, SMALL, regular};
+use crate::theme::{Palette, RADIUS_TOUCH, SMALL, regular};
 use crate::widgets::{
     Button, Field, Glyph, Look, SMALL_HEIGHT, bound_to, clip_node, enter_field, focus_ring, written,
 };
@@ -20,7 +19,7 @@ use eframe::egui::{
 };
 use kyf_app::details::{self, Cables, Union, United};
 use kyf_app::files::Work;
-use kyf_app::model::{MAX_SHORT_TEXT, ObjectId};
+use kyf_app::model::{Lacp, MAX_SHORT_TEXT, ObjectId};
 use kyf_app::plan::Version;
 use std::sync::Arc;
 
@@ -53,6 +52,8 @@ pub(super) struct Form {
     of: Of,
     names: Vec<String>,
     proposed: Vec<String>,
+    /// Le rang de sa négociation dans [`details::NEW_NEGOTIATIONS`].
+    negotiation: usize,
     /// La case de l'autre bout.
     both: bool,
     /// Le clavier y était à l'image d'avant.
@@ -252,7 +253,7 @@ impl Properties {
         }
         if response.clicked() {
             asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
-            self.ports.form = None;
+            (self.ports.draft, self.ports.form) = (None, None);
             self.ports.bulk = (!is_open).then_some(Bulk::Unite);
             self.links.form = None;
             if let (false, Ok(union)) = (is_open, &seen.union) {
@@ -313,6 +314,7 @@ impl Properties {
             of: seen.key.2.clone(),
             names: proposed.clone(),
             proposed,
+            negotiation: 0,
             both: true,
             had_keyboard: false,
         });
@@ -347,7 +349,8 @@ impl Properties {
             self.enters = None;
         }
         let place = inner.available_rect_before_wrap();
-        let columns = form.names.len() as f32;
+        // Un nom seul a la négociation à côté de lui ; deux noms l'ont dessous.
+        let columns = 2.0;
         let width = ((place.width() - (columns - 1.0) * BETWEEN) / columns).floor();
         let is_held = is_repeated(ui);
         let (mut goes, mut has_keyboard, mut bottom) = (false, false, place.top());
@@ -393,6 +396,12 @@ impl Properties {
             );
             has_keyboard |= response.has_focus();
         }
+        if is_alone {
+            let own = place.with_min_x(place.right() - width);
+            let mut column = part(inner, own, "Négociation à côté du nom");
+            has_keyboard |= self.negotiation(&mut column, palette, &mut form);
+            bottom = bottom.max(column.min_rect().bottom());
+        }
         inner.advance_cursor_after_rect(Rect::from_min_max(place.min, pos2(place.right(), bottom)));
 
         let alert = refusal
@@ -403,7 +412,15 @@ impl Properties {
             .notes(!is_alone || form.both)
             .iter()
             .map(|text| Note::new(Tone::Warning, text.clone()));
-        for note in alert.into_iter().chain(notes) {
+        if let Some(alert) = alert {
+            inner.add_space(5.0);
+            alert.show(inner, palette);
+        }
+        if !is_alone {
+            inner.add_space(ROWS);
+            has_keyboard |= self.negotiation(inner, palette, &mut form);
+        }
+        for note in notes {
             inner.add_space(5.0);
             note.show(inner, palette);
         }
@@ -454,16 +471,50 @@ impl Properties {
             // Ce qui vient d'être tapé compte aussi.
             let names = form.every_name(union, document);
             if union.refusal(document, &names).is_none() {
-                asks.push(Ask::Deed(Deed::Unite(union.command(&names))));
+                asks.push(Ask::Deed(Deed::Unite(union.command(&names, form.lacp()))));
             } else {
                 self.enters = Some(Enter::At(name_id(0)));
             }
         }
         self.links.form = Some(form);
     }
+
+    /// Le choix de la négociation, le même à tous les bouts. Vrai si le clavier y est.
+    fn negotiation(&mut self, ui: &mut Ui, palette: &Palette, form: &mut Form) -> bool {
+        cut_label(ui, palette, details::NEGOTIATION);
+        ui.add_space(UNDER_LABEL);
+        let parts = details::NEW_NEGOTIATIONS.map(|(_, name)| name);
+        let what = (
+            details::NEGOTIATION,
+            Id::unique("Négociation d'un agrégat à créer"),
+        );
+        let first = self.own.len();
+        // Dans la bande, `palette` est inversée : ses parts gardent l'encre du thème, et leur tour celle de la bande.
+        let mut own = Palette::now(ui.ctx());
+        if own.ink != palette.ink {
+            own.border = palette.ink;
+        }
+        let asked = choice(
+            ui,
+            &own,
+            what,
+            &parts,
+            Some(form.negotiation),
+            true,
+            &mut self.own,
+        );
+        form.negotiation = asked.unwrap_or(form.negotiation);
+        let own = self.own.get(first..).unwrap_or_default();
+        own.iter().any(|id| ui.memory(|memory| memory.has_focus(*id)))
+    }
 }
 
 impl Form {
+    fn lacp(&self) -> Option<Lacp> {
+        let own = details::NEW_NEGOTIATIONS.get(self.negotiation);
+        own.and_then(|(lacp, _)| *lacp)
+    }
+
     /// Un nom par bout à réunir. Écrit une fois, il sert aux deux s'il est libre en face.
     fn every_name(&self, union: &Union, document: &kyf_app::model::Document) -> Vec<String> {
         let mut names = self.names.clone();

@@ -5,7 +5,7 @@ use kyf_edit::{
     BundleEnd, Command, DeviceSetting, History, Ids, LinkSetting, PortSetting, VlanChange, VlanSetting,
     bundle_ends, plan, vlan_owner,
 };
-use kyf_model::{CableShape, Color, DeviceSize, Document, Interface, ObjectId, PortMode, PortVlans};
+use kyf_model::{CableShape, Color, DeviceSize, Document, Interface, Lacp, ObjectId, PortMode, PortVlans};
 use std::collections::HashSet;
 
 /// Un tirage simple, toujours le même pour une même graine.
@@ -70,11 +70,15 @@ impl Dice {
     fn bundling(&mut self, document: &Document) -> Command {
         let bundle = self.bundle(document);
         let name = self.one(&["Po1", "po1", "Po2", "", "LAG"]).to_owned();
-        match self.roll(5) {
+        let lacp = self.one(&[None, Some(Lacp::Active), Some(Lacp::Passive)]);
+        match self.roll(6) {
             0 => {
                 let chosen = self.objects(document);
                 match bundle_ends(document, &chosen.iter().collect()) {
-                    Ok(ends) => Command::Bundle { ends: ends.into() },
+                    Ok(ends) => Command::Bundle {
+                        ends: ends.into(),
+                        lacp,
+                    },
                     Err(_) => Command::Unbundle { bundle },
                 }
             }
@@ -86,7 +90,9 @@ impl Dice {
                         name: name.clone(),
                     })
                     .collect(),
+                lacp,
             },
+            4 => Command::SetLacp { bundle, lacp },
             3 => Command::SetMembers {
                 bundle,
                 ports: self.ports(),
@@ -261,7 +267,7 @@ fn shown(document: &Document, device: &ObjectId, port: &Interface) -> Option<Por
 fn des_agregats_au_hasard_restent_justes() {
     let mut dice = Dice(0xa66);
     let (mut made, mut undone, mut moved, mut refusals) = (0, 0, 0, 0);
-    for round in 0..60 {
+    for round in 0..90 {
         // Aucun agrégat au départ : ceux d'un vieux fichier peuvent être faux.
         let mut document = office().with_aggregates(Vec::new()).unwrap();
         let mut draw = Ids::seeded(round);
@@ -307,6 +313,16 @@ fn des_agregats_au_hasard_restent_justes() {
                     );
                     assert!(seen.insert((&one.device, member)), "{command:?}");
                 }
+            }
+            // Renommer un agrégat ou changer ses ports garde sa négociation.
+            for one in next.aggregates() {
+                let was = document.aggregates().iter().find(|was| was.id == one.id);
+                let asked = match &command {
+                    Command::SetLacp { bundle, lacp } if *bundle == one.id => Some(*lacp),
+                    Command::Bundle { lacp, .. } if was.is_none() => Some(*lacp),
+                    _ => was.map(|was| was.lacp),
+                };
+                assert_eq!(Some(one.lacp), asked, "{command:?}");
             }
             // Ce qui sort d'un agrégat garde ce que le plan montrait ; le reste n'a pas bougé.
             let pairs = document.devices().iter().zip(next.devices());
