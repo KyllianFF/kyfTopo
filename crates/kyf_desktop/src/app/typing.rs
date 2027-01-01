@@ -13,7 +13,7 @@ use kyf_app::plan::Version;
 use kyf_app::session::Refused;
 use kyf_app::texts;
 use kyf_app::tools::Tool;
-use kyf_app::{Command, DeviceSetting};
+use kyf_app::{Command, DeviceSetting, PortSetting};
 
 impl App {
     /// Décide qui occupe la place du tiroir, la revue ou les propriétés, et le lui fait. Passer de l'un à l'autre ne bouge pas le plan.
@@ -76,6 +76,9 @@ impl App {
 
     /// Vrai si « Annuler » n'a qu'à abandonner la saisie en cours, qui n'écrit rien. Un lecteur d'écran appuie sans quitter le champ.
     pub(super) fn gives_up(&mut self, ctx: &Context) -> bool {
+        if self.properties.give_up_form() {
+            return true;
+        }
         let is_typing = self.properties.is_typing() || self.rename.is_typing();
         let before = self.session().version();
         self.keep_typing(ctx);
@@ -97,7 +100,7 @@ impl App {
             moves: self.session().dragged().is_some() || self.tools.frame().is_some(),
             is_busy: self.tools.is_busy(),
             before,
-            room: properties::room(ui, whole),
+            room: self.properties.place(ui, whole),
         };
         self.properties.follow(ui, self.open.session(), &click);
     }
@@ -133,7 +136,7 @@ impl App {
             // La revue l'y amène déjà.
             return;
         }
-        let (all, room) = (ui.max_rect(), properties::room(ui, bars));
+        let (all, room) = (ui.max_rect(), self.properties.place(ui, bars));
         let right = if room.is_below {
             0.0
         } else {
@@ -190,6 +193,7 @@ impl App {
                 Ask::Size(size) => self.set(DeviceSetting::Size(size), ui.ctx()),
                 Ask::Write(typed) => _ = self.write(typed, false, ui.ctx()),
                 Ask::Clear(port) => self.clear_address(port, ui.ctx()),
+                Ask::Play(command) => self.play_ports(&command, ui.ctx()),
                 Ask::Go(id) => {
                     self.keep_field(ui.ctx());
                     self.session_mut().reveal(&id);
@@ -206,6 +210,42 @@ impl App {
         let command = Command::SetDevice { objects, setting };
         if let Err(refused) = self.session_mut().play(&command) {
             self.refuse(&refused, ctx);
+        }
+    }
+
+    /// Règle, ajoute ou retire des ports. Un port ajouté se déplie.
+    fn play_ports(&mut self, command: &Command, ctx: &Context) {
+        self.keep_field(ctx);
+        let Some(work) = self.open.shown() else { return };
+        let name = |session: &kyf_app::session::Session, device: &ObjectId, port: &ObjectId| {
+            let mut ports = session.document().device(device)?.interfaces.iter();
+            ports.find(|own| own.id == *port).map(|port| port.name.clone())
+        };
+        let gone = match command {
+            Command::RemovePort { device, port } => name(self.session(), device, port),
+            _ => None,
+        };
+        let report = match self.session_mut().play(command) {
+            Ok(Some(report)) => report,
+            Ok(None) => return,
+            Err(refused) => return self.refuse(&refused, ctx),
+        };
+        let setting = match command {
+            Command::SetPorts { setting, .. } => Some(setting),
+            _ => None,
+        };
+        if let Some(PortSetting::Vlans(_)) = setting {
+            let version = self.session().version();
+            self.properties.wrote(version, None);
+        }
+        if let Some(name) = gone {
+            self.properties.goes_to_list();
+            self.properties.tell(work, details::port_removed(&name));
+        }
+        if let (Some(port), Command::AddPort { device }) = (report.port, command) {
+            let name = name(self.session(), device, &port).unwrap_or_default();
+            self.properties.tell(work, details::port_added(&name));
+            self.properties.welcome(port);
         }
     }
 
@@ -238,9 +278,9 @@ impl App {
         self.keep_field(ctx);
     }
 
-    /// Garde le champ du tiroir.
+    /// Garde le champ du tiroir, et le nom d'un VLAN que l'on y déclare.
     pub(super) fn keep_field(&mut self, ctx: &Context) {
-        if let Some(typed) = self.properties.leave(ctx, usize::MAX) {
+        while let Some(typed) = self.properties.leave(ctx, usize::MAX) {
             self.write(typed, false, ctx);
         }
     }
@@ -262,8 +302,18 @@ impl App {
             Ok(command) => command,
             Err(why) => return self.hand_back(typed, why.to_string(), stays),
         };
-        match self.session_mut().play(&command) {
+        let before = self.port_of(&typed);
+        let since = self.properties.since();
+        // Un VLAN déclaré part et revient avec ce qui l'a fait déclarer.
+        let played = match since.filter(|_| matches!(typed.field, details::Field::NewVlan(..))) {
+            Some(since) => self.session_mut().play_with(&command, since),
+            None => self.session_mut().play(&command),
+        };
+        match played {
             Ok(report) => {
+                if report.is_some() {
+                    self.after_vlans(&typed, before);
+                }
                 let device = self.session().document().device(&typed.device);
                 let renamed = device.filter(|_| report.is_some() && typed.field == details::Field::Name);
                 if let Some(device) = renamed {
@@ -280,6 +330,34 @@ impl App {
         }
     }
 
+    /// Le port dont ce champ écrit une valeur.
+    fn port_of(&self, typed: &Typed) -> Option<details::PortDetails> {
+        use details::Field::{PortName, PortSpeed, PortTagged, PortUntagged};
+        let (PortName(port) | PortSpeed(port) | PortUntagged(port) | PortTagged(port)) = &typed.field else {
+            return None;
+        };
+        details::port_details(self.session().document(), &typed.device, port)
+    }
+
+    /// Des VLAN viennent de s'écrire : ce qui se déclare ensuite s'y joint, et un changement de mode se dit.
+    fn after_vlans(&mut self, typed: &Typed, before: Option<details::PortDetails>) {
+        use details::Field::{NewVlan, PortTagged, PortUntagged, PortsAccess, PortsTrunk};
+        let after = match &typed.field {
+            PortsAccess(_) | PortsTrunk(_) => None,
+            PortTagged(_) | PortUntagged(_) => {
+                let pair = before.zip(self.port_of(typed));
+                pair.and_then(|(before, after)| details::mode_notice(&before, &after))
+            }
+            NewVlan(number, _) => Some(details::declared(*number)),
+            _ => return,
+        };
+        let version = self.session().version();
+        self.properties.wrote(version, Some(&typed.field));
+        if let Some(text) = after {
+            self.properties.tell(typed.work, text);
+        }
+    }
+
     /// La saisie est refusée : son champ la reprend et dit pourquoi, ou un message la cite s'il s'en va.
     fn hand_back(&mut self, typed: Typed, why: String, stays: bool) -> bool {
         if stays {
@@ -291,7 +369,12 @@ impl App {
                     let one = own.port_addresses.iter().find(|one| one.port == port)?;
                     Some(one_line(one.address))
                 }),
-                _ => own().and_then(|own| own.address.map(one_line)),
+                details::Field::Address => own().and_then(|own| own.address.map(one_line)),
+                details::Field::PortName(_) => self.port_of(&typed).map(|port| port.name),
+                details::Field::PortSpeed(_) => self.port_of(&typed).map(|port| port.speed),
+                details::Field::PortUntagged(_) => self.port_of(&typed).map(|port| port.untagged),
+                details::Field::PortTagged(_) => self.port_of(&typed).map(|port| port.tagged),
+                _ => None,
             };
             self.properties.refuse(typed, value.unwrap_or_default(), why);
         } else {

@@ -6,12 +6,19 @@
 mod aggregate;
 mod cable;
 mod device;
+mod port_list;
 mod ports;
 mod typed;
 
 pub use aggregate::port_notes;
 pub use cable::{CableDetails, CableEnd, CableVlans, PortSpeed, Shared, cable};
 pub use device::{DeviceDetails, PortAddress, address_doubt, device};
+pub use port_list::{
+    ABSENT, ACCESS_EXAMPLE, ACCESS_FOR, ADD_PORT, ALL_PORTS, COLOR, COLORS, COLUMNS, DECLARE, DISABLE,
+    DISABLED, ENABLE, FRONT, MODE, PortDetails, PortLine, PortList, REMOVE_PORT, TAGGED_EXAMPLE,
+    TOO_MANY_PORTS, TRUNK_FOR, Towards, UNCHECK, UnknownVlans, checked, declared, mode_notice, next_color,
+    port_added, port_details, port_list, port_removed, shade,
+};
 pub use ports::{BarePort, bare_ports};
 pub use typed::{Field, FieldError};
 
@@ -153,6 +160,8 @@ pub fn refusal(refusal: &Refusal) -> Option<String> {
         Refusal::EmptyPortName => "Un port doit avoir un nom.".to_owned(),
         Refusal::PortNameTooLong => format!("Un nom de port a {MAX_SHORT_TEXT} caractères au plus."),
         Refusal::NoPort { .. } => NO_PORT.to_owned(),
+        Refusal::PortInUse { by, .. } => port_list::stays(by),
+        Refusal::VlanNameTooLong => format!("Un nom de VLAN a {MAX_SHORT_TEXT} caractères au plus."),
         _ => return None,
     })
 }

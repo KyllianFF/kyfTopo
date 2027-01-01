@@ -102,6 +102,27 @@ impl<T: Extra> History<T> {
         self.done = self.steps.len();
     }
 
+    /// Joint au dernier pas une différence déjà appliquée, pour que les deux s'annulent ensemble. Seuls les réglages du schéma se
+    /// joignent : ils ne touchent aucun objet du pas. Rend la différence si ce n'est pas possible : il faut alors en faire un pas.
+    pub fn join(&mut self, patch: Patch) -> Result<(), Patch> {
+        let only = Patch {
+            settings: patch.settings.clone(),
+            ..Patch::default()
+        };
+        let is_last = self.done > 0 && self.done == self.steps.len();
+        let Some(step) = self.steps.back_mut().filter(|_| is_last && patch == only) else {
+            return Err(patch);
+        };
+        let before = self.weight - step.weight();
+        step.patch.settings = match (step.patch.settings.take(), patch.settings) {
+            (Some(first), Some(last)) => Some(Box::new((first.0, last.1))),
+            (first, last) => first.or(last),
+        };
+        step.own = size_of::<Step<T>>() + step.patch.weight();
+        self.weight = before + step.weight();
+        Ok(())
+    }
+
     /// Ce que gardent en plus le dernier pas fait et le premier pas annulé.
     pub fn around(&self) -> (Option<&T>, Option<&T>) {
         let extra = |rank: usize| self.steps.get(rank).map(|step| &step.extra);

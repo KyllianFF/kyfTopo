@@ -27,7 +27,7 @@ pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use kyf_model::Counted;
 pub use paste::Clip;
-pub use port::vlan_owner;
+pub use port::{port_use, vlan_owner};
 pub use ports::{
     PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, ports,
     reconnect_ports,
@@ -35,8 +35,8 @@ pub use ports::{
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Device, DeviceSize, Document, LabelSettings, MAX_NAME, MAX_SHORT_TEXT, Medium, ObjectId,
-    Patch, PortMode, Position, Speed, VlanId, VlanList,
+    CableShape, Color, Device, DeviceSize, Document, LabelSettings, MAX_NAME, MAX_SHORT_TEXT, Medium,
+    ObjectId, Patch, PortMode, Position, Speed, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -180,6 +180,28 @@ pub enum Command {
         /// Le réglage.
         setting: PortSetting,
     },
+    /// Ajoute un port libre à la fin de ceux de l'équipement, avec un nom libre : voir [`free_name`]. Il est du genre le plus courant
+    /// chez lui.
+    AddPort {
+        /// L'équipement.
+        device: ObjectId,
+    },
+    /// Retire un port. S'il sert encore, il reste : voir [`port_use`].
+    RemovePort {
+        /// L'équipement.
+        device: ObjectId,
+        /// Le port.
+        port: ObjectId,
+    },
+    /// Ajoute un VLAN à ceux du schéma, à la suite. Un numéro déjà là ne change pas.
+    DeclareVlan {
+        /// Son numéro.
+        number: VlanId,
+        /// Son nom, qui peut être vide. Il est mis sur une ligne, sans signe invisible.
+        name: String,
+        /// Sa couleur.
+        color: Option<Color>,
+    },
     /// Règle les VLAN de câbles : ceux des ports, ou de leurs agrégats, aux deux bouts, d'un seul pas.
     SetLinkVlans {
         /// Les objets choisis. Les équipements choisis ne changent pas pour autant.
@@ -276,6 +298,19 @@ pub struct Report {
     pub renamed: Option<String>,
     /// Le câble arrivé, ou rebranché : c'est lui qu'il faut choisir ensuite, sauf si un équipement est arrivé avec lui.
     pub linked: Option<Linked>,
+    /// Le port arrivé seul, sans câble.
+    pub port: Option<ObjectId>,
+}
+
+/// Ce qui retient un port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PortUse {
+    /// Un câble, vers l'équipement de ce nom.
+    Cable(String),
+    /// Un câble vers une autre page.
+    OtherPage,
+    /// L'agrégat de ce nom.
+    Bundle(String),
 }
 
 /// Un câble arrivé ou rebranché. Ses deux bouts sont dans son ordre.
@@ -364,6 +399,15 @@ pub enum Refusal {
     EmptyPortName,
     /// Le nom d'un port dépasse [`MAX_SHORT_TEXT`] caractères.
     PortNameTooLong,
+    /// Un port qui sert ne se retire pas.
+    PortInUse {
+        /// Son nom.
+        port: String,
+        /// Ce qui le retient.
+        by: PortUse,
+    },
+    /// Le nom d'un VLAN dépasse [`MAX_SHORT_TEXT`] caractères.
+    VlanNameTooLong,
     /// Un bout du câble ne dit pas son port, ou l'a perdu : ses VLAN n'ont pas où s'écrire.
     NoPort {
         /// À quel bout.
@@ -425,6 +469,8 @@ impl Refusal {
             Self::Touching { .. } => "EDT-026",
             Self::LockedApart { .. } => "EDT-027",
             Self::LockedBetween { .. } => "EDT-028",
+            Self::PortInUse { .. } => "EDT-029",
+            Self::VlanNameTooLong => "EDT-030",
         }
     }
 }
@@ -480,6 +526,21 @@ impl fmt::Display for Refusal {
             Self::Touching { .. } => write!(f, "{} : deux équipements se toucheraient", self.code()),
             Self::LockedApart { .. } => write!(f, "{} : équipements verrouillés désalignés", self.code()),
             Self::LockedBetween { .. } => write!(f, "{} : équipements verrouillés au milieu", self.code()),
+            Self::PortInUse { port, by } => {
+                let why = match by {
+                    PortUse::Cable(_) => "un câble",
+                    PortUse::OtherPage => "un câble vers une autre page",
+                    PortUse::Bundle(_) => "un agrégat",
+                };
+                write!(f, "{} : port {port}, retenu par {why}", self.code())
+            }
+            Self::VlanNameTooLong => {
+                write!(
+                    f,
+                    "{} : nom de VLAN de plus de {MAX_SHORT_TEXT} caractères",
+                    self.code()
+                )
+            }
         }
     }
 }
@@ -533,6 +594,9 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
             ports,
             setting,
         } => port::plan(document, device, ports, setting),
+        Command::AddPort { device } => port::add(document, device, ids),
+        Command::RemovePort { device, port } => port::remove(document, device, port),
+        Command::DeclareVlan { number, name, color } => view::declare(document, *number, name, *color, ids),
         Command::SetLinkVlans { objects, setting } => {
             port::set_link_vlans(document, &chosen(document, objects)?, setting)
         }

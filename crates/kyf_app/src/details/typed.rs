@@ -1,9 +1,12 @@
 //! Un champ où l'on tape : ce que vaut son texte.
 
 use super::{at_most, quoted};
-use kyf_edit::{Command, LinkSetting, VlanSetting};
-use kyf_model::{MAX_NAME, MAX_SHORT_TEXT, MAX_VLAN_RANGES, ObjectId, Speed, VlanId, VlanList, one_line};
+use kyf_edit::{Command, LinkSetting, PortSetting, VlanSetting};
+use kyf_model::{
+    Color, MAX_NAME, MAX_SHORT_TEXT, MAX_VLAN_RANGES, ObjectId, Speed, VlanId, VlanList, one_line,
+};
 use std::fmt;
+use std::sync::Arc;
 
 /// Un champ du tiroir où l'on tape.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -20,6 +23,20 @@ pub enum Field {
     Untagged,
     /// Les VLAN tagués du câble.
     Tagged,
+    /// Le nom de ce port.
+    PortName(ObjectId),
+    /// Son débit.
+    PortSpeed(ObjectId),
+    /// Son VLAN non tagué, ou celui de son agrégat.
+    PortUntagged(ObjectId),
+    /// Ses VLAN tagués, ou ceux de son agrégat.
+    PortTagged(ObjectId),
+    /// Le VLAN d'accès à donner à tous ces ports.
+    PortsAccess(Arc<[ObjectId]>),
+    /// Les VLAN tagués à donner à tous ces ports.
+    PortsTrunk(Arc<[ObjectId]>),
+    /// Le nom d'un VLAN que l'on déclare, et sa couleur.
+    NewVlan(VlanId, Option<Color>),
 }
 
 impl Field {
@@ -32,17 +49,33 @@ impl Field {
             Self::Speed => "Débit nominal (Mbit/s)",
             Self::Untagged => "VLAN non tagué",
             Self::Tagged => "VLAN tagués",
+            Self::PortName(_) => "Nom du port",
+            Self::PortSpeed(_) => "Débit (Mbit/s)",
+            Self::PortUntagged(_) => "VLAN non tagué",
+            Self::PortTagged(_) => "VLAN tagués",
+            Self::PortsAccess(_) => "En accès, dans le VLAN",
+            Self::PortsTrunk(_) => "En trunk, avec les VLAN",
+            Self::NewVlan(..) => "Nom du VLAN",
         }
+    }
+
+    /// Vrai si, vidé, il reprend l'ancien nom quand on le quitte : ce qu'il nomme en a toujours un.
+    pub fn is_needed(&self) -> bool {
+        matches!(self, Self::Name | Self::PortName(_))
     }
 
     /// Ce que le champ accepte de caractères. Un texte collé passe par [`kyf_model::shorten`], avec cette limite.
     pub fn most(&self) -> usize {
         match self {
             Self::Name => MAX_NAME,
-            Self::Address | Self::PortAddress(_) => MAX_SHORT_TEXT,
-            Self::Speed | Self::Untagged => 20,
+            Self::Address | Self::PortAddress(_) | Self::PortName(_) | Self::NewVlan(..) => MAX_SHORT_TEXT,
+            Self::Speed
+            | Self::Untagged
+            | Self::PortSpeed(_)
+            | Self::PortUntagged(_)
+            | Self::PortsAccess(_) => 20,
             // Le plus long morceau est « 1000-4094, ».
-            Self::Tagged => MAX_VLAN_RANGES * 11,
+            Self::Tagged | Self::PortTagged(_) | Self::PortsTrunk(_) => MAX_VLAN_RANGES * 11,
         }
     }
 
@@ -65,7 +98,32 @@ impl Field {
             objects: vec![object.clone()],
             setting,
         };
+        let ports = |ports: &[ObjectId], setting| Command::SetPorts {
+            device: object.clone(),
+            ports: ports.to_vec(),
+            setting,
+        };
+        let port_vlans = |own: &[ObjectId], setting| ports(own, PortSetting::Vlans(setting));
         Ok(match self {
+            Self::PortName(port) => Command::RenamePort {
+                device,
+                port: port.clone(),
+                name: text.to_owned(),
+            },
+            Self::PortSpeed(port) => ports(std::slice::from_ref(port), PortSetting::Speed(speed(text)?)),
+            Self::PortUntagged(port) => {
+                port_vlans(std::slice::from_ref(port), VlanSetting::Untagged(untagged(text)?))
+            }
+            Self::PortTagged(port) => {
+                port_vlans(std::slice::from_ref(port), VlanSetting::Tagged(tagged(text)?))
+            }
+            Self::PortsAccess(own) => port_vlans(own, VlanSetting::Access(untagged(text)?)),
+            Self::PortsTrunk(own) => port_vlans(own, VlanSetting::Trunk(tagged(text)?)),
+            Self::NewVlan(number, color) => Command::DeclareVlan {
+                number: *number,
+                name: text.to_owned(),
+                color: *color,
+            },
             Self::Name => Command::Rename {
                 device,
                 name: text.to_owned(),

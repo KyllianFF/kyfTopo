@@ -1,0 +1,1067 @@
+//! L'onglet Ports du tiroir : la façade, la liste, un port déplié, les ports choisis, et un VLAN que l'on déclare.
+
+use super::add::{letters, message};
+use super::modify::{ask_to_close, click, focused, names_chosen};
+use super::ports::{click_on, id, key};
+use super::properties::{
+    DRAWER, alt_enter, device, enter, is_open, retype, said, sized, tab, undo, value, wide,
+};
+use super::*;
+use kyf_app::model::{Aggregate, Document, Interface, MAX_INTERFACES, PortMode, PortVlans, Speed, VlanList};
+use kyf_app::session::Session;
+use std::time::{Duration, Instant};
+
+type Act = fn(&mut Window);
+
+const FILTER: &str = "Filtrer les ports";
+const UNTAGGED: &str = "VLAN non tagué";
+const TAGGED: &str = "VLAN tagués";
+const ADD: &str = "Ajouter un port";
+const REMOVE: &str = "Retirer le port";
+
+/// Le tiroir de cet équipement, à l'onglet Ports.
+fn ports(window: &mut Window, name: &str) {
+    let own = id(window, name);
+    window.state_mut().session_mut().select(Some(own));
+    alt_enter(window);
+    tab(window, "Ports");
+    settle(window);
+}
+
+/// Le port de ce nom.
+fn port(window: &Window, name: &str) -> Interface {
+    let own = device(window, "SW-Core").interfaces;
+    own.into_iter().find(|port| port.name == name).unwrap()
+}
+
+fn vlans(window: &Window, name: &str) -> (Option<PortMode>, String, String) {
+    let Some(own) = port(window, name).vlans else {
+        return (None, String::new(), String::new());
+    };
+    let text = |list: Option<VlanList>| list.map(|list| list.to_string()).unwrap_or_default();
+    let untagged = own.untagged.map(|number| number.to_string());
+    (Some(own.mode), untagged.unwrap_or_default(), text(own.tagged))
+}
+
+/// Les cases de la façade, puis les lignes : chacune commence par « Port 1/6, ».
+fn options(window: &Window, name: &str) -> Vec<egui::Rect> {
+    let start = format!("Port {name},");
+    let all = window.query_all_by_role(Role::ListBoxOption);
+    let own = all.filter(|node| {
+        let label = node.accesskit_node().label().unwrap_or_default();
+        // Une ligne qui a le clavier reste là sans place, même hors de la liste.
+        label.starts_with(&start) && node.accesskit_node().raw_bounds().is_some()
+    });
+    own.map(|node| node.rect()).collect()
+}
+
+/// La ligne de ce port : la dernière des deux, la façade est au-dessus.
+#[track_caller]
+fn row(window: &Window, name: &str) -> egui::Rect {
+    let all = options(window, name);
+    all.into_iter()
+        .max_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap()
+}
+
+fn cell(window: &Window, name: &str) -> egui::Rect {
+    let all = options(window, name);
+    all.into_iter()
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap()
+}
+
+fn press_at(window: &mut Window, place: egui::Pos2) {
+    click(window, place, Modifiers::NONE);
+    window.run();
+    settle(window);
+}
+
+/// Déplie ce port, d'un clic sur son nom.
+fn unfold(window: &mut Window, name: &str) {
+    bring(window, name);
+    let row = row(window, name);
+    press_at(window, row.left_center() + vec2(50.0, 0.0));
+}
+
+fn press(window: &mut Window, name: &str) {
+    let own = |window: &Window| {
+        let all = window.query_all_by_role(Role::Button);
+        let mut own = all.filter(|node| node.accesskit_node().label().as_deref() == Some(name));
+        let node = own.next_back().unwrap();
+        let bounds = node.accesskit_node().raw_bounds();
+        if bounds.is_none() {
+            node.scroll_to_me();
+        }
+        bounds.map(|_| node.rect().center())
+    };
+    let place = own(window);
+    window.run();
+    let place = place.or_else(|| own(window)).unwrap();
+    press_at(window, place);
+}
+
+/// Amène ce champ sous les yeux, et y va.
+fn go(window: &mut Window, name: &str) {
+    window.get_by_role_and_label(Role::TextInput, name).scroll_to_me();
+    window.run();
+    enter(window, name);
+}
+
+fn has_button(window: &Window, name: &str) -> bool {
+    window
+        .query_all_by_role(Role::Button)
+        .any(|node| node.accesskit_node().label().as_deref() == Some(name))
+}
+
+/// Un équipement seul, avec ce nombre de ports.
+fn large(window: &mut Window, count: usize) {
+    let core = device(window, "SW-Core");
+    let mut own = core.clone();
+    own.interfaces = (0..count)
+        .map(|rank| {
+            let mut port = Interface::new(ObjectId::new(format!("p{rank}")), format!("1/{rank}"));
+            port.speed = Speed::from_mbits(1_000);
+            port
+        })
+        .collect();
+    let document = Document::new("Beaucoup de ports", vec![own], Vec::new()).unwrap();
+    *window.state_mut().session_mut() = Session::new(document);
+    settle(window);
+    ports(window, "SW-Core");
+}
+
+/// Fait défiler la liste jusqu'à ce que cette ligne soit entière sous les yeux. Seules celles que l'on voit se dessinent.
+#[track_caller]
+fn bring(window: &mut Window, name: &str) {
+    for _ in 0..400 {
+        let drawer = area(window, DRAWER);
+        let seen = drawer.with_min_y(drawer.top() + 95.0);
+        if options(window, name)
+            .iter()
+            .any(|row| row.width() > 200.0 && seen.contains_rect(*row))
+        {
+            return;
+        }
+        window.event(Event::PointerMoved(pos2(
+            drawer.left() + 60.0,
+            drawer.bottom() - 30.0,
+        )));
+        window.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -40.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        window.run();
+    }
+    unreachable!("{name} ne se voit pas");
+}
+
+/// Coche ce port dans la liste.
+fn check(window: &mut Window, name: &str) {
+    bring(window, name);
+    let place = row(window, name).left_center() + vec2(8.0, 0.0);
+    press_at(window, place);
+}
+
+fn back(window: &Window) -> Document {
+    window.state().session().document().clone()
+}
+
+/// Le schéma, avec cet agrégat de SW-Core.
+fn bundle(window: &mut Window, name: &str, members: &[&str], vlans: Option<PortVlans>) {
+    let own = device(window, "SW-Core");
+    let ports = members.iter().map(|name| port(window, name).id).collect();
+    let mut one = Aggregate::new(ObjectId::new("po"), own.id, name, ports);
+    one.vlans = vlans;
+    let document = back(window).with_aggregates(vec![one]).unwrap();
+    *window.state_mut().session_mut() = Session::new(document);
+    settle(window);
+}
+
+fn owner(window: &Window) -> Option<PortVlans> {
+    back(window).aggregates()[0].vlans.clone()
+}
+
+fn declared(window: &Window, number: u16) -> Option<(String, bool)> {
+    let document = back(window);
+    let mut all = document.vlans().iter();
+    let own = all.find(|vlan| vlan.number.number() == number)?;
+    Some((own.name.clone(), own.color.is_some()))
+}
+
+fn shown(window: &Window, text: &str) -> bool {
+    window.query_all_by_label_contains(text).next().is_some()
+}
+
+/// La façade, la liste et son compte ; un port libre et un port relié s'y distinguent.
+#[test]
+fn l_onglet_montre_les_ports_leur_lien_leur_etat_et_leurs_vlan() {
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    assert!(shown(&window, "23 libres · 5 trunks"));
+    assert_eq!(options(&window, "1/2").len(), 2, "une case et une ligne");
+    let (cell, line) = (cell(&window, "1/2"), row(&window, "1/2"));
+    assert_eq!((cell.height(), line.height()), (22.0, 27.0));
+    let said: Vec<String> = window
+        .query_all_by_role(Role::ListBoxOption)
+        .filter_map(|node| node.accesskit_node().label())
+        .collect();
+    let of = |name: &str| said.iter().find(|text| text.starts_with(name)).unwrap();
+    for part in ["FW-2", "trunk", "10,20,30,40,99"] {
+        assert!(
+            of("Port 1/2,").to_lowercase().contains(&part.to_lowercase()),
+            "{}",
+            of("Port 1/2,")
+        );
+    }
+    assert!(of("Port 1/6,").contains("libre"));
+    let drawn = super::port_addresses::drawn(&window);
+    for text in ["10,20,30,40,99", "FW-1 · x1", "Trunk", "10G", "—"] {
+        assert!(drawn.iter().any(|own| own == text), "{text}");
+    }
+    // Plus large que les autres onglets, sans jamais prendre la barre du bas.
+    assert_eq!(area(&window, DRAWER).width(), 460.0);
+    tab(&mut window, "Général");
+    settle(&mut window);
+    assert_eq!(area(&window, DRAWER).width(), 340.0);
+}
+
+/// Un clic sur l'autre bout y va, et le tiroir suit.
+#[test]
+fn le_lien_mene_a_l_autre_equipement() {
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    let link = window.query_all_by_role(Role::Link).next().unwrap().rect();
+    press_at(&mut window, link.center());
+    assert_eq!(names_chosen(&window), ["FW-1"]);
+    assert!(window.query_by_label("Propriétés de FW-1").is_some());
+}
+
+/// Tout ce qui se change d'un port, et un seul pas chaque fois.
+#[test]
+fn un_port_se_regle_et_chaque_geste_s_annule_d_un_coup() {
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    unfold(&mut window, "1/6");
+    type Read = fn(&Window) -> String;
+    let steps: [(&str, &str, Read); 4] = [
+        ("Nom du port", "1/99", |window| {
+            let own = device(window, "SW-Core");
+            own.interfaces[5].name.clone()
+        }),
+        ("Débit (Mbit/s)", "2500", |window| {
+            let own = device(window, "SW-Core").interfaces[5].speed;
+            own.map(|speed| speed.mbits().to_string()).unwrap_or_default()
+        }),
+        (UNTAGGED, "10", |window| vlans(window, "1/6").1),
+        (TAGGED, "20,30-31", |window| vlans(window, "1/6").2),
+    ];
+    for (name, text, read) in steps {
+        let start = back(&window);
+        enter(&mut window, name);
+        retype(&mut window, text);
+        key(&mut window, Key::Enter);
+        settle(&mut window);
+        assert_eq!(read(&window), text, "{name}");
+        assert_eq!(value(&window, name), text);
+        undo(&mut window);
+        assert_eq!(back(&window), start, "{name}");
+        assert!(!window.state().session().can_undo(), "{name}");
+    }
+    for (name, mode) in [
+        ("Accès", Some(PortMode::Access)),
+        ("Trunk", Some(PortMode::Trunk)),
+        ("Hybride", Some(PortMode::Hybrid)),
+        ("Aucun", None),
+    ] {
+        let place = window.get_by_role_and_label(Role::RadioButton, name).rect();
+        press_at(&mut window, place.center());
+        assert_eq!(vlans(&window, "1/6").0, mode, "{name}");
+    }
+    press(&mut window, "Désactiver");
+    assert!(port(&window, "1/6").disabled && shown(&window, "désactivé"));
+    press(&mut window, "Activer");
+    assert!(!port(&window, "1/6").disabled);
+}
+
+/// Écrire des VLAN tagués sur un port en accès le passe en trunk, et c'est dit.
+#[test]
+fn des_vlan_tagues_passent_le_port_en_trunk_et_c_est_dit() {
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    unfold(&mut window, "1/6");
+    enter(&mut window, UNTAGGED);
+    retype(&mut window, "10");
+    key(&mut window, Key::Tab);
+    settle(&mut window);
+    assert_eq!(
+        vlans(&window, "1/6"),
+        (Some(PortMode::Access), "10".into(), String::new())
+    );
+    assert_eq!(focused(&window).as_deref(), Some(TAGGED));
+    retype(&mut window, "20");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    assert_eq!(
+        vlans(&window, "1/6"),
+        (Some(PortMode::Trunk), "10".into(), "20".into())
+    );
+    assert!(
+        message(&window).contains("passe en trunk"),
+        "{}",
+        message(&window)
+    );
+}
+
+/// Ce qui ne peut pas s'écrire est refusé dans son champ, et dit pourquoi ; ce qui est douteux passe.
+#[test]
+fn un_numero_impossible_reste_dans_son_champ_un_doute_passe() {
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    unfold(&mut window, "1/6");
+    let start = back(&window);
+    for (name, text) in [(UNTAGGED, "5000"), (TAGGED, "10,abc"), ("Débit (Mbit/s)", "vite")] {
+        enter(&mut window, name);
+        retype(&mut window, text);
+        key(&mut window, Key::Enter);
+        settle(&mut window);
+        assert_eq!(
+            (value(&window, name).as_str(), back(&window) == start),
+            (text, true),
+            "{name}"
+        );
+        assert!(!said(&window, name).is_empty(), "{name}");
+        key(&mut window, Key::Escape);
+        settle(&mut window);
+        assert!(is_open(&window), "Échap rend d'abord l'ancienne valeur");
+        assert_ne!(value(&window, name), text);
+    }
+    // Le nom d'un autre port : signalé, écrit quand même.
+    enter(&mut window, "Nom du port");
+    retype(&mut window, "1/7");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    assert_eq!(device(&window, "SW-Core").interfaces[5].name, "1/7");
+    assert!(shown(&window, "Un autre port a déjà ce nom."));
+    // Vide, Entrée le refuse ; en partant, l'ancien nom revient, sans rien dire.
+    enter(&mut window, "Nom du port");
+    retype(&mut window, " ");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    assert!(!said(&window, "Nom du port").is_empty());
+    key(&mut window, Key::Tab);
+    settle(&mut window);
+    assert_eq!(value(&window, "Nom du port"), "1/7");
+}
+
+/// Un port ajouté est libre, déplié, et l'on tape aussitôt son nom. Retiré, il s'en va d'un coup, et revient de même.
+#[test]
+fn un_port_s_ajoute_et_se_retire_s_il_est_libre() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = sized(size, Sample::Siege);
+        let start = back(&window);
+        ports(&mut window, "SW-Core");
+        press(&mut window, ADD);
+        assert_eq!(device(&window, "SW-Core").interfaces.len(), 29);
+        assert_eq!(focused(&window).as_deref(), Some("Nom du port"), "{size:?}");
+        assert_eq!(value(&window, "Nom du port"), "1/29");
+        assert!(message(&window).contains("Port 1/29 ajouté."));
+        let field = window
+            .get_by_role_and_label(Role::TextInput, "Nom du port")
+            .rect();
+        assert!(area(&window, DRAWER).contains_rect(field), "{size:?} {field:?}");
+        letters(&mut window, "uplink");
+        key(&mut window, Key::Enter);
+        settle(&mut window);
+        assert_eq!(port(&window, "uplink").name, "uplink");
+        window.get_by_role_and_label(Role::Button, REMOVE).scroll_to_me();
+        window.run();
+        press(&mut window, REMOVE);
+        assert_eq!(back(&window), start, "{size:?}");
+        assert!(message(&window).contains("Port uplink retiré."));
+        assert!(
+            !focused(&window).unwrap_or_default().is_empty(),
+            "le clavier va à la liste"
+        );
+        undo(&mut window);
+        assert_eq!(port(&window, "uplink").name, "uplink");
+        undo(&mut window);
+        undo(&mut window);
+        assert_eq!(back(&window), start);
+    }
+}
+
+/// Un port relié, ou dans un agrégat, ne se retire pas : la raison se lit, et se dit avec le bouton.
+#[test]
+fn un_port_relie_ne_se_retire_pas_et_dit_pourquoi() {
+    let mut window = wide();
+    bundle(&mut window, "Po1", &["1/6", "1/7"], None);
+    ports(&mut window, "SW-Core");
+    for (name, why) in [
+        ("1/2", "Relié à FW-2 : retirez d'abord le câble."),
+        ("1/6", "Il est dans l'agrégat Po1 : il ne se retire pas."),
+    ] {
+        unfold(&mut window, name);
+        let start = back(&window);
+        let button = window.get_by_role_and_label(Role::Button, REMOVE);
+        let node = button.accesskit_node();
+        assert!(node.is_disabled(), "{name}");
+        assert_eq!(node.data().description(), Some(why));
+        assert!(shown(&window, why));
+        let place = button.rect().center();
+        press_at(&mut window, place);
+        assert_eq!(back(&window), start);
+        unfold(&mut window, name);
+        assert!(!has_button(&window, REMOVE), "replié");
+    }
+}
+
+/// Les VLAN d'un port d'agrégat s'écrivent sur l'agrégat, et la phrase le dit avant.
+#[test]
+fn les_vlan_d_un_port_d_agregat_vont_a_l_agregat() {
+    let mut window = wide();
+    bundle(&mut window, "Po1", &["1/6", "1/7"], None);
+    ports(&mut window, "SW-Core");
+    unfold(&mut window, "1/6");
+    assert!(shown(&window, "Vaut pour tout l'agrégat Po1."));
+    assert!(said(&window, TAGGED).contains("Vaut pour tout l'agrégat Po1."));
+    enter(&mut window, TAGGED);
+    retype(&mut window, "10,20");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    let own = owner(&window).unwrap();
+    assert_eq!(
+        (own.mode, own.tagged.unwrap().to_string()),
+        (PortMode::Trunk, "10,20".into())
+    );
+    assert_eq!(port(&window, "1/6").vlans, None);
+    undo(&mut window);
+    assert_eq!(owner(&window), None);
+    assert!(!window.state().session().can_undo());
+    // Ensemble aussi.
+    for name in ["1/6", "1/8"] {
+        check(&mut window, name);
+    }
+    press(&mut window, "Accès VLAN…");
+    let note = said(&window, "En accès, dans le VLAN");
+    assert!(note.contains("Vaut pour tout l'agrégat Po1."), "{note}");
+}
+
+/// Un VLAN inconnu : une phrase, puis son nom et sa couleur, dans le même pas que le port.
+#[test]
+fn un_vlan_inconnu_se_declare_dans_le_pas_du_port() {
+    let mut window = wide();
+    let start = back(&window);
+    ports(&mut window, "SW-Core");
+    unfold(&mut window, "1/2");
+    enter(&mut window, TAGGED);
+    retype(&mut window, "10,42");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    // Écrit tel quel : l'avis n'empêche rien.
+    assert_eq!(vlans(&window, "1/2").2, "10,42");
+    assert!(shown(&window, "VLAN 42 : pas déclaré dans ce schéma."));
+    press(&mut window, "Déclarer le VLAN 42…");
+    assert_eq!(focused(&window).as_deref(), Some("Nom du VLAN 42"));
+    letters(&mut window, "Invités");
+    key(&mut window, Key::Tab);
+    key(&mut window, Key::ArrowRight);
+    let chosen = |window: &Window| {
+        let all = window.query_all_by_role(Role::RadioButton);
+        let own = all.filter(|node| node.accesskit_node().is_focused());
+        own.filter_map(|node| node.accesskit_node().label())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(chosen(&window).len(), 1, "une couleur a le clavier");
+    press(&mut window, "Déclarer");
+    assert_eq!(declared(&window, 42), Some(("Invités".to_owned(), true)));
+    assert!(!shown(&window, "pas déclaré") && !shown(&window, "Nom du VLAN 42"));
+    assert!(message(&window).contains("VLAN 42 déclaré."));
+    undo(&mut window);
+    assert_eq!(back(&window), start, "le port et le VLAN, d'un seul coup");
+    assert!(!window.state().session().can_undo());
+}
+
+/// Plus tard, la déclaration est un pas à elle : elle n'emporte pas ce qui s'est fait entre-temps.
+#[test]
+fn une_declaration_plus_tard_a_son_propre_pas() {
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    unfold(&mut window, "1/2");
+    enter(&mut window, TAGGED);
+    retype(&mut window, "10,42");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    press(&mut window, "Désactiver");
+    let between = back(&window);
+    press(&mut window, "Déclarer le VLAN 42…");
+    letters(&mut window, "Invités");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    assert!(declared(&window, 42).is_some());
+    undo(&mut window);
+    assert_eq!(back(&window), between);
+}
+
+/// Le nom d'un VLAN en cours de frappe se garde comme le reste ; Échap et « Annuler » l'abandonnent d'abord.
+#[test]
+fn le_nom_d_un_vlan_se_garde_ou_s_abandonne() {
+    let start = || {
+        let mut window = wide();
+        ports(&mut window, "SW-Core");
+        unfold(&mut window, "1/2");
+        enter(&mut window, TAGGED);
+        retype(&mut window, "10,42");
+        key(&mut window, Key::Enter);
+        settle(&mut window);
+        press(&mut window, "Déclarer le VLAN 42…");
+        letters(&mut window, "Invités");
+        window
+    };
+    let leaves: [(&str, Act); 5] = [
+        ("onglet", |window| tab(window, "Général")),
+        ("équipement", |window| click_on(window, "FW-1")),
+        ("tiroir", |window| press(window, "Fermer les propriétés")),
+        ("fermeture", ask_to_close),
+        ("nouveau schéma", |window| {
+            window.key_press_modifiers(Modifiers::COMMAND, Key::N);
+            window.run();
+            window.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab);
+            window.run();
+        }),
+    ];
+    for (name, leave) in leaves {
+        let mut window = start();
+        leave(&mut window);
+        window.run();
+        settle(&mut window);
+        let own = declared(&window, 42).map(|(name, _)| name);
+        assert_eq!(own.as_deref(), Some("Invités"), "{name}");
+    }
+    let mut window = start();
+    key(&mut window, Key::Escape);
+    settle(&mut window);
+    assert!(is_open(&window) && !shown(&window, "Nom du VLAN 42"));
+    assert_eq!(
+        (declared(&window, 42), vlans(&window, "1/2").2),
+        (None, "10,42".into())
+    );
+    let mut window = start();
+    // « Annuler » de la barre : d'abord la saisie, puis le port.
+    for left in ["10,42", "10,20,30,40,99"] {
+        press(&mut window, "Annuler");
+        assert_eq!(
+            (declared(&window, 42), vlans(&window, "1/2").2),
+            (None, left.into())
+        );
+    }
+    // Vide, aller ailleurs n'écrit rien.
+    let mut window = start();
+    retype(&mut window, "");
+    tab(&mut window, "Général");
+    settle(&mut window);
+    assert_eq!(declared(&window, 42), None);
+}
+
+/// Un champ en cours se garde quand on enregistre, change d'onglet, d'équipement ou ferme ; jamais sur un autre port.
+#[test]
+fn une_saisie_se_garde_la_ou_elle_a_commence() {
+    let leaves: [(&str, Act); 6] = [
+        ("onglet", |window| tab(window, "Réseau")),
+        ("équipement", |window| click_on(window, "FW-1")),
+        ("tiroir", |window| press(window, "Fermer les propriétés")),
+        ("fermeture", ask_to_close),
+        ("port", |window| {
+            let place = row(window, "1/2").left_center() + vec2(50.0, 0.0);
+            press_at(window, place);
+        }),
+        ("mode", |window| {
+            let place = window.get_by_role_and_label(Role::RadioButton, "Hybride").rect();
+            press_at(window, place.center());
+        }),
+    ];
+    for (name, leave) in leaves {
+        let mut window = wide();
+        ports(&mut window, "SW-Core");
+        unfold(&mut window, "1/6");
+        enter(&mut window, UNTAGGED);
+        letters(&mut window, "20");
+        leave(&mut window);
+        window.run();
+        settle(&mut window);
+        assert_eq!(vlans(&window, "1/6").1, "20", "{name}");
+        assert_eq!(vlans(&window, "1/2").1, "", "{name}");
+    }
+    // « Annuler » d'abord pour la saisie.
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    unfold(&mut window, "1/6");
+    press(&mut window, "Désactiver");
+    enter(&mut window, UNTAGGED);
+    letters(&mut window, "20");
+    press(&mut window, "Annuler");
+    assert_eq!(
+        (port(&window, "1/6").disabled, vlans(&window, "1/6").0),
+        (true, None)
+    );
+    press(&mut window, "Annuler");
+    assert!(!port(&window, "1/6").disabled);
+}
+
+/// Plusieurs ports d'un coup : un seul pas, et un VLAN inconnu se déclare là.
+#[test]
+fn les_ports_choisis_se_reglent_ensemble() {
+    let mut window = wide();
+    let start = back(&window);
+    ports(&mut window, "SW-Core");
+    check(&mut window, "1/6");
+    // Une case de la façade choisit aussi.
+    let place = cell(&window, "1/7").center();
+    press_at(&mut window, place);
+    assert!(shown(&window, "2 ports choisis"));
+    press(&mut window, "Accès VLAN…");
+    assert_eq!(focused(&window).as_deref(), Some("En accès, dans le VLAN"));
+    letters(&mut window, "42");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    for name in ["1/6", "1/7"] {
+        assert_eq!(
+            vlans(&window, name),
+            (Some(PortMode::Access), "42".into(), String::new())
+        );
+    }
+    assert!(
+        window
+            .query_by_role_and_label(Role::TextInput, "En accès, dans le VLAN")
+            .is_none()
+    );
+    press(&mut window, "Déclarer le VLAN 42…");
+    letters(&mut window, "Invités");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    assert!(declared(&window, 42).is_some() && !has_button(&window, "Déclarer le VLAN 42…"));
+    undo(&mut window);
+    assert_eq!(back(&window), start, "les deux ports et le VLAN");
+    press(&mut window, "Trunk…");
+    letters(&mut window, "10,20");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    assert_eq!(
+        vlans(&window, "1/7"),
+        (Some(PortMode::Trunk), String::new(), "10,20".into())
+    );
+    press(&mut window, "Désactiver");
+    assert!(port(&window, "1/6").disabled && port(&window, "1/7").disabled);
+    press(&mut window, "Activer");
+    assert!(!port(&window, "1/6").disabled);
+    press(&mut window, "Ne plus choisir ces ports");
+    assert!(!shown(&window, "ports choisis"));
+}
+
+/// La bande arrive au-dessus de la liste : la case suivante reste pourtant sous le pointeur, même si rien ne défilait.
+#[test]
+fn choisir_un_port_ne_deplace_pas_la_liste() {
+    for (size, name, port) in [
+        ([1280.0, 800.0], "SW-Core", "1/6"),
+        ([470.0, 540.0], "SW-Core", "1/2"),
+        ([620.0, 540.0], "SW-Core", "1/12"),
+        ([1280.0, 800.0], "FW-1", "port5"),
+        ([3440.0, 1440.0], "SW-Core", "1/6"),
+        ([3440.0, 1440.0], "PC-101", "Ethernet"),
+    ] {
+        let mut window = sized(size, Sample::Siege);
+        ports(&mut window, name);
+        bring(&mut window, port);
+        // La barre de défilement peut venir, à droite.
+        let before = row(&window, port).min;
+        for text in ["1 port choisi", "", "1 port choisi"] {
+            check(&mut window, port);
+            assert_eq!(
+                shown(&window, "1 port choisi"),
+                !text.is_empty(),
+                "{size:?} {name}"
+            );
+            assert_eq!(row(&window, port).min, before, "{size:?} {name}");
+        }
+    }
+}
+
+/// Loin dans la liste, la bande reste sous les yeux, et son champ aussi.
+#[test]
+fn la_bande_des_ports_choisis_reste_sous_les_yeux() {
+    for size in [[470.0, 540.0], [620.0, 540.0], [1280.0, 800.0]] {
+        let mut window = sized(size, Sample::Siege);
+        ports(&mut window, "SW-Core");
+        check(&mut window, "1/28");
+        let drawer = area(&window, DRAWER);
+        let button = |window: &Window, name: &str| {
+            let all = window.query_all_by_role(Role::Button);
+            let mut own = all.filter(|node| node.accesskit_node().label().as_deref() == Some(name));
+            own.next().unwrap().rect()
+        };
+        assert!(drawer.contains_rect(button(&window, "Trunk…")), "{size:?}");
+        press(&mut window, "Trunk…");
+        let name = "En trunk, avec les VLAN";
+        let field = window.get_by_role_and_label(Role::TextInput, name).rect();
+        assert!(
+            drawer.contains_rect(field) && field.height() > 27.0,
+            "{size:?} {field:?}"
+        );
+        letters(&mut window, "42");
+        key(&mut window, Key::Enter);
+        settle(&mut window);
+        press(&mut window, "Déclarer le VLAN 42…");
+        let name = "Nom du VLAN 42";
+        let field = window.get_by_role_and_label(Role::TextInput, name).rect();
+        assert!(
+            drawer.contains_rect(field) && field.height() > 27.0,
+            "{size:?} {field:?}"
+        );
+        key(&mut window, Key::Escape);
+        // Les flèches ne mènent jamais à une ligne cachée dessous.
+        window
+            .get_by_role_and_label(Role::TextInput, FILTER)
+            .scroll_to_me();
+        window.run();
+        enter(&mut window, FILTER);
+        key(&mut window, Key::ArrowDown);
+        settle(&mut window);
+        key(&mut window, Key::End);
+        settle(&mut window);
+        for _ in 0..12 {
+            key(&mut window, Key::ArrowUp);
+            settle(&mut window);
+        }
+        let under = button(&window, "Trunk…").bottom();
+        let row = row(&window, "1/16");
+        assert!(
+            row.top() >= under && drawer.contains_rect(row),
+            "{size:?} {row:?} {under}"
+        );
+    }
+}
+
+/// Un port choisi sous un filtre reste choisi, et la bande le dit.
+#[test]
+fn le_filtre_garde_les_ports_choisis_et_le_dit() {
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    check(&mut window, "1/6");
+    enter(&mut window, FILTER);
+    letters(&mut window, "fw");
+    settle(&mut window);
+    assert!(shown(&window, "1 port choisi, 1 hors du filtre"));
+    let rows = || ["1/1", "1/2", "1/3", "1/6"].map(|name| options(&window, name).len());
+    assert_eq!(rows(), [2, 2, 1, 1], "la façade, elle, montre tout");
+    let all = window
+        .get_by_role_and_label(Role::CheckBox, "Tous les ports")
+        .rect();
+    press_at(&mut window, all.center());
+    assert!(shown(&window, "3 ports choisis, 1 hors du filtre"));
+    enter(&mut window, FILTER);
+    letters(&mut window, "zzz");
+    assert!(shown(&window, "Aucun port ne correspond."));
+    // Échap vide le filtre, puis ferme le tiroir.
+    key(&mut window, Key::Escape);
+    settle(&mut window);
+    assert_eq!((value(&window, FILTER), is_open(&window)), (String::new(), true));
+    key(&mut window, Key::Escape);
+    settle(&mut window);
+    assert!(!is_open(&window));
+}
+
+/// 4 096 ports, le plus que le modèle accepte : seules les lignes que l'on voit se dessinent, et une image reste courte.
+#[test]
+fn une_liste_de_4096_ports_reste_fluide() {
+    let mut window = wide();
+    large(&mut window, MAX_INTERFACES);
+    let drawn = window.query_all_by_role(Role::ListBoxOption).count();
+    assert!(drawn < 40, "{drawn}");
+    let add = window.get_by_role_and_label(Role::Button, ADD);
+    assert!(add.accesskit_node().is_disabled());
+    enter(&mut window, FILTER);
+    let start = Instant::now();
+    for _ in 0..30 {
+        window.step();
+    }
+    let each = start.elapsed() / 30;
+    assert!(each < Duration::from_millis(40), "{each:?}");
+    let start = Instant::now();
+    letters(&mut window, "1/40");
+    let each = start.elapsed() / 4;
+    assert!(each < Duration::from_millis(120), "{each:?}");
+    key(&mut window, Key::Escape);
+    key(&mut window, Key::ArrowDown);
+    settle(&mut window);
+    key(&mut window, Key::End);
+    settle(&mut window);
+    assert!(
+        focused(&window).unwrap().starts_with("Port 1/4095,"),
+        "{:?}",
+        focused(&window)
+    );
+    let last = row(&window, "1/4095");
+    assert!(area(&window, DRAWER).contains_rect(last), "{last:?}");
+}
+
+/// Tout se fait sans souris, et chaque liste n'est qu'un arrêt.
+#[test]
+fn tout_se_fait_au_clavier() {
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    enter(&mut window, FILTER);
+    key(&mut window, Key::ArrowDown);
+    settle(&mut window);
+    let at = |window: &Window| focused(window).unwrap_or_default();
+    assert!(at(&window).starts_with("Port 1/1,"), "{}", at(&window));
+    key(&mut window, Key::ArrowDown);
+    settle(&mut window);
+    assert!(at(&window).starts_with("Port 1/2,"), "{}", at(&window));
+    key(&mut window, Key::Space);
+    assert!(shown(&window, "1 port choisi"));
+    key(&mut window, Key::Space);
+    assert!(!shown(&window, "1 port choisi"));
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    assert!(has_button(&window, REMOVE), "déplié");
+    assert!(at(&window).starts_with("Port 1/2,"));
+    let node = window.get_by(|node| node.is_focused());
+    assert_eq!(node.accesskit_node().data().is_expanded(), Some(true));
+    key(&mut window, Key::Tab);
+    assert!(at(&window).contains("FW-2"), "{}", at(&window));
+    key(&mut window, Key::Tab);
+    assert_eq!(at(&window), "Nom du port");
+    // En arrière : la ligne, puis « Tous les ports ».
+    for _ in 0..3 {
+        window.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+        window.run();
+    }
+    assert_eq!(at(&window), "Tous les ports");
+    // La façade : les flèches vont d'une case à l'autre, et d'une rangée à l'autre.
+    for _ in 0..2 {
+        window.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+        window.run();
+    }
+    assert!(at(&window).starts_with("Port 1/1,"), "{}", at(&window));
+    key(&mut window, Key::ArrowDown);
+    key(&mut window, Key::ArrowRight);
+    assert!(at(&window).starts_with("Port 1/16,"), "{}", at(&window));
+    key(&mut window, Key::Space);
+    assert!(shown(&window, "1 port choisi"));
+}
+
+/// En lecture seule, tout se lit et rien ne se change.
+#[test]
+fn en_lecture_seule_tout_se_lit_et_rien_ne_change() {
+    let mut window = wide();
+    window.state_mut().session_mut().freeze(true);
+    let start = back(&window);
+    ports(&mut window, "SW-Core");
+    assert!(!has_button(&window, ADD));
+    assert!(window.query_all_by_role(Role::CheckBox).next().is_none());
+    unfold(&mut window, "1/2");
+    assert_eq!(value(&window, TAGGED), "10,20,30,40,99");
+    assert!(!has_button(&window, REMOVE) && !has_button(&window, "Désactiver"));
+    for name in ["Nom du port", TAGGED] {
+        enter(&mut window, name);
+        letters(&mut window, "7");
+        key(&mut window, Key::Enter);
+    }
+    let place = window.get_by_role_and_label(Role::RadioButton, "Accès").rect();
+    press_at(&mut window, place.center());
+    let place = cell(&window, "1/6").center();
+    press_at(&mut window, place);
+    key(&mut window, Key::Space);
+    assert_eq!(back(&window), start);
+    assert!(!shown(&window, "choisi,"));
+}
+
+/// À toutes les tailles, tout tient dans la fenêtre et rien ne se marche dessus.
+#[test]
+fn l_onglet_tient_de_470_a_3440() {
+    for size in [
+        [470.0, 540.0],
+        [620.0, 540.0],
+        [793.0, 700.0],
+        [900.0, 700.0],
+        [1280.0, 800.0],
+        [3440.0, 1440.0],
+    ] {
+        let mut window = sized(size, Sample::Siege);
+        ports(&mut window, "SW-Core");
+        let (all, own) = (window.ctx.content_rect(), area(&window, DRAWER));
+        assert!(all.contains_rect(own), "{size:?} {own:?}");
+        let wanted = if size[0] < 620.0 {
+            size[0]
+        } else {
+            (size[0] - 452.0).clamp(340.0, 460.0)
+        };
+        assert_eq!(own.width(), wanted, "{size:?}");
+        if size[0] > 620.0 {
+            assert!(!own.intersects(area(&window, "Outils")), "{size:?}");
+        }
+        bring(&mut window, "1/2");
+        unfold(&mut window, "1/2");
+        let own = area(&window, DRAWER);
+        for name in ["Nom du port", "Débit (Mbit/s)", UNTAGGED, TAGGED] {
+            window.get_by_role_and_label(Role::TextInput, name).scroll_to_me();
+            window.run();
+            let field = window.get_by_role_and_label(Role::TextInput, name).rect();
+            assert!(own.x_range().contains(field.left()) && own.x_range().contains(field.right()));
+            assert!(field.width() > 120.0, "{size:?} {name} {field:?}");
+        }
+        for name in ["Désactiver", REMOVE] {
+            window.get_by_role_and_label(Role::Button, name).scroll_to_me();
+            window.run();
+            let button = window.get_by_role_and_label(Role::Button, name).rect();
+            assert!(own.right() > button.right(), "{size:?} {name}");
+        }
+        check(&mut window, "1/8");
+        press(&mut window, "Trunk…");
+        let field = window
+            .get_by_role_and_label(Role::TextInput, "En trunk, avec les VLAN")
+            .rect();
+        assert!(own.contains_rect(field), "{size:?} {field:?}");
+    }
+}
+
+/// Des noms comme en ont les grands switchs : même à l'étroit, la fin se lit, et c'est elle qui dit quel port c'est.
+#[test]
+fn la_fin_d_un_nom_long_se_lit_meme_a_l_etroit() {
+    for size in [[470.0, 540.0], [620.0, 700.0], [1280.0, 800.0]] {
+        let mut window = sized(size, Sample::Siege);
+        long_names(&mut window);
+        bring(&mut window, "GigabitEthernet1/0/12");
+        let drawn = super::port_addresses::drawn(&window);
+        assert!(
+            drawn.iter().any(|text| text.ends_with("/12")),
+            "{size:?} {drawn:?}"
+        );
+    }
+}
+
+/// Des noms comme en ont les grands switchs, un port coupé, un agrégat.
+fn long_names(window: &mut Window) {
+    let mut document = back(window);
+    let mut devices = document.devices().to_vec();
+    let core = devices
+        .iter_mut()
+        .find(|device| device.name == "SW-Core")
+        .unwrap();
+    for (rank, port) in core.interfaces.iter_mut().enumerate() {
+        port.name = format!("GigabitEthernet1/0/{}", rank + 1);
+        port.disabled = rank == 4 || rank == 9;
+    }
+    let own = [5, 6].map(|rank: usize| core.interfaces[rank].id.clone());
+    let bundle = Aggregate::new(ObjectId::new("po"), core.id.clone(), "Po1", own.to_vec());
+    let links = document.links().to_vec();
+    let vlans = document.vlans().to_vec();
+    document = Document::new("Noms longs", devices, links).unwrap();
+    document = document.with_vlans(vlans).unwrap();
+    document = document.with_aggregates(vec![bundle]).unwrap();
+    *window.state_mut().session_mut() = Session::new(document);
+    settle(window);
+    ports(window, "SW-Core");
+}
+
+#[cfg(windows)]
+mod images {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::PoisonError;
+
+    fn unknown(window: &mut Window) {
+        ports(window, "SW-Core");
+        unfold(window, "1/2");
+        go(window, TAGGED);
+        retype(window, "10,20,42");
+        key(window, Key::Enter);
+        settle(window);
+    }
+
+    fn two(window: &mut Window) {
+        ports(window, "SW-Core");
+        for name in ["1/6", "1/7"] {
+            check(window, name);
+        }
+    }
+
+    #[test]
+    #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]
+    fn ecrire_les_ports() {
+        let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
+        let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::create_dir_all(&folder).unwrap();
+        let scenes: [(&str, Act); 11] = [
+            ("01-liste", |window| ports(window, "SW-Core")),
+            ("02-relie", |window| {
+                ports(window, "SW-Core");
+                unfold(window, "1/2");
+            }),
+            ("03-choisis", two),
+            ("04-acces", |window| {
+                two(window);
+                press(window, "Accès VLAN…");
+            }),
+            ("05-inconnu", unknown),
+            ("06-declarer", |window| {
+                unknown(window);
+                press(window, "Déclarer le VLAN 42…");
+                letters(window, "Invités");
+            }),
+            ("07-noms-longs", |window| {
+                long_names(window);
+                unfold(window, "GigabitEthernet1/0/6");
+            }),
+            ("08-mille", |window| large(window, 1_000)),
+            ("09-lecture-seule", |window| {
+                window.state_mut().session_mut().freeze(true);
+                ports(window, "SW-Core");
+                unfold(window, "1/2");
+            }),
+            ("10-ajoute", |window| {
+                ports(window, "SW-Core");
+                press(window, ADD);
+            }),
+            ("11-filtre", |window| {
+                ports(window, "SW-Core");
+                enter(window, FILTER);
+                letters(window, "trunk");
+            }),
+        ];
+        let only = std::env::var("KYFTOPO_SCENE").unwrap_or_default();
+        for (theme, tone) in [
+            (Theme::Light, "clair"),
+            (Theme::Dark, "fonce"),
+            (Theme::Dark, "contraste"),
+        ] {
+            for size in [
+                [470.0, 540.0],
+                [620.0, 540.0],
+                [900.0, 700.0],
+                [1280.0, 800.0],
+                [3440.0, 1440.0],
+            ] {
+                for (name, act) in scenes {
+                    let file = format!("{name}-{tone}-{}x{}.png", size[0], size[1]);
+                    if !only.split(',').all(|part| file.contains(part)) {
+                        continue;
+                    }
+                    let app = App::with(Sample::Siege, "Carte d'essai".to_owned());
+                    let mut window = fresh(builder(theme, size, 1.0).wgpu(), app);
+                    window.state_mut().draw_window(true);
+                    if tone == "contraste" {
+                        theme::set_contrast(&window.ctx, true);
+                    }
+                    settle(&mut window);
+                    act(&mut window);
+                    settle(&mut window);
+                    window.render().unwrap().save(folder.join(file)).unwrap();
+                }
+            }
+        }
+    }
+}

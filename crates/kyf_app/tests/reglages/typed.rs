@@ -129,6 +129,16 @@ fn chaque_refus_a_sa_phrase() {
     assert_eq!(refused(&rename("")), "Un port doit avoir un nom.");
     assert_eq!(refused(&rename(&long)), "Un nom de port a 80 caractères au plus.");
     assert_eq!(refused(&vlans), details::NO_PORT);
+    let remove = Command::RemovePort {
+        device: id("a"),
+        port: id("1"),
+    };
+    assert_eq!(refused(&remove), "Relié à b : retirez d'abord le câble.");
+    let named = Field::NewVlan(kyf_model::VlanId::MIN, None).command(&id("a"), &long);
+    assert_eq!(
+        refused(&named.unwrap()),
+        "Un nom de VLAN a 80 caractères au plus."
+    );
     let taken = |port: Option<&str>| {
         let port = port.map(str::to_owned);
         details::refusal(&Refusal::AddressTaken { port }).unwrap()

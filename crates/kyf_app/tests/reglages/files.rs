@@ -5,7 +5,7 @@ use kyf_app::details::Field;
 use kyf_app::files;
 use kyf_app::session::{Refused, Session};
 use kyf_edit::{Command, DeviceSetting, LinkSetting, PortSetting, ViewSetting, VlanSetting};
-use kyf_model::{CableShape, DeviceSize, LabelSettings, PortMode, Speed, VlanId, VlanLabels};
+use kyf_model::{CableShape, Color, DeviceSize, LabelSettings, PortMode, Speed, VlanId, VlanLabels};
 
 const WITNESS: &[u8] = include_bytes!("../../../../testdata/format/format-1.kyftopo");
 const WORDS: &[u8] = include_bytes!("../../../../testdata/format/mots-inconnus.kyftopo");
@@ -96,10 +96,49 @@ fn settings() -> Vec<Command> {
         link(LinkSetting::OwnShape(Some(CableShape::Angled))),
         link(LinkSetting::OwnShape(None)),
         link(LinkSetting::Speed(None)),
+        typed(
+            &Field::NewVlan(VlanId::new(4094).unwrap(), Some(Color([0xc0, 0x39, 0x2b]))),
+            "d0",
+            "Vidéo",
+        ),
         Command::SetView(ViewSetting::Shape(CableShape::Straight)),
         Command::SetView(ViewSetting::Labels(NOTHING)),
         Command::SetView(ViewSetting::Labels(LabelSettings::default())),
     ]
+}
+
+/// Un port de plus, puis un de moins : le fichier se relit, et ce qu'il disait d'inconnu d'un port retiré revient avec lui.
+#[test]
+fn un_port_ajoute_ou_retire_se_relit_et_s_annule() {
+    let mut session = reopen(WITNESS);
+    let first = save(&session);
+    let device = id("d0");
+    let add = Command::AddPort {
+        device: device.clone(),
+    };
+    let new = session.play(&add).unwrap().unwrap().port.unwrap();
+    let with = save(&session);
+    assert_eq!(reopen(&with).document(), session.document());
+    let document = session.document().clone();
+    let ports = document.device(&device).unwrap().interfaces.iter();
+    let free: Vec<_> = ports
+        .filter(|port| kyf_edit::port_use(&document, &device, port).is_none())
+        .map(|port| port.id.clone())
+        .collect();
+    assert!(free.contains(&new) && free.len() > 1, "{free:?}");
+    for port in &free {
+        let remove = Command::RemovePort {
+            device: device.clone(),
+            port: port.clone(),
+        };
+        play(&mut session, &remove);
+        assert_eq!(reopen(&save(&session)).document(), session.document(), "{port}");
+    }
+    for _ in &free {
+        assert!(session.undo().unwrap());
+    }
+    assert!(save(&session) == with);
+    assert!(session.undo().unwrap() && save(&session) == first);
 }
 
 #[test]

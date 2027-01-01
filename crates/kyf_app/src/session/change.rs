@@ -151,6 +151,29 @@ impl Session {
         Ok(changed.then_some(report))
     }
 
+    /// Joue une commande qui complète la précédente : si rien n'a changé depuis l'état `since`, les deux s'annulent ensemble. Seul un
+    /// réglage du schéma se joint ainsi ; le reste, ou ce qui vient trop tard, est un pas à part. Rend la même chose que
+    /// [`Session::play`].
+    ///
+    /// # Errors
+    /// Comme [`Session::play`].
+    pub fn play_with(&mut self, command: &Command, since: Version) -> Result<Option<Report>, Refused> {
+        if self.version != since || self.drag.is_some() {
+            return self.play(command);
+        }
+        self.can_change()?;
+        let Transaction { patch, report } = kyf_edit::plan(&self.document, command, &mut self.ids)?;
+        if patch.is_empty() {
+            return Ok(None);
+        }
+        let next = self.document.apply(&patch)?;
+        if !self.kept.replaced_by(&patch).is_empty() || self.history.join(patch).is_err() {
+            return self.play(command);
+        }
+        self.change(next);
+        Ok(Some(report))
+    }
+
     /// Supprime ce qui est choisi : un pas à annuler. Rend ce qui est parti, et ce qui reste parce qu'il est verrouillé.
     ///
     /// # Errors

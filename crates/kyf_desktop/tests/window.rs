@@ -81,6 +81,12 @@ mod port_addresses;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/port_list.rs"]
+mod port_list;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/ports.rs"]
 mod ports;
 #[allow(
