@@ -1,4 +1,7 @@
 //! L'écriture du SVG.
+//!
+//! Il s'ouvre partout : aucun script, aucun lien vers le dehors, et des formes simples. Il ne contient que ce qui se voit : ni titre, ni
+//! commentaire, ni identifiant du schéma.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -11,8 +14,31 @@ use kyf_scene::{Point, Rect, Scene, Shape, Stroke, Token, View};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 
+/// Comment le SVG s'écrit.
+#[derive(Clone, Copy)]
+pub struct Look {
+    /// Ses couleurs.
+    pub theme: Theme,
+    /// Vrai si la couleur du plan est derrière tout le reste.
+    pub has_ground: bool,
+    /// Vrai pour un fichier : les polices y sont, et chaque texte dit sa largeur. Sans elles, `resvg` prend les nôtres.
+    pub is_file: bool,
+}
+
+impl Look {
+    /// Sur la couleur du plan.
+    pub fn of(theme: Theme, is_file: bool) -> Self {
+        Self {
+            theme,
+            has_ground: true,
+            is_file,
+        }
+    }
+}
+
 /// Écrit la partie visible de la scène.
-pub fn write(scene: &Scene, view: &View, size: (u32, u32), theme: Theme, with_font: bool) -> String {
+pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look) -> String {
+    let theme = look.theme;
     let mut body = String::new();
     let mut icons: BTreeMap<&'static str, &'static DeviceKind> = BTreeMap::new();
     let mut faces: BTreeSet<Face> = BTreeSet::new();
@@ -39,7 +65,7 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), theme: Theme, with_fo
                     continue;
                 };
                 faces.extend(label.lines.iter().map(|line| line.face()));
-                write_label(&mut body, &placed, label, theme)
+                write_label(&mut body, &placed, label, look)
             }
         };
     }
@@ -48,10 +74,10 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), theme: Theme, with_fo
     let mut svg = String::with_capacity(body.len() + 4096);
     let _ = writeln!(
         svg,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
-         viewBox=\"0 0 {width} {height}\">"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{width}\" \
+         height=\"{height}\" viewBox=\"0 0 {width} {height}\">"
     );
-    if with_font && !faces.is_empty() {
+    if look.is_file && !faces.is_empty() {
         svg.push_str("<style>");
         for face in faces {
             let _ = write!(
@@ -68,11 +94,14 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), theme: Theme, with_fo
     for device in icons.values() {
         let _ = writeln!(svg, "<g id=\"{}\">{}</g>", device.key, drawing(device));
     }
-    let _ = writeln!(
-        svg,
-        "</defs>\n<rect width=\"{width}\" height=\"{height}\" fill=\"{}\"/>",
-        Color(theme.color(Token::Plan))
-    );
+    svg.push_str("</defs>\n");
+    if look.has_ground {
+        let _ = writeln!(
+            svg,
+            "<rect width=\"{width}\" height=\"{height}\" fill=\"{}\"/>",
+            Color(theme.color(Token::Plan))
+        );
+    }
     svg.push_str(&body);
     svg.push_str("</svg>\n");
     svg
@@ -168,10 +197,11 @@ fn write_square(out: &mut String, place: &Rect, color: Rgb) -> fmt::Result {
     )
 }
 
+/// `xlink:href` plutôt que `href` : des programmes plus anciens ne connaissent que lui, et les autres le lisent encore.
 fn write_icon(out: &mut String, key: &str, place: &Rect) -> fmt::Result {
     writeln!(
         out,
-        "<use href=\"#{key}\" transform=\"translate({} {}) scale({} {})\"/>",
+        "<use xlink:href=\"#{key}\" transform=\"translate({} {}) scale({} {})\"/>",
         Number(place.min.x),
         Number(place.min.y),
         place.width() / 64.0,
@@ -179,7 +209,8 @@ fn write_icon(out: &mut String, key: &str, place: &Rect) -> fmt::Result {
     )
 }
 
-fn write_label(out: &mut String, placed: &Placed, label: &Label, theme: Theme) -> fmt::Result {
+fn write_label(out: &mut String, placed: &Placed, label: &Label, look: Look) -> fmt::Result {
+    let theme = look.theme;
     if let Some(stack) = &placed.stack {
         write_square(out, stack, theme.color(Token::Plan))?;
     }
@@ -214,9 +245,18 @@ fn write_label(out: &mut String, placed: &Placed, label: &Label, theme: Theme) -
             Align::Middle => "middle",
             Align::End => "end",
         };
+        // Un programme qui n'emploie pas la police jointe resserre la sienne : le texte tient toujours sur son fond.
+        let width = if look.is_file {
+            format!(
+                " textLength=\"{}\" lengthAdjust=\"spacingAndGlyphs\"",
+                Number(line.width() * written.size)
+            )
+        } else {
+            String::new()
+        };
         writeln!(
             out,
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\" font-family=\"'{}', sans-serif\" \
+            "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\"{width} font-family=\"'{}', sans-serif\" \
              font-weight=\"{}\" font-size=\"{}\" fill=\"{}\">{}</text>",
             Number(written.at.x),
             Number(written.at.y),

@@ -35,5 +35,4 @@ pub use kyf_layout::side as device_side;
 /// Le document, tel que la fenêtre le lit.
 pub use kyf_model as model;
 /// Le même schéma dans un fichier.
-#[cfg(feature = "export")]
 pub use kyf_render as export;

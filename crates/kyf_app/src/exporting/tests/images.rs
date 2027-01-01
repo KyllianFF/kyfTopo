@@ -1,0 +1,574 @@
+//! Les images : ce que le plan montre à 100 %, et rien d'autre.
+
+use super::*;
+use crate::exporting::{Backdrop, MAX_SIDE};
+use base64::Engine as _;
+use kyf_scene::Token;
+use kyf_scene::label::Owner;
+use kyf_scene::{Point, Shape, View};
+use std::sync::atomic::AtomicBool;
+
+const PICTURES: [Format; 2] = [Format::Svg, Format::Png];
+
+/// Les pixels d'un PNG : sa taille, combien d'octets pour chacun, et leurs valeurs.
+fn decoded(bytes: &[u8]) -> ((u32, u32), usize, Vec<u8>) {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut values = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut values).unwrap();
+    ((info.width, info.height), info.color_type.samples(), values)
+}
+
+fn text(made: &Made) -> &str {
+    std::str::from_utf8(&made.bytes).unwrap()
+}
+
+/// Un grand schéma nommé, dont chaque champ porte une valeur reconnaissable.
+fn marked() -> Document {
+    let whole = telling();
+    let labels = LabelSettings {
+        vlans: VlanLabels::All,
+        ..whole.labels()
+    };
+    whole.with_labels(labels)
+}
+
+/// Le même, avec un second câble entre les deux premiers, dans un autre VLAN : le plan nomme alors les ports de chacun, qui répètent un
+/// nom et une adresse.
+fn parallel() -> Document {
+    let whole = marked();
+    let (mut devices, mut links) = (whole.devices().to_vec(), whole.links().to_vec());
+    let mut end = |rank: usize| {
+        let port = Interface {
+            vlans: Some(PortVlans {
+                untagged: VlanId::new(20),
+                ..PortVlans::default()
+            }),
+            ..Interface::new(
+                id("port-10-77-12-1-2"),
+                format!("{} {}", OWN_NAMES[rank], OWN_ADDRESSES[rank]),
+            )
+        };
+        devices[rank].interfaces.push(port);
+        End {
+            device: devices[rank].id.clone(),
+            interface: Some(id("port-10-77-12-1-2")),
+        }
+    };
+    let ends = (end(0), end(1));
+    // De quoi écrire deux longs noms sur le câble.
+    for (rank, device) in devices.iter_mut().enumerate() {
+        device.position.x = rank as f64 * 1_400.0;
+    }
+    links.push(Link::new(id("second"), ends.0, ends.1, Medium::Copper));
+    Document::new("Plan de SW-Témoin", devices, links)
+        .unwrap()
+        .with_vlans(whole.vlans().to_vec())
+        .unwrap()
+        .with_labels(whole.labels())
+}
+
+#[test]
+fn les_ports_que_nomme_un_cable_double_se_disent() {
+    let plain = made(parallel(), Format::Svg, NOTHING);
+    let svg = text(&plain).to_owned();
+    let tree = roxmltree::Document::parse(&svg).unwrap();
+    let texts = tree.descendants().filter(|node| node.has_tag_name("text"));
+    let lines: Vec<&str> = texts.filter_map(|node| node.text()).collect();
+    assert!(
+        lines.iter().any(|line| line.contains(" : ")),
+        "le plan ne nomme pas les ports"
+    );
+    // Chaque ligne qui porte une adresse compte, celles des trois équipements comprises.
+    let own = lines
+        .iter()
+        .filter(|line| line.contains("10.77") || line.contains("2001:db8"))
+        .count();
+    assert!(own > 3);
+    assert_eq!(plain.addresses, own, "{lines:?}");
+    // Trop serrés, ces textes n'ont pas de place : l'image ne dit plus aucun port, et ne l'annonce pas.
+    let mut devices = parallel().devices().to_vec();
+    for (rank, device) in devices.iter_mut().enumerate() {
+        device.position.x = rank as f64 * 150.0;
+    }
+    let whole = parallel();
+    let close = Document::new("Plan", devices, whole.links().to_vec()).unwrap();
+    let close = close
+        .with_vlans(whole.vlans().to_vec())
+        .unwrap()
+        .with_labels(whole.labels());
+    let close = made(close, Format::Svg, NOTHING);
+    assert_eq!(
+        close.stays.contains("ports"),
+        close.addresses > 3,
+        "{}",
+        close.stays
+    );
+    let masked = made(parallel(), Format::Svg, BOTH);
+    assert!(masked.stays.contains("les noms de ports"), "{}", masked.stays);
+    assert_eq!((masked.addresses, masked.names), (own, 3));
+}
+
+/// Une valeur masquée n'est ni dans les octets, ni dans le contenu déplié, en clair, en UTF-16 ou en base64.
+#[test]
+fn une_valeur_masquee_n_est_nulle_part_dans_une_image() {
+    let values = OWN_NAMES.iter().chain(&OWN_ADDRESSES).copied();
+    let values: Vec<&str> = values
+        .chain(["sw-témoin", "10-77-12", "câble pc_quokka", "Plan de"])
+        .collect();
+    for (format, document) in PICTURES
+        .into_iter()
+        .flat_map(|one| [(one, marked()), (one, parallel())])
+    {
+        let made = made(document, format, BOTH);
+        let mut all = vec![made.bytes.to_vec()];
+        if format == Format::Png {
+            all.push(decoded(&made.bytes).2);
+        }
+        for value in &values {
+            assert!(!holds(&made.bytes, value), "{format:?} : {value}");
+            let wide: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let mut ways = vec![value.as_bytes().to_vec(), wide];
+            // Un texte en base64 s'y lit de trois façons, selon la place de son début.
+            for skip in 0..3 {
+                let padded = [vec![0; skip], value.as_bytes().to_vec()].concat();
+                let coded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(padded);
+                ways.push(coded.as_bytes()[(skip * 8).div_ceil(6)..coded.len() - 1].to_vec());
+            }
+            for way in &ways {
+                for bytes in &all {
+                    let is_there = bytes.windows(way.len()).any(|window| window == &way[..]);
+                    assert!(!is_there, "{format:?} : {value}");
+                }
+            }
+        }
+    }
+}
+
+/// Le masque passe avant le dessin : l'image est celle d'un schéma dont les valeurs ont été remplacées à la main, au pixel près.
+#[test]
+fn une_image_masquee_est_celle_du_schema_remplace() {
+    for hidden in [NAMES, ADDRESSES, BOTH] {
+        let replaced = made(marked(), Format::Kyftopo, hidden).session.document().clone();
+        for format in PICTURES {
+            let masked = made(marked(), format, hidden);
+            let plain = made(replaced.clone(), format, NOTHING);
+            assert!(masked.bytes == plain.bytes, "{format:?}, {hidden:?}");
+            assert!(masked.bytes != made(marked(), format, NOTHING).bytes);
+        }
+    }
+}
+
+#[test]
+fn deux_exports_donnent_les_memes_octets() {
+    for format in PICTURES {
+        let one = made(siege().unwrap(), format, BOTH);
+        assert!(
+            one.bytes == made(siege().unwrap(), format, BOTH).bytes,
+            "{format:?}"
+        );
+    }
+}
+
+/// Les textes et les tracés du SVG sont ceux de l'écran à 100 %, ni plus, ni moins.
+#[test]
+fn le_svg_dit_ce_que_le_plan_montre_a_100_pour_cent() {
+    let templates = Template::ALL.map(|one| template(one).unwrap());
+    for document in templates
+        .into_iter()
+        .chain([siege().unwrap(), marked(), bundles().unwrap()])
+    {
+        let session = Session::new(document.clone());
+        let (mut wanted, mut paths) = (Vec::new(), 0);
+        for item in &session.scene().items {
+            match &item.shape {
+                Shape::Label(label) if label.shows(1.0) => {
+                    wanted.extend(label.lines.iter().map(|line| line.text().to_owned()));
+                }
+                Shape::Path { .. } => paths += 1,
+                _ => {}
+            }
+        }
+        let made = made(document, Format::Svg, NOTHING);
+        let tree = roxmltree::Document::parse(text(&made)).unwrap();
+        let texts = tree.descendants().filter(|node| node.has_tag_name("text"));
+        let mut written: Vec<String> = texts
+            .map(|node| node.text().unwrap_or_default().to_owned())
+            .collect();
+        wanted.sort();
+        written.sort();
+        assert_eq!(written, wanted);
+        let drawn = tree.descendants().filter(|node| {
+            node.has_tag_name("path")
+                && node.attribute("stroke").is_some()
+                && !node.ancestors().any(|up| up.has_tag_name("symbol"))
+        });
+        assert!(drawn.count() >= paths && paths > 0);
+    }
+}
+
+/// Rien à lancer, rien à charger, rien de caché : seulement des formes, des textes et les deux polices.
+#[test]
+fn le_svg_n_a_ni_script_ni_lien_ni_note() {
+    let device = |rank: usize, name: &str| {
+        let place = Position {
+            x: rank as f64 * 300.0,
+            y: 0.0,
+        };
+        Device::new(id(&format!("identifiant-{rank}")), "routeur maison", name, place)
+    };
+    let names = [
+        "</svg><script>alert(1)</script>",
+        "\"><image href='http://x.test/a'/>",
+        "]]><!-- &x;",
+    ];
+    let devices = names
+        .iter()
+        .enumerate()
+        .map(|(rank, name)| device(rank, name))
+        .collect();
+    let hostile = Document::new("Titre à taire", devices, Vec::new()).unwrap();
+    for document in [hostile, marked(), siege().unwrap()] {
+        for backdrop in [
+            Backdrop::Light,
+            Backdrop::Screen(Theme::Contrast),
+            Backdrop::Clear,
+        ] {
+            let wish = Wish {
+                backdrop,
+                ..wish(Format::Svg, NOTHING)
+            };
+            let made = make(&subject(document.clone()), wish).unwrap_or_else(|why| panic!("{why:?}"));
+            let svg = text(&made);
+            assert!(!svg.contains("Titre à taire") && !svg.contains("identifiant-"));
+            let tree = roxmltree::Document::parse(svg).unwrap();
+            for node in tree.descendants() {
+                assert!(!node.is_comment() && !node.is_pi());
+                if !node.is_element() {
+                    continue;
+                }
+                let name = node.tag_name().name();
+                let known = [
+                    "svg",
+                    "defs",
+                    "style",
+                    "symbol",
+                    "use",
+                    "g",
+                    "rect",
+                    "path",
+                    "circle",
+                    "ellipse",
+                    "text",
+                    "polyline",
+                    "line",
+                    "polygon",
+                    "linearGradient",
+                    "stop",
+                ];
+                assert!(known.contains(&name), "{name}");
+                for attribute in node.attributes() {
+                    let (key, value) = (attribute.name(), attribute.value());
+                    assert!(
+                        !key.starts_with("on") && !key.starts_with("data-") && key != "style",
+                        "{key}"
+                    );
+                    assert!(key != "href" || value.starts_with('#'), "{value}");
+                    // Le dégradé d'une icône est dans le fichier.
+                    assert!(
+                        value.split("url(").skip(1).all(|link| link.starts_with('#')),
+                        "{value}"
+                    );
+                }
+                if name == "style" {
+                    let style = node.text().unwrap();
+                    assert!(!style.contains("@import"));
+                    for link in style.split("url(").skip(1) {
+                        assert!(link.starts_with("data:font/ttf;base64,"));
+                    }
+                }
+            }
+            // La seule adresse est le nom de la langue SVG : elle ne se charge pas.
+            for link in svg.split("http").skip(1) {
+                assert!(
+                    link.starts_with("://www.w3.org/") || link.starts_with("://x.test/a"),
+                    "{}",
+                    &link[..20]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn le_fond_se_choisit() {
+    let of = |backdrop, format| {
+        let wish = Wish {
+            backdrop,
+            ..wish(format, NOTHING)
+        };
+        make(&subject(siege().unwrap()), wish).unwrap_or_else(|why| panic!("{why:?}"))
+    };
+    let corner = |backdrop| {
+        let (_, samples, values) = decoded(&of(backdrop, Format::Png).bytes);
+        values[..samples].to_vec()
+    };
+    assert_eq!(corner(Backdrop::Light), Theme::Light.color(Token::Plan));
+    for theme in [Theme::Light, Theme::Dark, Theme::Contrast] {
+        assert_eq!(corner(Backdrop::Screen(theme)), theme.color(Token::Plan));
+    }
+    assert_eq!(corner(Backdrop::Clear)[3], 0);
+    // L'aperçu dit la même chose.
+    assert_eq!(of(Backdrop::Clear, Format::Svg).shot.unwrap().ground, None);
+    let shot = of(Backdrop::Screen(Theme::Dark), Format::Svg).shot.unwrap();
+    assert_eq!(shot.ground, Some(Theme::Dark));
+    assert_eq!(shot.pixels.values[..3], Theme::Dark.color(Token::Plan));
+}
+
+/// Deux équipements, à cette distance l'un de l'autre.
+fn apart(far: f64) -> Document {
+    let device = |rank: usize, x| {
+        Device::new(
+            id(&format!("d{rank}")),
+            "switch",
+            format!("SW-{rank}"),
+            Position { x, y: 0.0 },
+        )
+    };
+    Document::new("Plan", vec![device(0, 0.0), device(1, far)], Vec::new()).unwrap()
+}
+
+#[test]
+fn un_png_ne_depasse_pas_8_000_pixels_et_le_dit() {
+    for (far, is_reduced, is_readable) in [
+        (2_000.0, false, true),
+        (6_000.0, true, true),
+        (40_000.0, true, false),
+    ] {
+        let made = made(apart(far), Format::Png, NOTHING);
+        let ((width, height), _, _) = decoded(&made.bytes);
+        assert!(width <= MAX_SIDE && height <= MAX_SIDE);
+        assert_eq!(width == MAX_SIDE, is_reduced, "{width}");
+        let said = made.changes.join("\n").replace('\u{202f}', "");
+        assert!(said.contains(&format!("{width} × {height} pixels")), "{said}");
+        assert_eq!(
+            said.contains("réduite pour tenir dans 8000 de côté"),
+            is_reduced,
+            "{said}"
+        );
+        assert_eq!(said.contains("ne se liront pas"), !is_readable, "{said}");
+        assert_eq!(made.warns, !is_readable);
+    }
+    // Un SVG n'a pas de pixels : il ne se réduit pas.
+    let made = made(apart(40_000.0), Format::Svg, NOTHING);
+    assert_eq!(made.changes, ["les textes se cherchent et se copient"]);
+}
+
+/// D'un bout à l'autre du plan permis, l'image se fait encore.
+#[test]
+fn le_plus_grand_plan_donne_encore_une_image() {
+    let far = |x, y| Position { x, y };
+    let place = |rank: usize, at| Device::new(id(&format!("d{rank}")), "switch", "SW", at);
+    let edge = kyf_model::MAX_COORDINATE;
+    let devices = vec![place(0, far(-edge, -edge)), place(1, far(edge, edge))];
+    let document = Document::new("Plan", devices, Vec::new()).unwrap();
+    for format in PICTURES {
+        let made = made(document.clone(), format, NOTHING);
+        let shot = made.shot.unwrap().pixels;
+        assert!(shot.size.0 <= Sight::default().side && shot.size.1 <= Sight::default().side);
+    }
+}
+
+#[test]
+fn un_schema_vide_n_a_pas_d_image() {
+    let bare = Document::new("Vide", Vec::new(), Vec::new()).unwrap();
+    for format in PICTURES {
+        let failed = make(&subject(bare.clone()), wish(format, NOTHING));
+        let Err(why @ Unmade::Empty) = failed else {
+            panic!("une image de rien");
+        };
+        assert_eq!(texts::unmade(&why), "Rien à exporter\u{a0}: le schéma est vide.");
+    }
+}
+
+/// Les comptes viennent des textes que l'image écrit : ni le titre, ni les ports, ni la légende n'y sont.
+#[test]
+fn les_comptes_viennent_des_textes_ecrits() {
+    for format in PICTURES {
+        let whole = made(marked(), format, BOTH);
+        // Trois équipements ; les noms des VLAN et des ports ne s'écrivent pas.
+        assert_eq!((whole.addresses, whole.names), (3, 3), "{format:?}");
+        assert_eq!(whole.stays, "Reste lisible\u{a0}: le nom du fichier.");
+        let one = made(marked(), format, NAMES);
+        assert!(
+            one.stays.ends_with("et les adresses IP.") || one.stays.contains("les adresses IP"),
+            "{}",
+            one.stays
+        );
+        assert!(!one.stays.contains("titre"));
+        let said = whole.changes.join("\n");
+        assert!(said.contains("ni ports ni débits"), "{said}");
+        // Des adresses que le plan cache ne sont pas dans l'image.
+        let quiet = marked().with_labels(LabelSettings {
+            ports: false,
+            vlans: VlanLabels::Hidden,
+            addresses: false,
+            bundle_speeds: false,
+            compact: false,
+        });
+        let quiet = made(quiet, format, NOTHING);
+        assert_eq!((quiet.addresses, quiet.names), (0, 3));
+        assert!(!quiet.changes.join("\n").contains("ports"), "{:?}", quiet.changes);
+    }
+}
+
+/// Une étiquette sans place n'est pas dans l'image, ne se compte pas comme lisible, et se dit.
+#[test]
+fn une_etiquette_sans_place_se_dit() {
+    // Tous au même endroit : la place manque pour tant de textes. Combien en trouvent une ne regarde pas cet essai.
+    let device = |rank: usize| {
+        let mut device = Device::new(
+            id(&format!("d{rank}")),
+            "switch",
+            format!("SW-{rank}"),
+            Position::default(),
+        );
+        device.address = Some(format!("10.77.12.{}", rank + 1));
+        device
+    };
+    let document = Document::new("Plan", (0..40).map(device).collect(), Vec::new()).unwrap();
+    let session = Session::new(document.clone());
+    let lines = session.scene().items.iter().filter_map(|item| match &item.shape {
+        Shape::Label(label) if label.owner == Owner::Device && label.shows(1.0) => Some(&label.lines),
+        _ => None,
+    });
+    let (mut names, mut addresses) = (0, 0);
+    for line in lines.flat_map(|lines| lines.iter()) {
+        if line.text().starts_with("SW-") {
+            names += 1;
+        } else {
+            addresses += 1;
+        }
+    }
+    let made = made(document, Format::Svg, NOTHING);
+    assert_eq!((made.names, made.addresses), (names, addresses));
+    let missing = 80 - names - addresses;
+    assert_eq!(made.warns, missing > 0);
+    let said = made.changes.join("\n");
+    let wanted = if missing == 1 {
+        "1 étiquette sans"
+    } else {
+        &format!("{missing} étiquettes sans")
+    };
+    assert_eq!(said.contains(wanted), missing > 0, "{missing} : {said}");
+    // La phrase, sans dépendre d'un plan.
+    for (waiting, wanted) in [
+        (1, "1 étiquette sans place sur le plan n'y est pas"),
+        (12, "12 étiquettes sans place sur le plan n'y sont pas"),
+    ] {
+        assert_eq!(texts::pictured(None, true, false, waiting)[1], wanted);
+    }
+    assert_eq!(texts::pictured(None, true, false, 0).len(), 1);
+}
+
+/// Aucun exemple n'a d'avis : on ne lirait plus les autres.
+#[test]
+fn un_plan_ordinaire_ne_fait_pas_d_avis() {
+    for one in Template::ALL {
+        for format in PICTURES {
+            let made = made(template(one).unwrap(), format, NOTHING);
+            assert!(!made.warns, "{one:?} : {:?}", made.changes);
+        }
+    }
+}
+
+#[test]
+fn renoncer_arrete_le_dessin() {
+    for format in PICTURES {
+        let failed = super::super::make(
+            &subject(siege().unwrap()),
+            wish(format, BOTH),
+            Sight::default(),
+            &|| true,
+        );
+        assert!(matches!(failed, Err(Unmade::Stopped)), "{format:?}");
+    }
+    // La fenêtre se ferme : le fil le voit, et finit sans avoir dessiné.
+    let ended = Arc::new(AtomicBool::new(false));
+    let own = Arc::clone(&ended);
+    let start = std::time::Instant::now();
+    let making = Making::start(
+        subject(generated(2_000).unwrap()),
+        wish(Format::Png, NOTHING),
+        Sight::default(),
+        move || {
+            own.store(true, Ordering::Relaxed);
+        },
+    );
+    let stops = Arc::clone(&making.stops);
+    assert!(!stops.load(Ordering::Relaxed));
+    drop(making);
+    assert!(stops.load(Ordering::Relaxed));
+    while !ended.load(Ordering::Relaxed) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(120));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// L'aperçu et le fichier sont la même image : ramenés à la même taille, ils se confondent.
+#[test]
+fn l_apercu_est_l_image_du_fichier() {
+    let sight = Sight {
+        density: 4.0,
+        side: 8_192,
+        room: (800.0, 800.0),
+    };
+    let made = super::super::make(&subject(apart(300.0)), wish(Format::Png, BOTH), sight, &|| false);
+    let made = made.unwrap_or_else(|why| panic!("{why:?}"));
+    let (size, samples, values) = decoded(&made.bytes);
+    let shot = made.shot.unwrap().pixels;
+    // Jamais plus fin que le fichier : ici, il l'est autant.
+    assert_eq!(shot.size, size);
+    for (file, shown) in values.chunks(samples).zip(shot.values.chunks(4)) {
+        assert_eq!(file[..3], shown[..3]);
+    }
+}
+
+/// Une vue ailleurs, ou de loin, ne change pas l'image.
+#[test]
+fn la_vue_de_la_fenetre_ne_compte_pas() {
+    let mut session = Session::new(siege().unwrap());
+    let of = |session: &Session| {
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Plan".to_owned(),
+        };
+        make(&subject, wish(Format::Svg, NOTHING))
+            .unwrap_or_else(|why| panic!("{why:?}"))
+            .bytes
+    };
+    let before = of(&session);
+    session.set_view(View {
+        zoom: 0.2,
+        origin: Point::new(4_000.0, -900.0),
+    });
+    assert!(before == of(&session));
+}
+
+/// À lancer à la main, en version optimisée : le temps que prend une grande image.
+#[test]
+#[ignore = "une mesure"]
+fn mesurer_deux_mille_equipements() {
+    for format in PICTURES {
+        let subject = subject(generated(2_000).unwrap());
+        let start = std::time::Instant::now();
+        let made = make(&subject, wish(format, BOTH)).unwrap_or_else(|why| panic!("{why:?}"));
+        eprintln!(
+            "{format:?} : {:?}, {} octets, {:?}",
+            start.elapsed(),
+            made.bytes.len(),
+            made.changes
+        );
+    }
+}

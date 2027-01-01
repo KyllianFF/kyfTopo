@@ -1,0 +1,243 @@
+//! Le plan entier en image, tel qu'il se voit à 100 %.
+//!
+//! Le zoom décide de ce qui s'écrit et de sa place ; la densité, du nombre de pixels. Une image deux fois plus dense montre les mêmes
+//! étiquettes, plus nettes. Le PNG se dessine bande par bande : la mémoire ne dépend pas de sa hauteur, et l'on peut s'arrêter entre deux.
+
+use crate::svg::{self, Look};
+use crate::{MAX_PIXELS, RenderError, font};
+use kyf_scene::theme::Theme;
+use kyf_scene::{Point, Rect, Scene, Token, View};
+use resvg::tiny_skia::{Color, Pixmap, Transform};
+use resvg::usvg::{Options, Resolvers, Tree};
+use std::num::NonZero;
+
+/// Le zoom de l'image : celui où le plan dit les noms, les adresses et les VLAN entiers.
+const ZOOM: f64 = 1.0;
+/// Entre le plan et le bord de l'image, à 100 %.
+const MARGIN: f64 = 24.0;
+/// Hauteur d'une bande, en pixels.
+const BAND: u32 = 256;
+/// Bandes dessinées à la fois, au plus.
+const THREADS: usize = 8;
+
+/// Ce qu'il y a derrière le plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ground {
+    /// La couleur du plan.
+    Plan,
+    /// Rien. Un texte garde son fond : aucun câble ne le traverse.
+    Nothing,
+}
+
+/// Des pixels, de gauche à droite puis de haut en bas : rouge, vert, bleu et opacité, celle-ci déjà appliquée aux trois autres.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Pixels {
+    /// Combien en largeur, puis en hauteur.
+    pub size: (u32, u32),
+    /// Leurs valeurs.
+    pub values: Vec<u8>,
+}
+
+impl std::fmt::Debug for Pixels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pixels")
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Un plan entier et la place qu'il prend.
+#[derive(Clone, Copy)]
+pub struct Picture<'a> {
+    scene: &'a Scene,
+    view: View,
+    size: (u32, u32),
+    theme: Theme,
+    ground: Ground,
+}
+
+impl<'a> Picture<'a> {
+    /// Le cadre autour de tout ce qui se voit. `None` si rien ne se voit.
+    pub fn new(scene: &'a Scene, theme: Theme, ground: Ground) -> Option<Self> {
+        let flat = View {
+            zoom: ZOOM,
+            origin: Point::default(),
+        };
+        let Rect { min, max } = scene.on_screen(&flat)?;
+        // Un coin sur un pixel entier : les traits se posent sur les pixels comme à l'écran.
+        let origin = Point::new((min.x - MARGIN).floor(), (min.y - MARGIN).floor());
+        let side = |from: f64, to: f64| (to + MARGIN - from).ceil().max(1.0) as u32;
+        Some(Self {
+            scene,
+            view: View { zoom: ZOOM, origin },
+            size: (side(origin.x, max.x), side(origin.y, max.y)),
+            theme,
+            ground,
+        })
+    }
+
+    /// Largeur et hauteur à 100 %.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Le SVG. Ses textes restent des textes, et leurs polices y sont jointes.
+    pub fn svg(&self) -> String {
+        self.write(true)
+    }
+
+    fn write(&self, is_file: bool) -> String {
+        let look = Look {
+            theme: self.theme,
+            has_ground: self.ground == Ground::Plan,
+            is_file,
+        };
+        svg::write(self.scene, &self.view, self.size, look)
+    }
+
+    /// Prêt à donner des pixels.
+    ///
+    /// # Errors
+    /// Un défaut du programme.
+    pub fn ink(&self) -> Result<Ink, RenderError> {
+        let resolvers = Resolvers {
+            font: &font::Bundled,
+            ..Resolvers::default()
+        };
+        let tree = Tree::from_str(&self.write(false), &Options::default(), &resolvers);
+        let [red, green, blue] = self.theme.color(Token::Plan);
+        Ok(Ink {
+            tree: tree.map_err(RenderError::Svg)?,
+            size: self.size,
+            ground: match self.ground {
+                Ground::Plan => Color::from_rgba8(red, green, blue, 255),
+                Ground::Nothing => Color::TRANSPARENT,
+            },
+        })
+    }
+}
+
+/// Une image lue, à dessiner à la densité que l'on veut.
+pub struct Ink {
+    tree: Tree,
+    size: (u32, u32),
+    ground: Color,
+}
+
+impl Ink {
+    /// Sa taille en pixels, à cette densité. 1 : celle du plan à 100 %.
+    pub fn size(&self, density: f64) -> (u32, u32) {
+        let side = |side: u32| (f64::from(side) * density).round().max(1.0) as u32;
+        (side(self.size.0), side(self.size.1))
+    }
+
+    /// Une bande de l'image : `height` lignes de pixels à partir de `top`.
+    fn band(&self, size: (u32, u32), top: u32, height: u32) -> Result<Pixmap, RenderError> {
+        let mut pixels = Pixmap::new(size.0, height).ok_or(RenderError::Size)?;
+        pixels.fill(self.ground);
+        // Chaque côté a son échelle : l'arrondi au pixel ne laisse pas de bord vide.
+        let scale = |pixels: u32, side: u32| f64::from(pixels) / f64::from(side);
+        let (across, down) = (scale(size.0, self.size.0), scale(size.1, self.size.1));
+        let place = Transform::from_row(across as f32, 0.0, 0.0, down as f32, 0.0, -(top as f32));
+        resvg::render(&self.tree, place, &mut pixels.as_mut());
+        Ok(pixels)
+    }
+
+    /// Dessine l'image de haut en bas, plusieurs bandes à la fois, et les donne dans l'ordre. `stops` dit s'il faut s'arrêter.
+    fn bands(
+        &self,
+        size: (u32, u32),
+        stops: &dyn Fn() -> bool,
+        mut give: impl FnMut(Pixmap) -> Result<(), RenderError>,
+    ) -> Result<(), RenderError> {
+        if u64::from(size.0) * u64::from(size.1) > MAX_PIXELS {
+            return Err(RenderError::Size);
+        }
+        let threads = std::thread::available_parallelism().map_or(1, NonZero::get);
+        let tops: Vec<u32> = (0..size.1).step_by(BAND as usize).collect();
+        for tops in tops.chunks(threads.min(THREADS)) {
+            if stops() {
+                return Err(RenderError::Stopped);
+            }
+            let draw = |top: u32| self.band(size, top, BAND.min(size.1 - top));
+            let done: Vec<Result<Pixmap, RenderError>> = std::thread::scope(|scope| {
+                let start = |top: &u32| {
+                    let top = *top;
+                    (
+                        top,
+                        std::thread::Builder::new().spawn_scoped(scope, move || draw(top)),
+                    )
+                };
+                let all: Vec<_> = tops.iter().map(start).collect();
+                // Un fil qui ne part pas ou qui échoue : sa bande se dessine ici.
+                let bands = all.into_iter().map(|(top, thread)| {
+                    let done = thread.ok().and_then(|thread| thread.join().ok());
+                    done.unwrap_or_else(|| draw(top))
+                });
+                bands.collect()
+            });
+            for band in done {
+                give(band?)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Le PNG à cette densité. `stops` est demandé entre deux bandes : vrai arrête tout. Le fichier n'a que ses pixels : ni texte, ni date.
+    ///
+    /// # Errors
+    /// [`RenderError::Size`] au-delà de [`MAX_PIXELS`], avant de réserver la mémoire ; [`RenderError::Stopped`] ; le reste serait un défaut
+    /// du programme.
+    pub fn png(&self, density: f64, stops: &dyn Fn() -> bool) -> Result<Vec<u8>, RenderError> {
+        let size = self.size(density);
+        let is_opaque = self.ground.is_opaque();
+        let failed = |error: png::EncodingError| RenderError::Png(error.to_string());
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, size.0, size.1);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_color(if is_opaque {
+            png::ColorType::Rgb
+        } else {
+            png::ColorType::Rgba
+        });
+        let mut writer = encoder.write_header().map_err(failed)?;
+        let mut stream = writer.stream_writer().map_err(failed)?;
+        let mut row = Vec::new();
+        self.bands(size, stops, |band| {
+            row.clear();
+            if is_opaque {
+                row.extend(
+                    band.data()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .flat_map(|pixel| &pixel[..3]),
+                );
+            } else {
+                row.extend(band.take_demultiplied());
+            }
+            let put = std::io::Write::write_all(&mut stream, &row);
+            put.map_err(|error| RenderError::Png(error.to_string()))
+        })?;
+        stream.finish().map_err(failed)?;
+        writer.finish().map_err(failed)?;
+        Ok(bytes)
+    }
+
+    /// Les pixels de la même image, pour l'écran.
+    ///
+    /// # Errors
+    /// Comme [`Ink::png`].
+    pub fn pixels(&self, density: f64, stops: &dyn Fn() -> bool) -> Result<Pixels, RenderError> {
+        let size = self.size(density);
+        let mut values = Vec::new();
+        self.bands(size, stops, |band| {
+            values.extend_from_slice(band.data());
+            Ok(())
+        })?;
+        Ok(Pixels { size, values })
+    }
+}
+
+#[cfg(test)]
+mod tests;
