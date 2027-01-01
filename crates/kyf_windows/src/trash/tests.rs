@@ -202,8 +202,17 @@ fn un_fichier_tenu_ou_en_lecture_seule_reste() {
     locked.set_readonly(true);
     fs::set_permissions(&path, locked).unwrap();
     assert_eq!(erase(&path, identity).unwrap_err().raw_os_error(), Some(5));
-    fs::set_permissions(&path, plain).unwrap();
-    assert_eq!(path.metadata().unwrap().file_size(), 1);
+    let other = file_identity(&folder.file("b.kyftopo", "b")).unwrap();
+    assert!(unlock_file(&path, other).is_err());
+    let before = path.metadata().unwrap();
+    assert!(before.permissions().readonly());
+    unlock_file(&path, identity).unwrap();
+    let after = path.metadata().unwrap();
+    assert_eq!(after.permissions(), plain);
+    assert_eq!(
+        (after.file_size(), after.last_write_time()),
+        (1, before.last_write_time())
+    );
 }
 
 /// Une fausse Corbeille, dans le dossier de l'essai : même nom, mêmes fichiers.

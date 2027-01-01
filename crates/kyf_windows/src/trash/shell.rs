@@ -4,24 +4,18 @@
 //! n'appelle pas n'y tient que sa place.
 
 use super::{FILE_READ_ATTRIBUTES, aim, text};
-use std::ffi::c_void;
+use crate::com::{Apartment, Object, Owned, UNKNOWN, Unknown, Unused, check, create};
 use std::io;
-use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::ptr::{NonNull, null, null_mut};
+use std::ptr::{NonNull, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use windows_sys::Win32::Foundation::{E_ABORT, E_NOINTERFACE, E_POINTER, S_OK};
-use windows_sys::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx,
-    CoUninitialize,
-};
 use windows_sys::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_NO_CONNECTED_ELEMENTS, FOF_NO_UI, FOF_NORECURSION, FOFX_EARLYFAILURE,
     FOFX_RECYCLEONDELETE, FileOperation, SHCreateItemFromParsingName, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows_sys::core::{BOOL, GUID, HRESULT, PCWSTR};
 
-const UNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
 const OPERATION: GUID = GUID::from_u128(0x947aab5f_0a5c_4c13_b4d6_4bf7836fc9f8);
 const ITEM: GUID = GUID::from_u128(0x43826d1e_e718_42ee_bc55_a1e261c37bfe);
 const SINK: GUID = GUID::from_u128(0x04b0f1a7_9490_44bc_96e1_4296a31252e2);
@@ -33,18 +27,6 @@ pub(super) enum Done {
     Asked,
     /// Il allait l'effacer pour de bon : arrêté avant.
     NoBin,
-}
-
-/// Une fonction que l'on n'appelle pas.
-type Unused = *const c_void;
-type Object = *mut c_void;
-
-/// Le début de toutes les interfaces.
-#[repr(C)]
-struct Unknown {
-    query: unsafe extern "system" fn(Object, *const GUID, *mut Object) -> HRESULT,
-    add_ref: unsafe extern "system" fn(Object) -> u32,
-    release: unsafe extern "system" fn(Object) -> u32,
 }
 
 /// `IFileOperation`.
@@ -64,62 +46,6 @@ struct Operation {
     aborted: unsafe extern "system" fn(Object, *mut BOOL) -> HRESULT,
 }
 
-/// Une interface de Windows, rendue quand elle ne sert plus.
-struct Owned<T>(NonNull<c_void>, PhantomData<T>);
-
-impl<T> Owned<T> {
-    /// Prend ce qu'un appel vient de donner.
-    fn take(code: HRESULT, object: Object) -> io::Result<Self> {
-        check(code)?;
-        let object = NonNull::new(object).ok_or(io::ErrorKind::Unsupported)?;
-        Ok(Self(object, PhantomData))
-    }
-
-    fn object(&self) -> Object {
-        self.0.as_ptr()
-    }
-
-    /// Sa table, qui vit autant que l'interface.
-    fn table(&self) -> &T {
-        // SAFETY: une interface de Windows commence par l'adresse de sa table, et celle-ci n'est pas encore rendue.
-        let table = unsafe { *self.0.cast::<*const T>().as_ptr() };
-        // SAFETY: `T` est la table de cette interface : elle a été demandée avec son identifiant.
-        unsafe { &*table }
-    }
-}
-
-impl<T> Drop for Owned<T> {
-    fn drop(&mut self) {
-        let object = self.object();
-        // SAFETY: comme dans `table` ; toutes les tables commencent par celle d'`IUnknown`.
-        let table = unsafe { *self.0.cast::<*const Unknown>().as_ptr() };
-        // SAFETY: cette table est entière et vit autant que l'interface.
-        let release = unsafe { (*table).release };
-        // SAFETY: elle n'est rendue qu'une fois, ici, et ne sert plus ensuite.
-        unsafe { release(object) };
-    }
-}
-
-/// Ce fil peut parler à l'Explorateur, tant que ceci vit.
-struct Apartment(bool);
-
-impl Apartment {
-    fn enter() -> Self {
-        let mode = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
-        // SAFETY: rien ne lui est donné à lire. Un refus veut dire que ce fil le peut déjà, autrement : il n'y a alors rien à défaire.
-        Self(unsafe { CoInitializeEx(null(), mode) } >= 0)
-    }
-}
-
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: défait l'appel réussi d'`enter`, sur le même fil : cette valeur n'en sort pas. Toutes les interfaces sont rendues.
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
 /// Demande à l'Explorateur de mettre ce seul fichier à la Corbeille, sans fenêtre. Juste avant d'y toucher, il nous le dit : on arrête tout
 /// s'il allait l'effacer, ou si un autre fichier a pris ce nom.
 pub(super) fn delete(path: &Path, identity: (u64, [u8; 16])) -> io::Result<Done> {
@@ -129,18 +55,7 @@ pub(super) fn delete(path: &Path, identity: (u64, [u8; 16])) -> io::Result<Done>
     // SAFETY: le chemin finit par un zéro et vit pendant l'appel ; Windows n'écrit que l'adresse d'une interface.
     let code = unsafe { SHCreateItemFromParsingName(name.as_ptr(), null_mut(), &ITEM, &mut item) };
     let item = Owned::<Unknown>::take(code, item)?;
-    let mut operation = null_mut();
-    // SAFETY: les deux identifiants vivent pendant l'appel ; Windows n'écrit que l'adresse d'une interface.
-    let code = unsafe {
-        CoCreateInstance(
-            &FileOperation,
-            null_mut(),
-            CLSCTX_INPROC_SERVER,
-            &OPERATION,
-            &mut operation,
-        )
-    };
-    let operation = Owned::<Operation>::take(code, operation)?;
+    let operation = create::<Operation>(&FileOperation, &OPERATION)?;
     let flags = FOF_ALLOWUNDO
         | FOF_NO_UI
         | FOF_NO_CONNECTED_ELEMENTS
@@ -165,18 +80,6 @@ pub(super) fn delete(path: &Path, identity: (u64, [u8; 16])) -> io::Result<Done>
         Ok(Done::Asked)
     } else {
         Err(io::ErrorKind::NotFound.into())
-    }
-}
-
-/// Un code de l'Explorateur. Ceux du système gardent leur numéro.
-fn check(code: HRESULT) -> io::Result<()> {
-    const SYSTEM: i32 = 7;
-    if code >= 0 {
-        Ok(())
-    } else if (code >> 16) & 0x1fff == SYSTEM {
-        Err(io::Error::from_raw_os_error(code & 0xffff))
-    } else {
-        Err(io::Error::other(format!("Explorateur : {code:#010x}")))
     }
 }
 
