@@ -214,8 +214,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let whole = saving.document();
     let mut mask = Mask::new(whole, wish.hidden);
     let document = mask.document(original).map_err(Unmade::Model)?;
-    let ports = original.devices().iter().flat_map(|device| &device.interfaces);
-    let own = |address: &Option<String>| address.as_deref().is_some_and(|text| !text.trim().is_empty());
+
     let mut names = original.devices().len();
     // Ce que l'on compte et ce que l'on propose de masquer se reconnaissent de la même façon.
     let all = Hidden {
@@ -232,17 +231,15 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let has_numbers;
     let (bytes, mut changes) = match wish.format {
         Format::Kyftopo => {
-            let fields = original.devices().iter().map(|device| &device.address);
-            let fields = fields
-                .chain(ports.map(|port| &port.address))
-                .filter(|address| own(address));
+            let fields = mask::addresses(original).filter(|text| !text.trim().is_empty());
             let fields = fields.count();
             addresses = fields
                 + mask::free_texts(original)
                     .filter(|(_, text)| probe.has_address(text))
                     .count();
             // Une adresse qui sert de nom, elle, se voit sur le plan.
-            let hides = fields > 0 && !wish.hidden.addresses && !original.labels().addresses;
+            let is_unseen = !original.labels().addresses || mask::has_unseen_address(original);
+            let hides = fields > 0 && !wish.hidden.addresses && is_unseen;
             for (place, _) in mask::free_texts(original).filter(|(_, text)| !text.trim().is_empty()) {
                 has_types |= place.is_none();
                 places.extend(place);
@@ -288,7 +285,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             addresses = count;
             names = report.shown.devices;
             has_numbers = report.shown.numbers > 0;
-            (bytes, texts::changes(&report))
+            let mut changes = texts::changes(&report);
+            changes.extend(has_details(original).then(|| texts::NO_DETAILS.to_owned()));
+            (bytes, changes)
         }
         Format::Svg | Format::Png => {
             // Les étiquettes se placent d'après leur texte masqué : leur largeur ne dit rien du vrai.
@@ -340,7 +339,14 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         document.title()
     };
     let has_notes = places.contains(&Place::NoteText);
-    let stays = texts::stays(title, &names_left, has_notes, has_numbers, has_addresses);
+    let has_details = places.contains(&Place::Details);
+    let stays = texts::stays(
+        title,
+        &names_left,
+        (has_notes, has_details),
+        has_numbers,
+        has_addresses,
+    );
     let session = session.unwrap_or_else(|| {
         // L'aperçu montre la page que l'on regarde.
         let sheet = Arc::new(document).on_page(saving.page);
@@ -360,6 +366,16 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         left,
         stays,
     })
+}
+
+/// Vrai si le schéma dit d'un objet ce qu'aucun dessin ne porte.
+fn has_details(document: &kyf_model::Document) -> bool {
+    let has_ports = |device: &kyf_model::Device| device.interfaces.iter().any(|port| port.details.is_some());
+    let mut devices = document.devices().iter();
+    devices.any(|device| device.details.is_some() || has_ports(device))
+        || document.links().iter().any(|link| link.details.is_some())
+        || document.vlans().iter().any(|vlan| vlan.details.is_some())
+        || !document.description().is_empty()
 }
 
 fn unmade(error: FormatError) -> Unmade {

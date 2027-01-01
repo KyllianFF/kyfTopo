@@ -26,6 +26,7 @@ fn noted(text: &str) -> Option<PortVlans> {
         },
         untagged: own.trim().parse().ok().and_then(VlanId::new),
         tagged: VlanList::parse(list),
+        voice: None,
     })
 }
 
@@ -57,6 +58,7 @@ fn plan(cables: &[[&str; 2]], declared: &[(u16, &str)]) -> Document {
         number: number(*own),
         name: (*name).to_owned(),
         color: Some(BLUE),
+        details: None,
     });
     let document = Document::new("Plan", vec![device(0, "A"), device(1, "B")], links).unwrap();
     document.with_vlans(vlans.collect()).unwrap()

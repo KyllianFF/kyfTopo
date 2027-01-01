@@ -215,6 +215,7 @@ fn access(number: u16) -> PortVlans {
         mode: PortMode::Access,
         untagged: VlanId::new(number),
         tagged: None,
+        voice: None,
     }
 }
 
@@ -223,6 +224,7 @@ fn trunk(untagged: u16, tagged: &str) -> PortVlans {
         mode: PortMode::Trunk,
         untagged: VlanId::new(untagged),
         tagged: VlanList::parse(tagged),
+        voice: None,
     }
 }
 

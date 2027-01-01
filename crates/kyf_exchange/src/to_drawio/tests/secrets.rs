@@ -62,6 +62,7 @@ pub(crate) fn marked(labels: LabelSettings) -> Document {
         number: VlanId::MIN,
         name: "Temoin-vlan".to_owned(),
         color: None,
+        details: None,
     };
     Document::new("Temoin-titre", devices.collect(), links.to_vec())
         .unwrap()
@@ -199,6 +200,7 @@ fn ce_qu_un_masque_laisse_en_clair_est_compte() {
         number: VlanId::new(number).unwrap(),
         name: name.to_owned(),
         color: None,
+        details: None,
     };
     let group = Aggregate::new(id("g"), id("a"), "Po-SECRET2", vec![id("p0")]);
     let document = Document::new("Client 10.9.9.0", vec![a, b], links.collect())
@@ -330,6 +332,7 @@ fn un_signe_cache_ne_passe_pas() {
         number: VlanId::MIN,
         name: turned.to_owned(),
         color: None,
+        details: None,
     };
     let document = Document::new(turned, vec![device("a", 0.0), device("b", 500.0)], vec![link])
         .unwrap()

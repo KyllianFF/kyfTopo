@@ -293,7 +293,10 @@ impl Ports {
                     widest(&|line| &line.speed),
                 ],
                 version,
-                front: (list.lines.len() <= MOST_CELLS).then(|| details::front(&list.lines)),
+                // Sans aucune prise, la liste vient seule.
+                front: (1..=MOST_CELLS)
+                    .contains(&list.lines.iter().filter(|line| line.is_socket).count())
+                    .then(|| details::front(&list.lines)),
                 text: String::new(),
                 open: None,
                 found: Vec::new(),
@@ -344,7 +347,6 @@ impl Properties {
             Note::new(Tone::Plain, details::NO_PORTS.to_owned()).show(ui, see.palette);
         } else {
             if let Some(front) = &seen.front {
-                ui.add_space(ROWS);
                 self.front(ui, see, &key, (front, &seen.list.lines));
             }
             if count > FEW_PORTS {

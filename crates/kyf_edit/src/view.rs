@@ -5,7 +5,7 @@ use kyf_model::{Cabling, Color, Document, MAX_SHORT_TEXT, Patch, Settings, Vlan,
 
 /// Rien d'autre ne change : ni un équipement, ni un câble qui a sa forme, ni un tracé posé à la main, ni le rangement en peigne.
 pub fn plan(document: &Document, setting: ViewSetting) -> Transaction {
-    let before = settings(document);
+    let before = Settings::of(document);
     let mut after = before.clone();
     match setting {
         ViewSetting::Labels(labels) => after.labels = labels,
@@ -34,24 +34,16 @@ pub fn declare(
     if name.chars().nth(MAX_SHORT_TEXT).is_some() {
         return Err(Refusal::VlanNameTooLong);
     }
-    let before = settings(document);
+    let before = Settings::of(document);
     let mut after = before.clone();
     after.vlans.push(Vlan {
         id: ids.draw("v", &mut Ids::taken(document)),
         number,
         name,
         color,
+        details: None,
     });
     Ok(replaced(before, after))
-}
-
-fn settings(document: &Document) -> Settings {
-    Settings {
-        title: document.title().to_owned(),
-        vlans: document.vlans().to_vec(),
-        cabling: document.cabling(),
-        labels: document.labels(),
-    }
 }
 
 fn replaced(before: Settings, after: Settings) -> Transaction {

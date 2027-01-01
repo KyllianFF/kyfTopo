@@ -95,21 +95,53 @@ pub struct Extra {
     unknown: Vec<(&'static str, String)>,
     /// Ce qui est inconnu dans les objets qu'il contient.
     nested: Vec<(&'static str, Extra)>,
+    /// Ce qui est inconnu dans les objets de ses listes qui n'ont pas d'identifiant.
+    items: Vec<Item>,
+}
+
+/// Ce qui est inconnu dans un objet sans identifiant. On le reconnaît à ce qu'il dit : modifié, il le perd ; « Annuler » le lui rend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Item {
+    list: &'static str,
+    /// Ses champs connus, tels qu'ils s'écrivent.
+    known: String,
+    extra: Extra,
 }
 
 impl Extra {
     pub fn is_empty(&self) -> bool {
-        self.fields.is_empty() && self.unknown.is_empty() && self.nested.is_empty()
+        let Self {
+            fields,
+            unknown,
+            nested,
+            items,
+        } = self;
+        fields.is_empty() && unknown.is_empty() && nested.is_empty() && items.is_empty()
     }
 
     fn weight(&self) -> usize {
         let fields = self.fields.iter().map(|(key, value)| key.len() + value.len());
         let unknown = self.unknown.iter().map(|(_, value)| value.len());
         let nested = self.nested.iter().map(|(_, extra)| extra.weight());
+        let items = self.items.iter().map(|item| {
+            let around = size_of::<Item>() - size_of::<Self>();
+            around + item.known.len() + item.extra.weight()
+        });
         let lines = self.fields.len() + self.unknown.len();
         size_of::<Self>()
             + lines * size_of::<(String, String)>()
-            + fields.chain(unknown).chain(nested).sum::<usize>()
+            + fields.chain(unknown).chain(nested).chain(items).sum::<usize>()
+    }
+
+    /// Ce qu'un objet de la liste `list` a d'inconnu, s'il dit `known`. Deux objets qui disent la même chose reprennent chacun le leur, dans
+    /// l'ordre : `used` retient ceux qui sont déjà repris.
+    pub fn of_item(&self, list: &str, known: &str, used: &mut Vec<usize>) -> Option<&Self> {
+        let mut items = self.items.iter().enumerate();
+        let is_own =
+            |rank: usize, item: &Item| item.list == list && item.known == known && !used.contains(&rank);
+        let (rank, item) = items.find(|(rank, item)| is_own(*rank, item))?;
+        used.push(rank);
+        Some(&item.extra)
     }
 
     pub fn nested(&self, key: &str) -> Option<&Self> {
@@ -164,6 +196,7 @@ pub struct Opened<'a> {
     pub object: Object<'a>,
     unknown: Vec<(&'static str, String)>,
     nested: Vec<(&'static str, Extra)>,
+    items: Vec<Item>,
 }
 
 impl<'a> Opened<'a> {
@@ -172,6 +205,7 @@ impl<'a> Opened<'a> {
             object,
             unknown: Vec::new(),
             nested: Vec::new(),
+            items: Vec::new(),
         }
     }
 
@@ -203,10 +237,16 @@ impl<'a> Opened<'a> {
         }
     }
 
+    /// Garde ce qu'un objet sans identifiant a d'inconnu : voir [`Extra::of_item`].
+    pub fn keep_item(&mut self, list: &'static str, known: String, extra: Extra) {
+        self.items.push(Item { list, known, extra });
+    }
+
     /// Ce qui reste d'inconnu, une fois les champs connus pris.
     pub fn finish(self, room: &mut Room) -> Result<Extra, FormatError> {
         let mut extra = Extra {
             nested: self.nested,
+            items: self.items,
             ..Extra::default()
         };
         for (key, raw) in self.object.rest() {
@@ -249,6 +289,11 @@ impl Room {
         id.text(page.as_str());
         self.take("elsewhere", "[{},]");
         self.take("page", &id.0);
+    }
+
+    /// Compte un objet qui peut ne contenir que de l'inconnu.
+    pub fn take_empty(&mut self, key: &str) {
+        self.take(key, "{}");
     }
 
     /// Compte un champ, tel qu'il s'écrira. Faux s'il ne tient pas.

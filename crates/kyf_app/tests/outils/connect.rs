@@ -1054,6 +1054,7 @@ fn access(vlan: u16) -> Option<PortVlans> {
         mode: PortMode::Access,
         untagged: VlanId::new(vlan),
         tagged: None,
+        voice: None,
     })
 }
 
