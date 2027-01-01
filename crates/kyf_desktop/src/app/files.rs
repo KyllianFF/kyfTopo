@@ -941,6 +941,8 @@ impl App {
             saving: tab.session().saving(),
             name: tab.name(),
         };
+        let today = self.open.dated(|clock| export_texts::day(clock.now));
+        self.asking.export.set_day(today);
         let following = tab.session().followed();
         self.asking
             .export
@@ -966,9 +968,13 @@ impl App {
     fn tick_drawings(&mut self, ctx: &Context, now: Duration) {
         self.asking.import.tick(ctx, now);
         match self.asking.export.tick(ctx) {
-            Some(exporting::Told::Written(path, hidden, left)) => {
-                self.notices.exported(export_texts::done(&path, hidden, left));
+            Some(exporting::Told::Written(path, done, kept)) => {
+                self.notices.exported(export_texts::done(&path, &done));
                 self.files.exported = Some(path);
+                // Le papier, le cartouche, la légende et l'auteur valent pour la prochaine fois.
+                if let Some(kept) = kept.filter(|kept| *kept != self.settings.now().sheets) {
+                    self.change(Change::Sheets(kept), ctx);
+                }
             }
             Some(exporting::Told::Lost(path)) => {
                 self.notices.warn(export_texts::lost(&path));

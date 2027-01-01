@@ -3,7 +3,8 @@
 
 use super::written::{folded, like_addresses};
 use super::{Hidden, Mask, Stand};
-use kyf_model::{Document, ModelError};
+use crate::exporting::Unmade;
+use kyf_model::Document;
 
 /// Ce qui se lit à la place d'une adresse, dans un texte.
 pub const VEIL: &str = "adresse masquée";
@@ -13,7 +14,7 @@ pub const VEIL: &str = "adresse masquée";
 ///
 /// # Errors
 /// Un schéma déjà presque trop gros, que ces mots font déborder.
-pub fn without_addresses(document: &Document) -> Result<Document, ModelError> {
+pub fn without_addresses(document: &Document) -> Result<Document, Unmade> {
     let mut mask = Mask::new(
         document,
         Hidden {
@@ -22,7 +23,7 @@ pub fn without_addresses(document: &Document) -> Result<Document, ModelError> {
         },
     );
     mask.veils = true;
-    mask.document(document)
+    mask.document(document, &|| false)
 }
 
 impl Mask {

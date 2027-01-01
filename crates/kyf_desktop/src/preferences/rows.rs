@@ -163,20 +163,36 @@ fn choice(
     names: &[String],
     own: Option<usize>,
 ) -> Option<usize> {
-    let widths: Vec<f32> = names
-        .iter()
-        .map(|name| {
-            let bold = ui
-                .painter()
-                .layout_no_wrap(name.clone(), strong(TEXT), palette.ink);
-            (bold.size().x + 22.0).ceil()
-        })
-        .collect();
-    let needs: f32 = widths.iter().sum();
+    let needs = joined_widths(ui, names).iter().sum();
     let rect = place(ui, palette, said, vec2(needs, SMALL_HEIGHT), true);
+    joined(ui, palette, rect, said.name, names, own, false)
+}
+
+/// La largeur que prend chacun de ces boutons joints.
+pub fn joined_widths(ui: &Ui, names: &[String]) -> Vec<f32> {
+    let wide = |name: &String| {
+        let bold = ui
+            .painter()
+            .layout_no_wrap(name.clone(), strong(TEXT), egui::Color32::PLACEHOLDER);
+        (bold.size().x + 22.0).ceil()
+    };
+    names.iter().map(wide).collect()
+}
+
+/// Les mêmes, à cette place. `is_entered` : celui qui est retenu prend le clavier.
+pub fn joined(
+    ui: &mut Ui,
+    palette: &Palette,
+    rect: Rect,
+    name: &str,
+    names: &[String],
+    own: Option<usize>,
+    is_entered: bool,
+) -> Option<usize> {
+    let widths = joined_widths(ui, names);
     // Dessous, ils se partagent la largeur, chacun selon son texte.
-    let more = (rect.width() - needs) / names.len() as f32;
-    let mut group = group(ui, rect, said.name, Role::RadioGroup);
+    let more = (rect.width() - widths.iter().sum::<f32>()) / names.len() as f32;
+    let mut group = group(ui, rect, name, Role::RadioGroup);
     let ui = &mut group;
     let (mut picked, mut all, mut left) = (None, Vec::new(), rect.left());
     for (rank, (name, width)) in names.iter().zip(widths).enumerate() {
@@ -193,6 +209,9 @@ fn choice(
         into_view(&response);
         if response.clicked() && !is_on {
             picked = Some(rank);
+        }
+        if is_on && is_entered {
+            response.request_focus();
         }
         let is_lit = is_on || response.hovered();
         // En contraste élevé, le fond blanc dit ce qui est retenu : le survol se contente d'un tour.
@@ -310,6 +329,24 @@ fn buttons(ui: &mut Ui, palette: &Palette, said: &Said<'_>, all: Vec<Button<'_>>
 
 /// Des cases à cocher, côte à côte. Rend le rang de celle que l'on presse.
 fn checks(ui: &mut Ui, palette: &Palette, said: &Said<'_>, all: &[(&str, bool)]) -> Option<usize> {
+    let wide = |(name, _): &(&str, bool)| {
+        let name = ui
+            .painter()
+            .layout_no_wrap((*name).to_owned(), regular(TEXT), palette.ink);
+        check_width(&name)
+    };
+    let needs = all.iter().map(wide).sum::<f32>() + GAP.0 * (all.len().max(1) - 1) as f32;
+    let rect = place(ui, palette, said, vec2(needs, 24.0), true);
+    ticks(ui, palette, rect, said.name, all)
+}
+
+/// Une case et son nom.
+fn check_width(name: &Galley) -> f32 {
+    (CHECK.0 + CHECK.1 + name.size().x).ceil()
+}
+
+/// Les mêmes, à cette place.
+pub fn ticks(ui: &mut Ui, palette: &Palette, rect: Rect, name: &str, all: &[(&str, bool)]) -> Option<usize> {
     let names: Vec<Arc<Galley>> = all
         .iter()
         .map(|(name, _)| {
@@ -317,14 +354,11 @@ fn checks(ui: &mut Ui, palette: &Palette, said: &Said<'_>, all: &[(&str, bool)])
                 .layout_no_wrap((*name).to_owned(), regular(TEXT), palette.ink)
         })
         .collect();
-    let wide = |name: &Arc<Galley>| (CHECK.0 + CHECK.1 + name.size().x).ceil();
-    let needs = names.iter().map(wide).sum::<f32>() + GAP.0 * (all.len().max(1) - 1) as f32;
-    let rect = place(ui, palette, said, vec2(needs, 24.0), true);
-    let mut group = group(ui, rect, said.name, Role::Group);
+    let mut group = group(ui, rect, name, Role::Group);
     let ui = &mut group;
     let (mut pressed, mut left) = (None, rect.left());
     for (rank, (name, (text, is_on))) in names.into_iter().zip(all).enumerate() {
-        let place = Rect::from_min_size(pos2(left, rect.top()), vec2(wide(&name), rect.height()));
+        let place = Rect::from_min_size(pos2(left, rect.top()), vec2(check_width(&name), rect.height()));
         left = place.right() + GAP.0;
         let response = ui.interact(place, ui.scope_id().with(rank), Sense::click());
         response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *is_on, *text));

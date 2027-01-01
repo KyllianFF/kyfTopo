@@ -225,6 +225,13 @@ impl Passing {
         &self.signs
     }
 
+    /// S'il y est tagué, puis non tagué : les lettres que ses étiquettes écrivent.
+    pub(crate) fn letters(&self) -> [bool; 2] {
+        let starts = |letter: char| self.signs.values().any(|sign| sign.text.starts_with(letter));
+        // « T 30 / U 30 » a les deux.
+        [starts('T'), self.mixed > 0 || starts('U')]
+    }
+
     /// « 4 câbles, 5 équipements ». `short` : là où la place manque, les câbles seulement. Ceux où il s'arrête se disent toujours, et ceux
     /// dont un port est coupé se comptent à part.
     pub fn summary(&self, short: bool) -> String {

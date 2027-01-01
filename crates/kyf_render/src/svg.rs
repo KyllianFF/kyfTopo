@@ -3,7 +3,7 @@
 //! Il s'ouvre partout : aucun script, aucun lien vers le dehors, et des formes simples. Il ne contient que ce qui se voit : ni titre, ni
 //! commentaire, ni identifiant du schéma.
 
-use crate::pale;
+use crate::{RenderError, font, pale};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
@@ -13,8 +13,10 @@ use kyf_scene::pale as kept;
 use kyf_scene::path::{Ellipse, Path, Step};
 use kyf_scene::theme::{Rgb, Theme};
 use kyf_scene::{Point, Rect, Scene, Shape, Stroke, Token, View};
+use resvg::usvg::{Options, Resolvers, Tree};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
+use std::ops::Range;
 
 /// Comment le SVG s'écrit.
 #[derive(Clone, Copy)]
@@ -333,19 +335,22 @@ fn write_mark(out: &mut String, place: &Rect, color: Rgb) -> fmt::Result {
 
 /// Le contenu d'un dessin du catalogue, avec un nom de dégradé qui lui est propre. `after` : ce qui suit sa clé dans ce nom.
 fn drawing(device: &DeviceKind, after: &str) -> String {
-    let svg = device.svg;
-    let start = svg.find('>').map_or(0, |end| end + 1);
-    let end = svg.rfind("</svg>").unwrap_or(svg.len());
-    svg.get(start..end)
-        .unwrap_or_default()
+    inside(device.svg)
         .trim()
         .replace("id=\"", &format!("id=\"{}{after}-", device.key))
         .replace("url(#", &format!("url(#{}{after}-", device.key))
 }
 
+/// Ce qui est entre les balises `<svg>` et `</svg>`.
+pub(crate) fn inside(svg: &str) -> &str {
+    let start = svg.find('>').map_or(0, |end| end + 1);
+    let end = svg.rfind("</svg>").unwrap_or(svg.len());
+    svg.get(start..end).unwrap_or_default()
+}
+
 /// Un nombre au centième : assez fin pour l'œil, et court.
 #[derive(Clone, Copy)]
-struct Number(f64);
+pub(crate) struct Number(pub f64);
 
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -362,7 +367,7 @@ impl fmt::Display for Pair {
     }
 }
 
-struct Color(Rgb);
+pub(crate) struct Color(pub Rgb);
 
 impl fmt::Display for Color {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -371,23 +376,69 @@ impl fmt::Display for Color {
     }
 }
 
+/// Les signes d'un texte que l'on écrit dans un fichier. Un signe qui inverse le sens d'écriture ferait lire un autre texte que celui du
+/// schéma ; un signe de contrôle ne se voit pas.
+pub(crate) fn seen(text: &str) -> impl Iterator<Item = char> {
+    let own = text
+        .chars()
+        .filter(|sign| !matches!(sign, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
+    own.map(|sign| {
+        let is_hidden = sign.is_control() || matches!(sign, '\u{fffe}' | '\u{ffff}');
+        if is_hidden { ' ' } else { sign }
+    })
+}
+
 /// Un texte sans rien qui puisse passer pour une balise, ni caractère interdit en XML.
-struct Escaped<'a>(&'a str);
+pub(crate) struct Escaped<'a>(pub &'a str);
 
 impl fmt::Display for Escaped<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for c in self.0.chars() {
+        for c in seen(self.0) {
             match c {
                 '&' => f.write_str("&amp;")?,
                 '<' => f.write_str("&lt;")?,
                 '>' => f.write_str("&gt;")?,
-                // Un signe qui inverse le sens d'écriture ferait lire un autre texte que celui du schéma.
-                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
-                '\u{fffe}' | '\u{ffff}' => f.write_char(' ')?,
-                c if c.is_control() => f.write_char(' ')?,
                 c => f.write_char(c)?,
             }
         }
         Ok(())
     }
+}
+
+/// Ce qui sépare, dans un plan, les dessins du catalogue de ses objets.
+pub(crate) const DRAWN: &str = "</defs>\n";
+/// Les lignes que l'on lit d'un seul tenant : moins de cent millisecondes.
+pub(crate) const LINES: usize = 4_000;
+
+/// Lit un dessin. `usvg` ne s'arrête pas en chemin : les objets, aux lignes `plan`, se lisent `most` lignes à la fois, et `stops` est
+/// demandé entre deux. Les morceaux se posent l'un sur l'autre ; `closed` ferme ceux qui ne sont pas le dernier.
+pub(crate) fn read(
+    svg: &str,
+    plan: Range<usize>,
+    closed: &str,
+    most: usize,
+    stops: &dyn Fn() -> bool,
+) -> Result<Vec<Tree>, RenderError> {
+    let read = |svg: &str| {
+        if stops() {
+            return Err(RenderError::Stopped);
+        }
+        let resolvers = Resolvers {
+            font: &font::Bundled,
+            ..Resolvers::default()
+        };
+        Tree::from_str(svg, &Options::default(), &resolvers).map_err(RenderError::Svg)
+    };
+    let part = |range: Range<usize>| svg.get(range).unwrap_or_default();
+    let (head, rest) = (part(0..plan.start), part(plan.end..svg.len()));
+    let lines: Vec<&str> = part(plan).split_inclusive('\n').collect();
+    if lines.len() <= most {
+        return Ok(vec![read(svg)?]);
+    }
+    let count = lines.len().div_ceil(most);
+    let parts = lines.chunks(most).enumerate().map(|(rank, own)| {
+        let end = if rank + 1 < count { closed } else { rest };
+        read(&format!("{head}{}{end}", own.concat()))
+    });
+    parts.collect()
 }

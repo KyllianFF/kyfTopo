@@ -56,7 +56,7 @@ fn rien_ne_touche_le_bord_et_le_transparent_l_est() {
     let scene = scene(900.0);
     for density in [0.3, 1.0, 2.0] {
         let shot = picture(&scene, Ground::Nothing)
-            .ink()
+            .ink(&never)
             .unwrap()
             .pixels(density, &never)
             .unwrap();
@@ -82,7 +82,7 @@ fn rien_ne_touche_le_bord_et_le_transparent_l_est() {
 #[test]
 fn les_bandes_font_la_meme_image_qu_un_seul_morceau() {
     let scene = scene(900.0);
-    let ink = picture(&scene, Ground::Plan).ink().unwrap();
+    let ink = picture(&scene, Ground::Plan).ink(&never).unwrap();
     let size = ink.size(3.0);
     assert!(size.1 > BAND * 2, "{size:?}");
     let whole = ink.band(size, 0, size.1).unwrap();
@@ -103,7 +103,7 @@ fn le_png_se_relit_et_n_a_que_ses_pixels() {
         (Ground::Nothing, png::ColorType::Rgba),
     ] {
         let picture = picture(&scene, ground);
-        let ink = picture.ink().unwrap();
+        let ink = picture.ink(&never).unwrap();
         let bytes = ink.png(2.0, &never).unwrap();
         assert_eq!(chunks(&bytes), ["IHDR", "IDAT", "IEND"]);
         assert_eq!(bytes, ink.png(2.0, &never).unwrap());
@@ -140,7 +140,7 @@ fn le_png_se_relit_et_n_a_que_ses_pixels() {
 fn la_densite_n_est_pas_un_zoom() {
     let scene = scene(900.0);
     let picture = picture(&scene, Ground::Plan);
-    let (small, large) = (picture.ink().unwrap(), picture.ink().unwrap());
+    let (small, large) = (picture.ink(&never).unwrap(), picture.ink(&|| false).unwrap());
     let (small, large) = (
         small.pixels(1.0, &never).unwrap(),
         large.pixels(2.0, &never).unwrap(),
@@ -162,7 +162,7 @@ fn la_densite_n_est_pas_un_zoom() {
 #[test]
 fn trop_grand_ou_arrete_ne_reserve_rien() {
     let scene = scene(60_000.0);
-    let ink = picture(&scene, Ground::Plan).ink().unwrap();
+    let ink = picture(&scene, Ground::Plan).ink(&never).unwrap();
     // La taille se regarde en premier : sans cela, ce dessin de sept milliards de pixels s'arrêterait seulement parce qu'on le demande.
     assert!(matches!(ink.png(20.0, &|| true), Err(RenderError::Size)));
     assert!(matches!(ink.pixels(1.0, &|| true), Err(RenderError::Stopped)));
@@ -175,7 +175,7 @@ fn trop_grand_ou_arrete_ne_reserve_rien() {
     let tall = Scene {
         items: scene.items.iter().map(turned).collect(),
     };
-    let ink = picture(&tall, Ground::Plan).ink().unwrap();
+    let ink = picture(&tall, Ground::Plan).ink(&never).unwrap();
     assert!(matches!(ink.png(1.0, &stops), Err(RenderError::Stopped)));
     assert_eq!(is_asked.get(), 2);
 }
@@ -206,4 +206,21 @@ fn le_svg_dit_son_fond_et_la_largeur_de_ses_textes() {
     assert!(plain.contains(&ground) && !clear.contains(&ground));
     assert!(clear.contains("textLength=\"") && clear.contains(">SW-Étage</text>"));
     assert!(clear.contains("@font-face"));
+}
+
+/// Lue en morceaux, une image a les mêmes pixels : le fond ne recouvre rien. Et la lecture s'arrête entre deux.
+#[test]
+fn une_image_lue_en_morceaux_est_la_meme() {
+    let scene = scene(900.0);
+    for ground in [Ground::Plan, Ground::Nothing] {
+        let picture = picture(&scene, ground);
+        let pixels = |most: usize| {
+            let ink = picture.cut(most, &|| false).unwrap();
+            (ink.trees.len(), ink.pixels(1.0, &|| false).unwrap())
+        };
+        let ((one, whole), (many, parts)) = (pixels(1_000), pixels(1));
+        assert!(one == 1 && many > 2, "{one} {many}");
+        assert!(whole == parts);
+        assert!(matches!(picture.cut(1, &|| true), Err(RenderError::Stopped)));
+    }
 }
