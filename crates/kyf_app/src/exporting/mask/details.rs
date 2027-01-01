@@ -2,7 +2,7 @@
 //! un mot connu, un nombre ou un identifiant passe par le masque.
 
 use super::written::Plain;
-use super::{Mask, Relief, Stand, plain};
+use super::{Mask, Reading, Relief, Stand, plain};
 use kyf_exchange::to_drawio::Place;
 use kyf_model::{
     DeviceDetails, Document, Ignored, Interface, LinkDetails, MAX_DETAIL, MAX_PROPERTY_NAME, MAX_RULE,
@@ -126,11 +126,23 @@ impl Mask {
         *text = self.lines(text, max);
     }
 
+    /// Une description ou une note : un numéro s'y remplace aussi.
+    fn prose(&mut self, text: &mut String, max: usize) {
+        self.replacing(|own| own.free(text, max));
+    }
+
     fn address_field(&mut self, text: &mut String, max: usize) {
         if self.hidden.addresses && !plain(text).is_empty() {
             *text = Stand::Address(self.address(text)).text();
         } else {
             self.free(text, max);
+        }
+    }
+
+    fn number_field(&mut self, text: &mut String, max: usize) {
+        match self.serials.as_ref().and_then(|own| own.stand(text)) {
+            Some(stand) => *text = stand.text(),
+            None => self.free(text, max),
         }
     }
 
@@ -143,6 +155,13 @@ impl Mask {
                     None => self.free(text, max),
                 },
                 "gateway" | "dns" => self.address_field(text, max),
+                "serial" | "assetTag" => self.number_field(text, max),
+                "description" | "notes" => self.prose(text, max),
+                "warranty" => {
+                    self.reads(Reading::Dated);
+                    self.free(text, max);
+                    self.reads(Reading::Told);
+                }
                 _ => self.free(text, max),
             }
         }
@@ -183,11 +202,11 @@ impl Mask {
                 self.free(name, MAX_DETAIL);
             }
             self.free(model, MAX_DETAIL);
-            self.free(serial, MAX_DETAIL);
+            self.number_field(serial, MAX_DETAIL);
         }
         for Property { name, value } in properties {
             self.free(name, MAX_PROPERTY_NAME);
-            self.free(value, MAX_DETAIL);
+            self.prose(value, MAX_DETAIL);
         }
     }
 
@@ -199,7 +218,7 @@ impl Mask {
             more_addresses,
             parent: _,
         } = Arc::make_mut(details);
-        self.free(description, MAX_DETAIL);
+        self.prose(description, MAX_DETAIL);
         self.free(poe, MAX_SHORT_TEXT);
         for address in macs.iter_mut().chain(more_addresses) {
             self.address_field(address, MAX_SHORT_TEXT);
@@ -208,8 +227,11 @@ impl Mask {
 
     pub(super) fn link_details(&mut self, details: &mut Arc<LinkDetails>) {
         let own = Arc::make_mut(details);
-        for (_, max, text) in own.texts_mut() {
-            self.free(text, max);
+        for (key, max, text) in own.texts_mut() {
+            match key {
+                "description" | "notes" => self.prose(text, max),
+                _ => self.free(text, max),
+            }
         }
         let LinkDetails {
             name: _,
@@ -230,7 +252,7 @@ impl Mask {
             subnets,
         } = Arc::make_mut(details);
         self.free(usage, MAX_USAGE);
-        self.free(description, MAX_DETAIL);
+        self.prose(description, MAX_DETAIL);
         for subnet in subnets {
             self.address_field(subnet, MAX_SHORT_TEXT);
         }

@@ -2,6 +2,7 @@
 //! d'interface ici.
 
 use crate::details;
+use crate::following::Passing;
 use crate::review::{VlanSet, voice};
 use crate::texts::{count, short_medium};
 use kyf_layout::tint;
@@ -20,6 +21,10 @@ pub const LOCKED: &str = "Lecture seule\u{a0}: seule la légende se change.";
 pub const EMPTY: &str = "Aucun câble sur ce plan.";
 /// En face de « T » et de « U ».
 pub const LETTERS: [(&str, &str); 2] = [("T", "VLAN tagués"), ("U", "VLAN non tagué")];
+/// En face d'un câble pâli, quand une feuille suit un VLAN.
+pub fn elsewhere(vlan: VlanId) -> String {
+    format!("Sans le VLAN {vlan}")
+}
 /// Referme la liste complète.
 pub const FEWER: &str = "Voir moins";
 /// Les VLAN que l'on montre d'abord, au plus.
@@ -85,6 +90,24 @@ impl Legend {
             vlans,
             letters,
             statuses: statuses(document),
+        }
+    }
+
+    /// La même, quand le plan suit un VLAN : il n'écrit plus que celui-là, et elle aussi.
+    #[must_use]
+    pub fn following(self, own: &Passing) -> Self {
+        let letters = own.letters();
+        let vlan = own.vlan.is_shown().then(|| Carried {
+            number: own.vlan.number,
+            name: own.vlan.name.clone(),
+            tint: own.vlan.tint,
+            is_untagged: letters[1],
+            cables: own.vlan.cables + own.vlan.shut,
+        });
+        Self {
+            vlans: vlan.into_iter().collect(),
+            letters,
+            ..self
         }
     }
 

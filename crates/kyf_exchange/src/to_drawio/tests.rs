@@ -899,6 +899,16 @@ fn ce_qui_ne_passe_pas_est_dit() {
         assert_eq!(report.count(loss), 1, "{loss:?} : {report:?}");
     }
     assert_eq!(report.count(Loss::PortDetail), 2);
+    // Sans légende, aucun VLAN n'a le numéro d'un autre : le plan les tait, et c'est ce qui se dit.
+    for (vlans, compact) in [(VlanLabels::All, true), (VlanLabels::Hidden, false)] {
+        let quiet = document.clone().with_labels(LabelSettings {
+            vlans,
+            compact,
+            ..LabelSettings::default()
+        });
+        let report = export(&quiet, &Options::default()).report;
+        assert_eq!((report.count(Loss::Vlan), report.count(Loss::VlanOff)), (0, 2));
+    }
     let hidden = document.with_labels(LabelSettings {
         ports: false,
         addresses: false,

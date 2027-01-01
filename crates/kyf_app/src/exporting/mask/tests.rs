@@ -85,7 +85,7 @@ fn les_pages_se_masquent_et_restent_les_memes() {
             .count(),
         3
     );
-    let masked = Mask::new(&before, BOTH).document(&before).unwrap();
+    let masked = Mask::new(&before, BOTH).document(&before, &|| false).unwrap();
     let renamed = Renamed::new(&masked).unwrap();
     let after = &renamed.document;
     let text = format!("{after:?}").to_lowercase();
@@ -148,7 +148,7 @@ fn les_zones_les_notes_et_les_relations_se_masquent() {
         .and_then(|document| document.with_relations(vec![relation]))
         .unwrap();
     let mut mask = Mask::new(&before, BOTH);
-    let masked = mask.document(&before).unwrap();
+    let masked = mask.document(&before, &|| false).unwrap();
     assert_eq!(
         masked.notes()[0].text,
         "Accès par Adresse 1\n\nvoir Équipement 2\n  et rien d'autre"
@@ -196,7 +196,7 @@ fn un_nom_court_ou_courant_ne_se_remplace_pas_ailleurs_et_se_dit() {
         &[("SW", ""), ("Port", ""), ("1", ""), ("Core", "")],
     );
     let mut mask = Mask::new(&document, NAMES);
-    let masked = mask.document(&document).unwrap();
+    let masked = mask.document(&document, &|| false).unwrap();
     assert_eq!(masked.title(), "SWITCH, SW et port 1");
     let names: Vec<&str> = masked.devices().iter().map(|device| &*device.name).collect();
     assert_eq!(
@@ -232,7 +232,7 @@ fn la_meme_valeur_a_le_meme_remplacant() {
         &[("SW", "10.0.0.1/24"), ("sw", "10.0.0.2"), ("PC", "010.0.0.1")],
     );
     let mut mask = Mask::new(&document, BOTH);
-    let masked = mask.document(&document).unwrap();
+    let masked = mask.document(&document, &|| false).unwrap();
     let all: Vec<_> = masked
         .devices()
         .iter()
@@ -662,7 +662,7 @@ fn un_mot_du_catalogue_ne_s_annonce_pas() {
         assert_eq!(mask.text(text), text);
         assert!(mask.left().is_empty(), "{text}");
     }
-    let names: Vec<_> = mask.document(&document).unwrap().devices().to_vec();
+    let names: Vec<_> = mask.document(&document, &|| false).unwrap().devices().to_vec();
     assert!(names.iter().all(|device| device.name.starts_with("Équipement")));
 }
 
@@ -670,7 +670,7 @@ fn un_mot_du_catalogue_ne_s_annonce_pas() {
 fn sans_rien_masquer_le_schema_ne_change_pas() {
     let document = plan("SW  10.0.0.1", &[("SW", "10.0.0.1")]);
     let mut mask = Mask::new(&document, Hidden::default());
-    assert_eq!(mask.document(&document).unwrap(), document);
+    assert_eq!(mask.document(&document, &|| false).unwrap(), document);
 }
 
 /// Un nom d'hôte ou de membre dit l'équipement : il se reconnaît dans les autres textes, et ses adresses aussi.
@@ -695,7 +695,7 @@ fn un_nom_d_hote_vaut_celui_de_son_equipement() {
     devices[1].details = kyf_model::noted(details("hyrax-b", &[]));
     devices[2].details = kyf_model::noted(details("sw-QUOKKA", &[]));
     let before = Document::new("", devices, Vec::new()).unwrap();
-    let after = Mask::new(&before, NAMES).document(&before).unwrap();
+    let after = Mask::new(&before, NAMES).document(&before, &|| false).unwrap();
     let own = |rank: usize| after.devices()[rank].details.as_deref().unwrap();
     assert_eq!(own(0).hostname, "Équipement 1");
     assert_eq!(own(0).notes, "Équipement 1, Équipement 1, membre 2, Équipement 2");
@@ -705,7 +705,9 @@ fn un_nom_d_hote_vaut_celui_de_son_equipement() {
     assert_eq!(own(1).hostname, "Équipement 3");
     assert_eq!(own(2).hostname, "Équipement 1");
     // Sans masquer les noms, rien ne change.
-    let same = Mask::new(&before, ADDRESSES).document(&before).unwrap();
+    let same = Mask::new(&before, ADDRESSES)
+        .document(&before, &|| false)
+        .unwrap();
     assert_eq!(same, before);
 }
 
@@ -725,7 +727,7 @@ fn un_membre_nomme_par_un_nombre_se_signale_ailleurs() {
         });
         let before = Document::new("", devices, Vec::new()).unwrap();
         let mut mask = Mask::new(&before, NAMES);
-        let after = mask.document(&before).unwrap();
+        let after = mask.document(&before, &|| false).unwrap();
         let own = after.devices()[0].details.as_deref().unwrap();
         assert_eq!(own.members[0].name, "Membre 1", "{member}");
         let left: Vec<String> = mask.left().into_iter().map(|left| left.text).collect();
@@ -757,7 +759,7 @@ fn un_detail_masque_reste_dans_sa_borne() {
     details.tags = vec!["Zéa ".repeat(kyf_model::MAX_TAG / 4)];
     devices[0].details = kyf_model::noted(details);
     let before = Document::new("", devices, Vec::new()).unwrap();
-    let after = Mask::new(&before, BOTH).document(&before).unwrap();
+    let after = Mask::new(&before, BOTH).document(&before, &|| false).unwrap();
     assert!(!format!("{after:?}").contains("Zéa"));
     assert!(
         after.devices()[0]

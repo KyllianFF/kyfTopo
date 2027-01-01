@@ -8,6 +8,7 @@
 //! trop vaut mieux qu'un silence ; mais un avis qui revient à chaque export ne se lit plus : un mot du catalogue ne s'annonce pas. Un nom
 //! collé se lit dans les deux sens : voir `inside`.
 
+use super::{Unmade, going};
 pub use details::{addresses, has_unseen_address};
 use drawn::Drawn;
 use inside::Inside;
@@ -16,6 +17,8 @@ use kyf_model::{
     Aggregate, Device, Document, End, Ignored, Interface, Link, MAX_KIND, MAX_LONG_DETAIL, MAX_NAME,
     MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_TITLE, ModelError, ObjectId, Page, PortVlans, Vlan, one_line, shorten,
 };
+use serials::Serials;
+pub use serials::{Reading, numbers};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
@@ -25,6 +28,7 @@ use written::{Plain, Starts, address_at, folded, humps, like_addresses};
 mod details;
 mod drawn;
 mod inside;
+mod serials;
 mod written;
 
 /// Un nom plus court se trouve dans trop de textes pour y être remplacé.
@@ -112,14 +116,25 @@ impl Hidden {
     }
 }
 
+/// De quelle sorte est une valeur.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Sort {
+    /// Le nom d'un équipement.
+    Name,
+    /// Une adresse.
+    Address,
+    /// Un numéro de série ou d'inventaire.
+    Number,
+}
+
 /// Ce qui ressemble encore à une valeur masquée : un nom trop court ou trop courant pour être remplacé dans un autre texte, un nom pris dans
 /// un mot plus long, une partie de nom, un bout d'adresse. `Debug` ne le montre pas : il n'est que pour l'écran.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Left {
     /// Ce qui se lit.
     pub text: String,
-    /// Vrai si c'est une adresse, faux si c'est un nom.
-    pub is_address: bool,
+    /// Sa sorte.
+    pub sort: Sort,
     /// Dans combien de textes.
     pub count: usize,
     /// L'un d'eux, tel qu'il sera dans le fichier.
@@ -129,7 +144,7 @@ pub struct Left {
 impl std::fmt::Debug for Left {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Left")
-            .field("is_address", &self.is_address)
+            .field("sort", &self.sort)
             .field("count", &self.count)
             .finish_non_exhaustive()
     }
@@ -140,6 +155,7 @@ impl std::fmt::Debug for Left {
 enum Stand {
     Device(usize),
     Address(usize),
+    Number(usize),
 }
 
 impl Stand {
@@ -147,6 +163,7 @@ impl Stand {
         match self {
             Self::Device(rank) => format!("Équipement {rank}"),
             Self::Address(rank) => format!("Adresse {rank}"),
+            Self::Number(rank) => format!("Numéro {rank}"),
         }
     }
 }
@@ -225,7 +242,9 @@ pub struct Mask {
     /// Combien d'adresses ont leur remplaçant.
     ranks: usize,
     /// Ce qui se lit encore, tel qu'il se compare.
-    left: BTreeMap<(bool, String), Left>,
+    left: BTreeMap<(Sort, String), Left>,
+    /// Les numéros de série et d'inventaire, si on les masque aussi.
+    serials: Option<Serials>,
 }
 
 impl Mask {
@@ -249,6 +268,7 @@ impl Mask {
             fields: HashMap::new(),
             ranks: 0,
             left: BTreeMap::new(),
+            serials: None,
         };
         if !hidden.any() {
             return this;
@@ -334,6 +354,11 @@ impl Mask {
         rank
     }
 
+    /// Vrai si l'on masque quelque chose.
+    fn works(&self) -> bool {
+        self.hidden.any() || self.serials.is_some()
+    }
+
     fn next_address(&mut self) -> usize {
         self.ranks += 1;
         self.ranks
@@ -341,7 +366,7 @@ impl Mask {
 
     /// Ce texte, sans ce qui est masqué.
     pub fn text(&mut self, text: &str) -> String {
-        if !self.hidden.any() {
+        if !self.works() {
             return text.to_owned();
         }
         let line = one_line(text);
@@ -363,19 +388,21 @@ impl Mask {
         }
         out.push_str(&line[places[from]..]);
         kept.push((from..folded.len(), is_after_name));
-        let mut seen: HashMap<(bool, String), Range<usize>> = HashMap::new();
+        let mut seen: HashMap<(Sort, String), Range<usize>> = HashMap::new();
         let humps = humps(&line, &places);
         for (range, is_after_name) in &kept {
-            for (is_address, own) in self.rests((&folded, &humps), range, *is_after_name) {
+            let numbers = self.serials.as_ref().map(|own| own.rests(&folded, range));
+            let rests = self.rests((&folded, &humps), range, *is_after_name);
+            for (sort, own) in rests.into_iter().chain(numbers.into_iter().flatten()) {
                 let word: String = folded[own.clone()].iter().collect();
-                seen.entry((is_address, word)).or_insert(own);
+                seen.entry((sort, word)).or_insert(own);
             }
         }
         for (key, own) in seen {
-            let is_address = key.0;
+            let sort = key.0;
             let left = self.left.entry(key).or_insert_with(|| Left {
                 text: line[places[own.start]..places[own.end]].to_owned(),
-                is_address,
+                sort,
                 count: 0,
                 example: out.clone(),
             });
@@ -398,7 +425,13 @@ impl Mask {
             self.addresses.insert(found.address, rank);
             return Some((Stand::Address(rank), found.end, false));
         }
-        word.map(|(stand, end)| (stand, end, true))
+        let number = self.serials.as_ref().and_then(|own| own.word_at(text, at));
+        match (word, number) {
+            (word, Some((stand, end))) if word.is_none_or(|(_, last)| last < end) => {
+                Some((stand, end, false))
+            }
+            (word, _) => word.map(|(stand, end)| (stand, end, true)),
+        }
     }
 
     /// Le plus long mot masqué qui commence là, entier. Écrit comme dans le schéma, il passe devant.
@@ -412,26 +445,26 @@ impl Mask {
         }
     }
 
-    /// Ce qui ressemble encore à une valeur masquée dans cette partie gardée d'un texte, et si c'est une adresse. `humps` : où une majuscule
+    /// Ce qui ressemble encore à un nom ou à une adresse masqués dans cette partie gardée d'un texte. `humps` : où une majuscule
     /// commence un mot.
     fn rests(
         &self,
         (text, humps): (&[char], &[bool]),
         range: &Range<usize>,
         is_after_name: bool,
-    ) -> Vec<(bool, Range<usize>)> {
+    ) -> Vec<(Sort, Range<usize>)> {
         let mut all = Vec::new();
         if self.hidden.addresses {
             let own = like_addresses(&text[range.clone()], &self.starts);
             all.extend(
                 own.into_iter()
-                    .map(|own| (true, own.start + range.start..own.end + range.start)),
+                    .map(|own| (Sort::Address, own.start + range.start..own.end + range.start)),
             );
         }
         // Le reste d'un nom de réseau : « .agence.lan » après « Équipement 1 ».
         let mut at = range.start;
         if is_after_name && let Some(end) = domain_end(&text[..range.end], at) {
-            all.push((false, at..end));
+            all.push((Sort::Name, at..end));
             at = end;
         }
         let text = &text[..range.end];
@@ -474,7 +507,7 @@ impl Mask {
             }
             match found {
                 Some(end) => {
-                    all.push((false, at..end));
+                    all.push((Sort::Name, at..end));
                     at = end;
                 }
                 None => at += 1,
@@ -501,7 +534,7 @@ impl Mask {
         let before = std::mem::take(&mut self.left);
         let is_changed = self.text(text) != text;
         let left = std::mem::replace(&mut self.left, before);
-        is_changed || left.keys().any(|(is_address, _)| *is_address)
+        is_changed || left.keys().any(|(sort, _)| *sort == Sort::Address)
     }
 
     /// Oublie ce qui a été relevé : à appeler avant de relire les seuls textes qui s'écrivent.
@@ -511,18 +544,21 @@ impl Mask {
 
     /// Le schéma, valeurs remplacées. Ses identifiants ne changent pas : voir [`Renamed`].
     ///
+    /// `stops` est demandé entre deux objets : vrai arrête tout.
+    ///
     /// # Errors
-    /// Un schéma déjà presque trop gros, que les remplaçants font déborder.
-    pub fn document(&mut self, document: &Document) -> Result<Document, ModelError> {
-        if !self.hidden.any() {
+    /// [`Unmade::Stopped`], ou un schéma déjà presque trop gros, que les remplaçants font déborder.
+    pub fn document(&mut self, document: &Document, stops: &dyn Fn() -> bool) -> Result<Document, Unmade> {
+        if !self.works() {
             return Ok(document.clone());
         }
         let title = shorten(&self.text(document.title()), MAX_TITLE).0;
-        let description = self.lines(document.description(), MAX_LONG_DETAIL);
+        let description = self.replacing(|own| own.lines(document.description(), MAX_LONG_DETAIL));
         let mut ignored = document.ignored().to_vec();
         self.ignored(&mut ignored);
         let mut devices = document.devices().to_vec();
         for device in &mut devices {
+            going(stops)?;
             self.device(device);
         }
         let mut groups = document.aggregates().to_vec();
@@ -558,6 +594,7 @@ impl Mask {
         }
         let mut links = document.links().to_vec();
         for link in &mut links {
+            going(stops)?;
             let Link {
                 details,
                 id: _,
@@ -584,7 +621,8 @@ impl Mask {
             description,
             ignored,
         };
-        made(document, about, pages, (devices, links), groups, vlans, drawn)
+        going(stops)?;
+        made(document, about, pages, (devices, links), groups, vlans, drawn).map_err(Unmade::Model)
     }
 
     fn device(&mut self, device: &mut Device) {
@@ -663,7 +701,7 @@ impl Renamed {
     /// Le même schéma, avec des identifiants neufs : ils viennent parfois d'un nom, et un fichier de kyfTopo les écrit.
     ///
     /// # Errors
-    /// Comme [`Mask::document`].
+    /// Comme [`Document::paged`].
     pub fn new(document: &Document) -> Result<Self, ModelError> {
         let (mut devices, mut links) = (document.devices().to_vec(), document.links().to_vec());
         let (mut groups, mut vlans) = (document.aggregates().to_vec(), document.vlans().to_vec());

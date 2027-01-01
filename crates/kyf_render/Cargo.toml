@@ -17,3 +17,6 @@ kyf_catalog.workspace = true
 base64.workspace = true
 resvg = { workspace = true, features = ["text"] }
 png.workspace = true
+# Réduire les polices jointes à un PDF aux signes employés, et compresser ses feuilles.
+skrifa.workspace = true
+flate2.workspace = true

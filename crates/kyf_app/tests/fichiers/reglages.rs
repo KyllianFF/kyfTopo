@@ -4,6 +4,7 @@ use crate::faux_disque::{Breakdown, FakeDisk, When};
 use crate::fils::Folder;
 use kyf_app::display::Level;
 use kyf_app::exporting::mask::Hidden;
+use kyf_app::exporting::sheets::{MAX_FIELD, Paper, Sheets};
 use kyf_app::file_texts::Moment;
 use kyf_app::files::{ShelfDesk, ShelfJob};
 use kyf_app::model::CableShape;
@@ -75,6 +76,16 @@ fn chaque_reglage_se_garde_et_se_relit() {
         names: false,
         addresses: true,
     };
+    // Le titre, la date et les pages ne valent que pour un schéma.
+    let sheets = Sheets {
+        paper: Paper::A3,
+        has_block: false,
+        has_legend: false,
+        apart: [2].into(),
+        title: "Titre d'essai".to_owned(),
+        author: "Service d'essai".to_owned(),
+        date: "01/01/2027".to_owned(),
+    };
     let disk = FakeDisk::default();
     let mut expected = Settings::default();
     for change in [
@@ -88,17 +99,21 @@ fn chaque_reglage_se_garde_et_se_relit() {
         Change::Folder(Some(folder.clone())),
         Change::KeptVersions(200),
         Change::Hidden(hidden),
+        Change::Sheets(sheets.clone()),
     ] {
         assert!(file().keep(&disk, &change), "{change:?}");
         expected.apply(&change);
         assert_eq!(file().read(&disk), expected, "{change:?}");
     }
     assert_eq!(expected.hidden, hidden);
+    assert!(expected.sheets == sheets.kept() && expected.sheets.author == sheets.author);
+    assert!(file().keep(&disk, &Change::Sheets(Sheets::default())));
     // Revenir au dossier de toujours ne laisse pas son chemin dans le fichier.
     assert!(file().keep(&disk, &Change::Folder(None)));
     assert!(file().read(&disk).folder.is_none());
     assert!(!written(&disk).to_string().contains("essai"));
-    let traced = format!("{expected:?} {:?}", Change::Folder(Some(folder)));
+    let changes = [Change::Folder(Some(folder)), Change::Sheets(sheets)];
+    let traced = format!("{expected:?} {changes:?}");
     assert!(!traced.contains("essai"), "{traced}");
 }
 
@@ -109,6 +124,7 @@ fn une_valeur_impossible_vaut_celle_de_depart() {
     let odd = json!({
         "version": 1, "theme": "dark", "textSize": 1_000, "animations": 3, "showGrid": "non", "snap": null,
         "cables": "ronds", "labels": [], "folder": "ailleurs",
+        "sheetPaper": "a0", "sheetBlock": 1, "sheetLegend": "oui", "sheetAuthor": ["moi"],
     });
     disk.put(FILE, odd.to_string().as_bytes());
     let expected = Settings {
@@ -116,6 +132,11 @@ fn une_valeur_impossible_vaut_celle_de_depart() {
         ..Settings::default()
     };
     assert_eq!(file().read(&disk), expected);
+    // Un auteur trop long, ou sur plusieurs lignes, tient dans son champ.
+    let long = json!({ "version": 1, "sheetAuthor": format!("a\nb{}", "é".repeat(5_000)) });
+    disk.put(FILE, long.to_string().as_bytes());
+    let author = file().read(&disk).sheets.author;
+    assert!(author.chars().count() <= MAX_FIELD && !author.contains('\n') && author.starts_with("a b"));
 }
 
 /// Un choix de confidentialité perdu se dit, et tout se masque jusqu'au choix suivant, même d'un lancement à l'autre. De même, le plus de

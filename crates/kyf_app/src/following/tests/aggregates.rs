@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::exporting::mask::Hidden;
-use crate::exporting::{Backdrop, Format, Sight, Subject, Wish, make};
+use crate::exporting::{Format, Sight, Subject, Wish, make};
 use crate::session::Session;
 use kyf_scene::Shape;
 
@@ -112,13 +112,14 @@ fn un_export_dit_aussi_les_ports_coupes_d_un_agregat() {
         let document = bundle(2, ["t 30", "t 30"], [true, true], &[(1, cable)], SWITCHES);
         for is_hidden in [false, true] {
             let wish = Wish {
-                format: Format::Svg,
-                backdrop: Backdrop::Light,
-                hidden: Hidden {
-                    names: is_hidden,
-                    addresses: is_hidden,
-                },
                 following: Some(vlan(30)),
+                ..Wish::new(
+                    Format::Svg,
+                    Hidden {
+                        names: is_hidden,
+                        addresses: is_hidden,
+                    },
+                )
             };
             let subject = Subject {
                 saving: Session::new(document.clone()).saving(),
