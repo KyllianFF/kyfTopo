@@ -1,6 +1,6 @@
 use super::*;
-use crate::drawio::Level;
 use crate::drawio::cells::Area;
+use crate::drawio::{Level, OnePage};
 use kyf_model::{CableShape, Device, DeviceSize, Document, LineStyle, Medium, PortMode, Position, Speed};
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -185,13 +185,13 @@ fn page(shapes: &[String], glues: &[String]) -> String {
     format!("<Shapes>{shapes}</Shapes><Connects>{glues}</Connects>")
 }
 
-fn one(bytes: &[u8]) -> Page {
+fn one(bytes: &[u8]) -> OnePage {
     let import = read(bytes).unwrap_or_else(|error| panic!("{error}"));
-    let [page] = <[_; 1]>::try_from(import.pages).unwrap();
+    let [page] = <[_; 1]>::try_from(import.split()).unwrap();
     page
 }
 
-fn read_page(shapes: &[String], glues: &[String]) -> Page {
+fn read_page(shapes: &[String], glues: &[String]) -> OnePage {
     one(&drawing("", &page(shapes, glues)))
 }
 
@@ -220,7 +220,8 @@ fn at(x: f64, y: f64) -> Position {
 fn le_siege_se_lit() {
     let import = read(&with(&[])).unwrap();
     assert_eq!(import.apart.count(Reason::BackgroundPage), 1);
-    let [page] = import.pages.as_slice() else { panic!() };
+    let pages = import.split();
+    let [page] = pages.as_slice() else { panic!() };
     assert_eq!(page.name, "Siège");
     let devices = page.document.devices();
     let said: Vec<_> = devices
@@ -258,19 +259,67 @@ fn le_siege_se_lit() {
         counts,
         [
             (Reason::Arrow, 1),
-            (Reason::FreeText, 1),
             (Reason::Hidden, 1),
             (Reason::LooseCable, 1),
             (Reason::Properties, 1),
-            (Reason::Zone, 1),
         ]
     );
+    // Le cadre et le texte libre sont repris.
+    assert_eq!((page.document.areas().len(), page.document.notes().len()), (1, 1));
     // Le nom d'une donnée est cité, jamais sa valeur.
     let data = page.report.note(Reason::Properties).unwrap();
     assert_eq!(data.items[0].text, "Serial Number");
     assert!(!format!("{:?}", page.report).contains("TEMOIN"));
     let [unsure] = page.report.unsure() else { panic!() };
     assert_eq!((&*unsure.name, unsure.kind), ("rectangle", "generique"));
+}
+
+/// Trois pages ordinaires et une d'arrière-plan : un seul schéma, sans celle du fond. Celle qui ne se lit pas est nommée.
+#[test]
+fn les_pages_font_un_seul_schema() {
+    let several = |changes: &[(&str, &str)]| {
+        let listed = SIEGE[11].1.replace(
+            "</Pages>",
+            r#"<Page ID="7" Name="Étage"><PageSheet><Cell N="PageHeight" V="8.5"/></PageSheet><Rel r:id="rId3"/></Page>
+               <Page ID="8" Name="Cave"><PageSheet/><Rel r:id="rId4"/></Page></Pages>"#,
+        );
+        let link = |id: usize| {
+            format!(
+                r#"<Relationship Id="rId{id}" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page{id}.xml"/>"#
+            )
+        };
+        let links = SIEGE[12]
+            .1
+            .replace("</Relationships>", &(link(3) + &link(4) + "</Relationships>"));
+        let mut all = vec![(SIEGE[11].0, &*listed), (SIEGE[12].0, &*links)];
+        all.extend(changes);
+        read(&with(&all)).unwrap()
+    };
+    let (floor, cellar) = ("visio/pages/page3.xml", "visio/pages/page4.xml");
+    let page = page(&[shape(1, SWITCH, 2.0, 3.0, "SW-9", "")], &[]);
+    let page = format!(
+        "<PageContents xmlns=\"http://schemas.microsoft.com/office/visio/2012/main\">{page}</PageContents>"
+    );
+    let import = several(&[(floor, &page), (cellar, &page)]);
+    let document = &import.document;
+    let names: Vec<_> = document.pages().iter().map(|page| &*page.name).collect();
+    assert_eq!(names, ["Siège", "Étage", "Cave"]);
+    assert_eq!(document.devices().len(), 6);
+    assert_eq!(document.on_page(2).devices()[0].name, "SW-9");
+    assert!(*document.explicit() == **document);
+    assert_eq!(import.apart.count(Reason::BackgroundPage), 1);
+
+    // Son fichier manque, ou n'est pas du XML.
+    for broken in [
+        &[(floor, &*page)][..],
+        &[(floor, &page), (cellar, "<PageContents>")],
+    ] {
+        let import = several(broken);
+        let names: Vec<_> = import.pages.iter().map(|page| &*page.name).collect();
+        assert_eq!(names, ["Siège", "Étage"]);
+        let note = import.apart.note(Reason::UnreadPage).unwrap();
+        assert_eq!((note.count, &*note.items[0].text), (1, "Cave"));
+    }
 }
 
 #[test]
@@ -285,7 +334,7 @@ fn un_maitre_inconnu_au_bout_d_un_cable_est_generique_et_compte() {
     };
     let page = drawing("Accueil");
     assert!(names(&page.document).contains(&("Accueil", "generique")));
-    let doubts = |page: &Page| -> Vec<(String, &str)> {
+    let doubts = |page: &OnePage| -> Vec<(String, &str)> {
         let unsure = page.report.unsure().iter();
         unsure.map(|one| (one.name.clone(), one.kind)).collect()
     };
@@ -401,7 +450,7 @@ fn l_etiquette_d_un_cable_dit_son_bout_ou_son_milieu() {
         ];
         read_page(&shapes, &[glue(3, 1, 2)])
     };
-    let ports = |page: &Page| -> Vec<usize> {
+    let ports = |page: &OnePage| -> Vec<usize> {
         let devices = page.document.devices().iter();
         devices
             .map(|one| {
@@ -601,7 +650,11 @@ fn un_cadre_qui_donne_son_nom_reste_une_zone() {
         &[],
     );
     assert_eq!(names(&page.document), [("Baie 3", "switch")]);
-    assert_eq!(counts(&page.report), [(Reason::Grouping, 1), (Reason::Zone, 1)]);
+    assert_eq!(counts(&page.report), [(Reason::Grouping, 1)]);
+    let [area] = page.document.areas() else {
+        panic!("{:?}", page.report);
+    };
+    assert_eq!((&*area.name, area.size.width), ("Baie 3", 288.0));
 }
 
 /// Le rectangle titré d'une icône faite à la main a la taille de son groupe, aux arrondis près : c'est sa plaque, pas un cadre.
@@ -755,7 +808,7 @@ fn rien_ne_manque_et_rien_ne_compte_deux_fois() {
             notes.filter(|note| note.reason.level() == Level::Left && note.reason != Reason::CableText);
         let items: Vec<_> = notes.flat_map(|note| &note.items).collect();
         let zones = page.report.note(Reason::Zone).map_or(&[][..], |note| &note.items);
-        let devices = page.document.devices();
+        let (devices, areas) = (page.document.devices(), page.document.areas());
         for &rank in &others {
             let (place, text) = (center(rank), format!("Forme {}", rank + 1));
             let is_here = |device: &&Device| is_near(device.position, place);
@@ -764,8 +817,9 @@ fn rien_ne_manque_et_rien_ne_compte_deux_fois() {
                 let half = at(area.width / 2.0, area.height / 2.0);
                 is_near(at(area.corner.x + half.x, area.corner.y + half.y), place)
             };
-            let as_left = items.iter().filter(|item| item.area.is_some_and(is_left)).count();
-            let as_zone = zones.iter().filter(|item| item.area.is_some_and(is_left)).count();
+            let as_area = areas.iter().filter(|area| is_near(area.position, place)).count();
+            let as_left = items.iter().filter(|item| item.area.is_some_and(is_left)).count() + as_area;
+            let as_zone = zones.iter().filter(|item| item.area.is_some_and(is_left)).count() + as_area;
             // Un rectangle d'un pouce ne peut entourer qu'une image, d'un cinquième de pouce, quand elle devient un équipement.
             let is_around = |other: &usize| {
                 let (inside, room) = (center(*other), 0.4 * 96.0 + 0.01);
@@ -896,5 +950,5 @@ fn un_dessin_repris_s_ecrit_pour_draw_io() {
     let options = crate::to_drawio::Options::default();
     let export = crate::to_drawio::write(&page.document, &layout, &options).unwrap();
     let again = drawio::read(export.text.as_bytes()).unwrap();
-    assert_eq!(names(&again.pages[0].document), names(&page.document));
+    assert_eq!(names(&again.split()[0].document), names(&page.document));
 }

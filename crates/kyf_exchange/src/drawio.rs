@@ -1,8 +1,9 @@
 //! Lire un fichier draw.io : `.drawio` ou `.xml`, pages en clair ou compressées.
 //!
-//! Chaque page devient un schéma à part : un document n'en a qu'une. Sont repris les équipements (type, nom, place, taille, adresse), et
-//! les câbles entre deux d'entre eux (forme, coudes, support, débit), avec leurs ports et leurs VLAN quand le texte les dit sans doute.
-//! Tout le reste est dans un [`Report`]. Un câble sans équipement à chaque bout est compté, jamais complété.
+//! Le fichier devient un seul schéma, avec toutes ses pages. Sont repris les équipements (type, nom, place, taille, adresse), et les
+//! câbles entre deux d'entre eux (forme, coudes, support, débit), avec leurs ports et leurs VLAN quand le texte les dit sans doute ; puis
+//! les cadres qui en rangent d'autres, devenus des zones, et les textes libres. Tout le reste est dans un [`Report`]. Un câble sans
+//! équipement à chaque bout est compté, jamais complété. Une page qui ne se lit pas est nommée, et les autres sont reprises.
 //!
 //! Le fichier n'est pas fiable. Il se lit en mémoire, sans rien ouvrir d'autre : ni image, ni lien, ni entité, ni page voisine.
 
@@ -12,14 +13,17 @@ pub(crate) mod page;
 mod report;
 pub(crate) mod shapes;
 pub(crate) mod text;
+mod whole;
 pub(crate) mod xml;
 
 pub use cells::Area;
 pub use report::{Detailed, Item, Level, MAX_ITEMS, Note, Reason, Report, Taken, UnsureShape};
 
 use cells::Cells;
-use kyf_model::{Counted, Document, ModelError, shorten};
+use kyf_model::{Counted, Document, ModelError, ObjectId, shorten};
 use std::fmt;
+use std::sync::Arc;
+pub(crate) use whole::Gathered;
 use xml::Budget;
 pub(crate) use xml::MAX_ELEMENTS;
 
@@ -33,43 +37,69 @@ pub(crate) const MAX_PAGE_NAME: usize = 80;
 /// Un fichier lu.
 #[derive(Clone, Debug)]
 pub struct Import {
-    /// Ses pages, dans l'ordre du fichier. Une page vide y est aussi.
+    /// Le schéma, avec toutes ses pages.
+    pub document: Arc<Document>,
+    /// Le compte rendu de chacune, dans le même ordre. Une page vide y est aussi ; une page qui ne se lit pas est dans `apart`.
     pub pages: Vec<Page>,
+    /// Ce qui se dit d'objets dessinés sur plusieurs pages.
+    pub shared: Vec<Shared>,
     /// Ce qui reste dans le fichier sans être à une page.
     pub apart: Report,
 }
 
 impl Import {
-    /// Ce qui est repris, toutes pages réunies.
+    /// Ce qui est repris, toutes pages réunies. Un objet de plusieurs pages compte une fois.
     pub fn taken(&self) -> Taken {
-        let mut all = Taken::default();
-        for page in &self.pages {
-            let own = page.report.taken;
-            all.devices += own.devices;
-            all.links += own.links;
-            all.ports += own.ports;
-            all.addresses += own.addresses;
-            all.port_vlans += own.port_vlans;
-            all.vlans += own.vlans;
-        }
-        all
+        Taken::of(&self.document)
     }
 
     /// Combien d'objets pour une raison, dans tout le fichier.
     pub fn count(&self, reason: Reason) -> usize {
-        let pages = self.pages.iter().map(|page| page.report.count(reason));
-        pages.sum::<usize>() + self.apart.count(reason)
+        let pages = self.pages.iter().map(|page| &page.report);
+        let shared = self.shared.iter().map(|shared| &shared.report);
+        let reports = pages.chain(shared).chain([&self.apart]);
+        reports.map(|report| report.count(reason)).sum()
+    }
+
+    /// Chaque page comme un schéma à part, avec son compte rendu : pour les essais qui n'en regardent qu'une.
+    #[cfg(test)]
+    pub(crate) fn split(&self) -> Vec<OnePage> {
+        let pages = self.pages.iter().enumerate();
+        let pages = pages.map(|(rank, page)| OnePage {
+            name: page.name.clone(),
+            document: Arc::unwrap_or_clone(self.document.on_page(rank)),
+            report: page.report.clone(),
+        });
+        pages.collect()
     }
 }
 
-/// Une page, devenue un schéma. Un identifiant ne sert qu'une fois dans tout le fichier : deux pages peuvent se réunir.
+/// Une page vue comme un schéma.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct OnePage {
+    pub name: String,
+    pub document: Document,
+    pub report: Report,
+}
+
+/// Une page du schéma.
 #[derive(Clone, Debug)]
 pub struct Page {
     /// Son nom, « Page 2 » si le fichier n'en donne pas.
     pub name: String,
-    /// Son schéma.
-    pub document: Document,
     /// Ce qui en est repris, et ce qui ne l'est pas.
+    pub report: Report,
+    /// Les VLAN que cette page nomme. Vide si le fichier les donne pour toutes.
+    pub vlans: Vec<ObjectId>,
+}
+
+/// Le compte rendu d'objets qui sont tous sur les mêmes pages, plus d'une.
+#[derive(Clone, Debug)]
+pub struct Shared {
+    /// Leurs pages, par leurs rangs, dans l'ordre.
+    pub pages: Vec<usize>,
+    /// Ce qui en est repris à peu près, ou laissé.
     pub report: Report,
 }
 
@@ -180,7 +210,7 @@ impl std::error::Error for ImportError {}
 /// Lit un fichier draw.io.
 ///
 /// # Errors
-/// Un fichier trop gros, illisible, abîmé, piégé, ou qui n'est pas un dessin de draw.io.
+/// Un fichier trop gros, illisible, piégé, ou qui n'est pas un dessin de draw.io ; ou dont aucune page ne se lit.
 pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
     read_with(bytes, |_| true)
 }
@@ -219,7 +249,7 @@ pub fn read_with(bytes: &[u8], mut watch: impl FnMut(&Progress) -> bool) -> Resu
     }
 
     let mut left = page::Left::default();
-    let mut pages = Vec::with_capacity(sheets.len());
+    let mut all = Gathered::default();
     let mut shapes = 0;
     for (rank, sheet) in sheets.iter().enumerate() {
         let number = rank + 1;
@@ -238,38 +268,56 @@ pub fn read_with(bytes: &[u8], mut watch: impl FnMut(&Progress) -> bool) -> Resu
         if !watch(&progress) {
             return Err(ImportError::Stopped);
         }
-        let name = progress.name.clone();
         let mut watch = || watch(&progress);
-        let is_model = |node: &roxmltree::Node| node.has_tag_name("mxGraphModel");
-        let own = if is_model(sheet) {
-            Some(*sheet)
-        } else {
-            sheet.children().find(is_model)
-        };
-        let page = match own {
-            Some(model) => page::read(model, number, name, &mut left, &mut shapes, &mut watch)?,
-            None => {
-                // Le texte peut être coupé en morceaux par un commentaire.
-                let texts = sheet.children().filter(|node| node.is_text());
-                let packed: String = texts.filter_map(|node| node.text()).collect();
-                let xml = if packed.trim().is_empty() {
-                    // Une page jamais touchée.
-                    "<mxGraphModel><root/></mxGraphModel>".to_owned()
-                } else {
-                    budget.unpack(&packed, number)?
-                };
-                let inner = budget.parse(&xml, Some(number))?;
-                let model = Some(inner.root_element()).filter(is_model);
-                let model = model.ok_or(ImportError::BrokenPage(number))?;
-                page::read(model, number, name, &mut left, &mut shapes, &mut watch)?
-            }
-        };
-        pages.push(page);
+        match read_page(
+            *sheet,
+            number,
+            &progress.name,
+            &mut budget,
+            &mut left,
+            &mut shapes,
+            &mut watch,
+        ) {
+            Ok(page) => all.add(number, page),
+            Err(error) => all.skip(progress.name.clone(), error)?,
+        }
     }
-    Ok(Import {
-        pages,
-        apart: Report::default(),
-    })
+    all.finish(Report::default())
+}
+
+/// Lit une page, en clair ou compressée.
+fn read_page(
+    sheet: roxmltree::Node,
+    number: usize,
+    name: &str,
+    budget: &mut Budget,
+    left: &mut page::Left,
+    shapes: &mut usize,
+    watch: &mut dyn FnMut() -> bool,
+) -> Result<page::Read, ImportError> {
+    let is_model = |node: &roxmltree::Node| node.has_tag_name("mxGraphModel");
+    let name = name.to_owned();
+    let own = if is_model(&sheet) {
+        Some(sheet)
+    } else {
+        sheet.children().find(is_model)
+    };
+    if let Some(model) = own {
+        return page::read(model, number, name, left, shapes, watch);
+    }
+    // Le texte peut être coupé en morceaux par un commentaire.
+    let texts = sheet.children().filter(|node| node.is_text());
+    let packed: String = texts.filter_map(|node| node.text()).collect();
+    let xml = if packed.trim().is_empty() {
+        // Une page jamais touchée.
+        "<mxGraphModel><root/></mxGraphModel>".to_owned()
+    } else {
+        budget.unpack(&packed, number)?
+    };
+    let inner = budget.parse(&xml, Some(number))?;
+    let model = Some(inner.root_element()).filter(is_model);
+    let model = model.ok_or(ImportError::BrokenPage(number))?;
+    page::read(model, number, name, left, shapes, watch)
 }
 
 /// Les cellules d'une page.

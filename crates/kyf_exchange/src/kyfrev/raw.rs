@@ -4,8 +4,9 @@
 //! n'est que compté ne coûte aucune mémoire, et une liste ne garde que ses premiers éléments.
 
 use super::MAX_PAGES;
+use super::details::{Properties, RawMember, Said, SaidList};
 use super::labels::{Ports, RawDisplay, RawVlan, RawVlans, placed};
-use kyf_model::{MAX_MEMBERS, MAX_OBJECTS, MAX_VLANS, MAX_WAYPOINTS};
+use kyf_model::{MAX_MEMBERS, MAX_OBJECTS, MAX_STACK, MAX_TAGS, MAX_VLANS, MAX_WAYPOINTS};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{
     Deserialize, Deserializer, Error, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor,
@@ -18,6 +19,8 @@ pub struct Raw {
     pub format: Option<u64>,
     pub version: Option<u64>,
     pub titre: Option<String>,
+    #[serde(default)]
+    pub description: Said,
     #[serde(default)]
     pub pages: List<RawPage>,
     #[serde(default)]
@@ -35,9 +38,9 @@ pub struct Raw {
     #[serde(default)]
     pub agregats: List<RawAggregate>,
     #[serde(default)]
-    pub groupes: Count,
+    pub groupes: Loose<List<Loose<RawDrawn>>>,
     #[serde(default)]
-    pub annotations: Count,
+    pub annotations: Loose<List<Loose<RawDrawn>>>,
     #[serde(default)]
     pub ensembles: Count,
     #[serde(default)]
@@ -95,7 +98,7 @@ pub struct RawPage {
     pub nom: Loose<Box<str>>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 pub struct RawDevice {
     pub id: Option<String>,
     #[serde(rename = "type")]
@@ -122,6 +125,84 @@ pub struct RawDevice {
     pub x: Option<f64>,
     /// Format 1.
     pub y: Option<f64>,
+    #[serde(default)]
+    pub description: Said,
+    #[serde(default, rename = "nomHote")]
+    pub hostname: Said,
+    #[serde(default)]
+    pub fabricant: Said,
+    #[serde(default)]
+    pub reference: Said,
+    #[serde(default)]
+    pub serie: Said,
+    #[serde(default)]
+    pub inventaire: Said,
+    #[serde(default)]
+    pub role: Said,
+    #[serde(default)]
+    pub site: Said,
+    #[serde(default)]
+    pub salle: Said,
+    #[serde(default)]
+    pub baie: Said,
+    #[serde(default, rename = "positionRack")]
+    pub rack_unit: Said,
+    #[serde(default)]
+    pub statut: Loose<Box<str>>,
+    #[serde(default)]
+    pub criticite: Loose<Box<str>>,
+    #[serde(default)]
+    pub systeme: Said,
+    #[serde(default)]
+    pub contact: Said,
+    #[serde(default)]
+    pub tags: SaidList<MAX_TAGS>,
+    #[serde(default)]
+    pub notes: Said,
+    #[serde(default)]
+    pub documentation: Said,
+    #[serde(default)]
+    pub garantie: Said,
+    #[serde(default)]
+    pub passerelle: Said,
+    #[serde(default)]
+    pub dns: Said,
+    #[serde(default)]
+    pub vrf: Said,
+    #[serde(default)]
+    pub proprietes: Loose<Properties>,
+    #[serde(default)]
+    pub membres: Loose<List<Loose<RawMember>, MAX_STACK>>,
+}
+
+/// Une zone, une note ou une forme.
+#[derive(Default, serde::Deserialize)]
+pub struct RawDrawn {
+    #[serde(default)]
+    pub id: Loose<Box<str>>,
+    #[serde(default)]
+    pub page: Loose<Box<str>>,
+    #[serde(default)]
+    pub genre: Loose<Box<str>>,
+    #[serde(default)]
+    pub forme: Loose<Box<str>>,
+    #[serde(default)]
+    pub nom: Said,
+    #[serde(default)]
+    pub texte: Said,
+    /// Son coin en haut à gauche.
+    #[serde(default)]
+    pub position: Loose<RawWaypoint>,
+    #[serde(default)]
+    pub largeur: Loose<f64>,
+    #[serde(default)]
+    pub hauteur: Loose<f64>,
+    #[serde(default)]
+    pub angle: Loose<f64>,
+    #[serde(default)]
+    pub couleur: Loose<Box<str>>,
+    #[serde(default)]
+    pub verrou: Loose<bool>,
 }
 
 #[derive(Clone, Copy, Default, serde::Deserialize)]
@@ -174,7 +255,7 @@ pub struct RawPresence {
     pub position: RawPoint,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 pub struct RawLink {
     pub id: Option<String>,
     pub a: Option<RawEnd>,
@@ -225,6 +306,20 @@ pub struct RawLink {
     pub libelle: Loose<Box<str>>,
     /// Format 1.
     pub coude: Option<RawPoint>,
+    #[serde(default, rename = "longueurM")]
+    pub length: Loose<f64>,
+    #[serde(default)]
+    pub categorie: Said,
+    #[serde(default)]
+    pub technologie: Said,
+    #[serde(default, rename = "supportPerso")]
+    pub medium: Said,
+    #[serde(default)]
+    pub description: Said,
+    #[serde(default)]
+    pub statut: Loose<Box<str>>,
+    #[serde(default)]
+    pub notes: Said,
 }
 
 #[derive(serde::Deserialize)]

@@ -1,8 +1,8 @@
 # 14. Lire un dessin Visio : les mêmes règles que pour draw.io
 
-**Statut :** accepté, 31 décembre 2026. « Importer un schéma… » s'en sert. **Aucun vrai fichier de Visio n'a encore été lu.**
+**Statut :** accepté, 31 décembre 2026. Revu le 1er janvier 2027 : un dessin donne un seul schéma, avec toutes ses pages. « Importer un schéma… » s'en sert. **Aucun vrai fichier de Visio n'a encore été lu.**
 
-**Décision.** `kyf_exchange::visio` lit un fichier `.vsdx` en mémoire et en fait des schémas, une page à la fois. Il ne fait que mettre à plat ce que Visio range à sa façon : archive, maîtres, groupes, unités. Tout le reste est le lecteur de draw.io (décision 12) : ce qui devient un équipement, les câbles, les textes, les bornes, le budget de travail et le compte rendu. Une règle changée d'un côté l'est de l'autre, et les essais de draw.io n'ont pas bougé.
+**Décision.** `kyf_exchange::visio` lit un fichier `.vsdx` en mémoire et en fait un schéma, avec toutes ses pages. Il ne fait que mettre à plat ce que Visio range à sa façon : archive, maîtres, groupes, unités. Tout le reste est le lecteur de draw.io (décision 12) : ce qui devient un équipement, les câbles, les textes, les bornes, le budget de travail et le compte rendu. Une règle changée d'un côté l'est de l'autre, et les essais de draw.io n'ont pas bougé.
 
 **Ce que Visio dit autrement**
 
@@ -22,7 +22,8 @@
 | Texte d'un câble | Il parle d'un bout s'il est dans le premier ou le dernier quart du tracé, sinon du câble |
 | Pont au-dessus d'un autre câble, coin arrondi | Retiré du tracé : ce n'est pas un coude |
 | Poignées d'un réseau en barre ou en anneau | Comptées : ce ne sont pas des câbles |
-| Pages d'arrière-plan | Laissées et comptées |
+| Pages d'arrière-plan | Laissées et comptées : elles ne deviennent pas des pages |
+| Page dont le fichier manque ou est abîmé | Laissée et nommée ; les autres sont reprises |
 | Rotation d'un équipement | Non reprise |
 | Données de forme | L'adresse et le nom sont repris s'ils se lisent. Les autres : leur nom, jamais leur valeur |
 

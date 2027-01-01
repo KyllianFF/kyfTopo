@@ -17,7 +17,7 @@ use eframe::egui::{
 use kyf_app::catalog::{self, GENERIC};
 use kyf_app::file_texts::Clock;
 use kyf_app::import::{self, Draft, Kept, Program, Reading, Refused, Seen, Source, Stop, texts};
-use kyf_app::session::Insets;
+use kyf_app::session::{Insets, Session};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -698,9 +698,8 @@ impl Watch {
         };
         let wanted = kyf_scene::Point::new(rect.width().into(), rect.height().into());
         let has_room = draft
-            .pages()
-            .get(page)
-            .is_some_and(|page| page.session().size() == wanted);
+            .session(page)
+            .is_some_and(|session| session.size() == wanted);
         if !is_reached || !has_room {
             self.reach(draft, rect.size());
         }
@@ -941,7 +940,7 @@ impl Report<'_> {
             node.widget_info(|| WidgetInfo::labeled(Role::Image, true, &spoken));
             clip_node(ui, &node);
             if ui.is_rect_visible(rect) {
-                self.pictures.paint(ui.painter(), rect, page.session());
+                self.picture(ui.painter(), rect, draft.session(0));
                 let line = Stroke::new(1.0, palette.border);
                 ui.painter().rect_stroke(rect, 0, line, StrokeKind::Inside);
             }
@@ -963,7 +962,7 @@ impl Report<'_> {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (rank, page) in draft.pages().iter().enumerate() {
-                if self.page(ui, page, rank, is_narrow) {
+                if self.page(ui, page, draft.session(rank), rank, is_narrow) {
                     ticked = Some((rank, !page.is_kept()));
                 }
             }
@@ -974,24 +973,23 @@ impl Report<'_> {
     }
 
     /// Une page : sa case, son aperçu, son nom et ses comptes. Vrai si l'on vient de la cocher ou de la décocher.
-    fn page(&mut self, ui: &mut Ui, page: &import::Page, rank: usize, is_narrow: bool) -> bool {
+    fn page(
+        &mut self,
+        ui: &mut Ui,
+        page: &import::Page,
+        session: Option<&Session>,
+        rank: usize,
+        is_narrow: bool,
+    ) -> bool {
         let palette = self.palette;
-        let is_on = page.has_devices();
         let picture = if is_narrow { PICTURE * 0.75 } else { PICTURE };
         let size = vec2(ui.available_width(), picture.y + 2.0 * PAD.y);
-        let sense = if is_on { Sense::click() } else { Sense::hover() };
         // Un nom à elle : le clavier y reste quand « Tout cocher » apparaît au-dessus.
         let (_, rect) = ui.allocate_space(size);
-        let response = ui.interact(rect, ui.scope_id().with(("page", rank)), sense);
+        let response = ui.interact(rect, ui.scope_id().with(("page", rank)), Sense::click());
         let holds = texts::holds(page);
         let spoken = format!("{}, {holds}", page.name);
-        response.widget_info(|| {
-            if is_on {
-                WidgetInfo::selected(Role::CheckBox, true, page.is_kept(), &spoken)
-            } else {
-                WidgetInfo::labeled(Role::Label, true, &spoken)
-            }
-        });
+        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, page.is_kept(), &spoken));
         clip_node(ui, &response);
         into_view(&response);
         if !ui.is_rect_visible(rect) {
@@ -1006,29 +1004,21 @@ impl Report<'_> {
         };
         let border = Stroke::new(1.0, palette.border);
         painter.rect(frame, 0, palette.field, border, StrokeKind::Inside);
-        let (ink, second) = if is_on {
-            (palette.ink, palette.second)
-        } else {
-            (palette.second, palette.second)
-        };
         let middle = rect.center().y;
         let square = Rect::from_center_size(pos2(rect.left() + PAD.x + 9.0, middle), vec2(18.0, 18.0));
-        // Une page sans équipement ne se garde pas : elle n'a pas de case.
-        if is_on {
-            let edge = Stroke::new(if response.hovered() { 2.0 } else { 1.0 }, ink);
-            let fill = if page.is_kept() {
-                palette.ink
-            } else {
-                palette.field
-            };
-            painter.rect(square, RADIUS_TOUCH, fill, edge, StrokeKind::Inside);
-        }
+        let edge = Stroke::new(if response.hovered() { 2.0 } else { 1.0 }, palette.ink);
+        let fill = if page.is_kept() {
+            palette.ink
+        } else {
+            palette.field
+        };
+        painter.rect(square, RADIUS_TOUCH, fill, edge, StrokeKind::Inside);
         if page.is_kept() {
             Glyph::Check.paint_in(&painter, square.center(), 16.0, palette.on_ink);
         }
         let corner = pos2(square.right() + PAD.x, middle - picture.y / 2.0);
         let place = Rect::from_min_size(corner, picture);
-        self.pictures.paint(&painter, place, page.session());
+        self.picture(&painter, place, session);
         painter.rect_stroke(place, 0, Stroke::new(1.0, palette.rule), StrokeKind::Outside);
         let left = place.right() + PAD.x;
         let room = rect.right() - PAD.x - left;
@@ -1037,14 +1027,25 @@ impl Report<'_> {
             job.wrap = egui::text::TextWrapping::truncate_at_width(room);
             painter.layout_job(job)
         };
-        let name = lay(&page.name, strong(TEXT), ink);
-        let holds = lay(&holds, regular(SMALL), second);
+        let name = lay(&page.name, strong(TEXT), palette.ink);
+        let holds = lay(&holds, regular(SMALL), palette.second);
         let top = middle - (name.size().y + 2.0 + holds.size().y) / 2.0;
         let below = name.size().y + 2.0;
-        painter.galley(pos2(left, top), name, ink);
-        painter.galley(pos2(left, top + below), holds, second);
+        painter.galley(pos2(left, top), name, palette.ink);
+        painter.galley(pos2(left, top + below), holds, palette.second);
         focus_ring(ui, &response, rect.shrink(2.0), palette);
-        response.clicked() && is_on
+        response.clicked()
+    }
+
+    /// L'aperçu d'une page. Le fond du plan seul, si elle n'en a pas.
+    fn picture(&mut self, painter: &egui::Painter, rect: Rect, session: Option<&Session>) {
+        match session {
+            Some(session) => self.pictures.paint(painter, rect, session),
+            None => {
+                let ground = crate::theme::color(self.palette.scene, kyf_scene::Token::Plan);
+                painter.rect_filled(rect, 0, ground);
+            }
+        }
     }
 
     /// Les formes à confirmer : un tableau, ou l'une sous l'autre en fenêtre étroite.

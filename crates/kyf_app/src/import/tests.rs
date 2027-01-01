@@ -68,17 +68,18 @@ fn une_page_seule_prend_le_nom_du_fichier() {
         (".drawio", ".drawio"),
         ("é", "é"),
     ] {
-        let draft = lire(name, file(&[("Étage 1", 2), ("Légende", 0)])).unwrap();
+        let draft = lire(name, file(&[("Étage 1", 2)])).unwrap();
         assert_eq!(draft.count(), 1);
         let kept = draft.finish();
-        let titles: Vec<_> = kept.schemas.iter().map(|(title, _)| &**title).collect();
-        assert_eq!(titles, [title]);
-        assert_eq!(kept.schemas[0].1.document().title(), title);
+        assert_eq!(kept.title, title);
+        assert_eq!(kept.session.document().title(), title);
+        assert!(kept.session.document().pages().is_empty());
     }
 }
 
+/// Un dessin de plusieurs pages donne un schéma, dans un onglet, avec toutes ses pages : même celle qui n'a pas d'équipement.
 #[test]
-fn chaque_page_devient_un_onglet() {
+fn les_pages_arrivent_dans_un_seul_onglet() {
     let mut tabs = Tabs::default();
     tabs.add(NOW);
     let blank = tabs.shown().unwrap().work();
@@ -89,8 +90,11 @@ fn chaque_page_devient_un_onglet() {
     .unwrap();
     tabs.import(draft.finish(), NOW);
     let names: Vec<_> = tabs.all().iter().map(crate::tabs::Tab::name).collect();
-    assert_eq!(names, ["Agence nord, Rez", "Agence nord, Étage 1"]);
-    assert_eq!(tabs.shown().unwrap().name(), "Agence nord, Rez");
+    assert_eq!(names, ["Agence nord"]);
+    assert_eq!(
+        pages_of(tabs.shown().unwrap().session()),
+        ["Rez", "Étage 1", "Vide"]
+    );
     assert!(tabs.get(blank).is_none());
     // Un brouillon part tout de suite, et rien n'a de fichier.
     assert!(tabs.all().iter().all(|tab| tab.keeping().path().is_none()));
@@ -98,31 +102,134 @@ fn chaque_page_devient_un_onglet() {
     let drafts = demands
         .iter()
         .filter(|one| matches!(one, crate::files::Demand::Recovery(..)));
-    assert_eq!(drafts.count(), 2);
-    // Le même dessin encore : d'autres noms.
+    assert_eq!(drafts.count(), 1);
+    // Le même dessin encore : un autre nom.
     let draft = lire("Agence nord.drawio", file(&[("Rez", 1), ("Étage 1", 2)])).unwrap();
     tabs.import(draft.finish(), NOW);
-    assert_eq!(tabs.shown().unwrap().name(), "Agence nord, Rez 2");
+    assert_eq!(tabs.shown().unwrap().name(), "Agence nord 2");
 }
 
+fn pages_of(session: &Session) -> Vec<&str> {
+    let pages = session.document().pages().iter();
+    pages.map(|page| &*page.name).collect()
+}
+
+/// Toutes les pages sont cochées d'office, aussi nombreuses soient-elles ; une seule gardée donne son nom au schéma.
 #[test]
-fn au_dela_de_huit_pages_la_premiere_seule_est_cochee() {
-    let names: Vec<String> = (1..=9).map(|number| format!("P{number}")).collect();
-    let pages: Vec<_> = names.iter().map(|name| (&**name, 1)).collect();
-    let eight = lire("a.drawio", file(&pages[..8])).unwrap();
-    assert_eq!((eight.count(), eight.can_keep_more()), (8, false));
-    let mut all = vec![("Vide", 0)];
-    all.extend(&pages);
-    let mut nine = lire("a.drawio", file(&all)).unwrap();
-    assert_eq!((nine.count(), nine.can_keep_more()), (1, true));
-    assert!(nine.pages()[1].is_kept());
-    // Une page sans équipement ne se coche pas.
-    nine.keep(0, true);
-    assert_eq!(nine.count(), 1);
-    nine.keep_all();
-    assert_eq!((nine.count(), nine.can_keep_more()), (9, false));
-    nine.keep(1, false);
-    assert_eq!(texts::taken(&nine), "8 équipements.");
+fn on_garde_les_pages_que_l_on_veut() {
+    let names: Vec<String> = (1..=30).map(|number| format!("P{number}")).collect();
+    let mut pages: Vec<_> = names.iter().map(|name| (&**name, 1)).collect();
+    pages.insert(0, ("Vide", 0));
+    let mut draft = lire("a.drawio", file(&pages)).unwrap();
+    assert_eq!((draft.count(), draft.can_keep_more()), (31, false));
+    draft.keep(0, false);
+    draft.keep(1, false);
+    assert_eq!((draft.count(), draft.can_keep_more()), (29, true));
+    assert_eq!(texts::taken(&draft), "29 équipements.");
+    draft.keep_all();
+    assert_eq!((draft.count(), draft.can_keep_more()), (31, false));
+    for rank in 3..=30 {
+        draft.keep(rank, false);
+    }
+    let two = lire("a.drawio", file(&pages[..3])).unwrap();
+    assert_eq!(texts::taken(&draft), texts::taken(&two));
+    draft.keep(0, false);
+    draft.keep(1, false);
+    let kept = draft.finish();
+    assert_eq!(kept.title, "a, P2");
+    let document = kept.session.document();
+    assert_eq!((document.title(), document.pages().len()), ("a, P2", 0));
+    assert_eq!(document.devices().len(), 1);
+    assert!(document.devices()[0].page.is_none());
+}
+
+/// Chaque aperçu recopie les VLAN du schéma : un petit fichier ne peut pas en remplir la mémoire.
+#[test]
+fn les_apercus_ont_un_poids_borne() {
+    let usage = "u".repeat(500);
+    let vlans: Vec<_> = (1..=4000)
+        .map(|number| {
+            format!(r#"{{ "id": "v{number}", "numero": {number}, "usage": "{usage}", "nom": "{usage}" }}"#)
+        })
+        .collect();
+    let pages: Vec<_> = (0..200).map(|rank| format!(r#"{{ "id": "p{rank}" }}"#)).collect();
+    let json = format!(
+        r#"{{ "format": 4, "pages": [{}], "vlans": [{}], "equipements": [{{ "id": "a", "page": "p0" }}] }}"#,
+        pages.join(","),
+        vlans.join(",")
+    );
+    let draft = lire("Plan.json", json).unwrap();
+    let drawn = (0..200).filter_map(|rank| draft.session(rank));
+    let weights: Vec<usize> = drawn.map(|session| session.document().size()).collect();
+    assert!(!weights.is_empty() && weights.len() < 200, "{}", weights.len());
+    assert!(weights.iter().sum::<usize>() < 2 * MAX_SIZE);
+    assert_eq!(draft.count(), 200);
+}
+
+/// Ne rien cocher ne garde rien, et ne s'arrête pas.
+#[test]
+fn sans_page_cochee_rien_n_est_repris() {
+    let mut draft = lire("9f2c.json", AGENCE).unwrap();
+    for rank in 0..3 {
+        draft.keep(rank, false);
+    }
+    assert_eq!((draft.count(), draft.taken()), (0, Taken::default()));
+    assert!(draft.shapes().is_empty() && draft.stops(Seen::Shapes).is_empty());
+}
+
+/// Un équipement de trois pages, dont la sienne n'est pas gardée : il reste à sa place sur les deux autres, avec ses câbles.
+#[test]
+fn un_equipement_de_plusieurs_pages_suit_celles_que_l_on_garde() {
+    let json = r#"{ "format": 4, "pages": [{ "id": "p1", "nom": "Un" }, { "id": "p2", "nom": "Deux" }, { "id": "p3", "nom": "Trois" }],
+        "equipements": [
+            { "id": "a", "page": "p1", "position": { "x": 10, "y": 20 }, "interfaces": [{ "id": "1" }, { "id": "2" }],
+              "ailleurs": [{ "page": "p2", "position": { "x": 30, "y": 40 } }, { "page": "p3", "position": { "x": 50, "y": 60 } }] },
+            { "id": "b", "page": "p2", "ailleurs": [{ "page": "p3", "position": { "x": 400, "y": 60 } }] },
+            { "id": "c", "page": "p1" }],
+        "liens": [{ "id": "l", "a": { "equipement": "a", "interface": "1" }, "b": { "equipement": "b" } },
+            { "id": "m", "a": { "equipement": "a", "interface": "2" }, "b": { "equipement": "c" } }] }"#;
+    let before = lire("Plan.json", json).unwrap();
+    assert!(!left_out(&before).iter().any(|line| line.contains("non cochée")));
+    let mut draft = lire("Plan.json", json).unwrap();
+    draft.keep(0, false);
+    assert_eq!(texts::taken(&draft), "2 équipements, 1 câble.");
+    assert!(left_out(&draft).contains(&"1 câble vers une page non cochée"));
+    let kept = draft.finish();
+    let document = kept.session.document();
+    assert_eq!(kept.title, "Plan");
+    assert_eq!(pages_of(&kept.session), ["Deux", "Trois"]);
+    let device = &document.devices()[0];
+    let places = [0, 1].map(|page| document.place_on(device, page));
+    let whole = before.whole.document();
+    assert_eq!(
+        places,
+        [1, 2].map(|page| whole.place_on(&whole.devices()[0], page))
+    );
+    assert_eq!(device.elsewhere.len(), 1);
+    // Le port du câble laissé reste pris ; l'autre est à un câble qui est là.
+    let wired: Vec<bool> = device
+        .interfaces
+        .iter()
+        .map(|port| port.wired_elsewhere)
+        .collect();
+    assert_eq!(wired, [false, true]);
+    assert_eq!(document.links().len(), 1);
+    comes_back(document);
+}
+
+/// Écrire, puis rouvrir : rien ne change. C'est le vrai format, pas une copie.
+fn comes_back(document: &Document) -> Vec<u8> {
+    let written = kyf_format::write(
+        document,
+        &kyf_format::Kept::default(),
+        &kyf_format::Routes::default(),
+        None,
+    );
+    let written = written.unwrap();
+    let opened = kyf_format::read(&written).unwrap();
+    assert_eq!(opened.document, *document.explicit(), "{}", document.title());
+    assert!(opened.document.relations().is_empty());
+    written
 }
 
 #[test]
@@ -142,16 +249,10 @@ fn les_formes_des_pages_cochees_se_reunissent() {
     assert_eq!(texts::cited(&draft.shapes()[0]), "Borne-1");
     draft.keep(0, true);
     assert_eq!(draft.shapes()[0].kind, "switch");
-    for (_, session) in draft.finish().schemas {
-        assert!(
-            session
-                .document()
-                .devices()
-                .iter()
-                .all(|device| &*device.kind == "switch")
-        );
-        assert!(!session.document().devices().is_empty());
-    }
+    let kept = draft.finish();
+    let devices = kept.session.document().devices();
+    assert_eq!(devices.len(), 3);
+    assert!(devices.iter().all(|device| &*device.kind == "switch"));
 }
 
 #[test]
@@ -162,7 +263,12 @@ fn le_compte_rendu_dit_ce_qui_est_repris_approche_et_laisse() {
     assert!(taken.contains("équipements, ") && taken.ends_with('.'), "{taken}");
     let left = draft.left();
     let has = |text: &str| left.iter().any(|line| line.text == text);
-    assert!(has("1 zone\u{a0}: «\u{a0}Site de Lyrane\u{a0}»"), "{left:?}");
+    // Une zone se reconnaît : elle est reprise, et ne se dit pas laissée.
+    assert!(taken.contains("1 zone"), "{taken}");
+    assert!(
+        !left.iter().any(|line| line.text.contains("Site de Lyrane")),
+        "{left:?}"
+    );
     assert!(
         has("Données ajoutées à 1 forme\u{a0}: «\u{a0}garantie\u{a0}». Leurs valeurs ne sont pas montrées."),
         "{left:?}"
@@ -278,9 +384,8 @@ fn un_dessin_visio_s_importe_comme_un_dessin_de_draw_io() {
         assert_eq!(draft.program(), Program::Visio);
         assert_eq!(texts::columns(draft.program())[0], "Forme dans Visio");
         let kept = draft.finish();
-        assert!(kept.schemas.iter().all(|(name, _)| name.starts_with("Siège")));
-        assert!(kept.schemas.iter().all(|(name, _)| !name.contains('.')));
-        assert!(!kept.schemas[0].1.document().links().is_empty());
+        assert_eq!(kept.title, "Siège");
+        assert!(!kept.session.document().links().is_empty());
     }
 }
 
@@ -294,8 +399,8 @@ fn le_compte_rendu_d_un_dessin_visio_dit_tout() {
         .chain(draft.left())
         .map(|line| line.reason)
         .collect();
-    let pages = draft.pages().iter().map(|page| &page.report);
-    for note in pages.chain([&draft.apart]).flat_map(Report::notes) {
+    let reports = draft.reports().map(|(_, report)| report);
+    for note in reports.chain([&draft.apart]).flat_map(Report::notes) {
         assert!(said.contains(&note.reason), "{:?}", note.reason);
     }
     let line = texts::line(Reason::BackgroundPage, 1, &["Cartouche"]);
@@ -375,7 +480,7 @@ fn ce_qui_n_est_d_aucune_page_se_dit_toujours() {
         "1 connexion à des données, jamais ouverte",
         "1 objet que kyfTopo ne connaît pas",
     ];
-    assert!(!draft.pages()[0].is_kept());
+    assert_eq!(texts::holds(&draft.pages()[0]), "Aucun équipement, 1 texte");
     assert_eq!(left_out(&draft), all);
     draft.keep(1, false);
     assert_eq!(left_out(&draft), all);
@@ -407,7 +512,7 @@ const AGENCE: &[u8] = include_bytes!("../../../../testdata/kyfrev/agence.json");
 fn un_schema_de_kyfrev_a_son_compte_rendu() {
     let mut draft = lire("9f2c.json", AGENCE).unwrap();
     assert_eq!(draft.program(), Program::KyfRev);
-    assert_eq!(draft.count(), 2);
+    assert_eq!(draft.count(), 3);
     assert_eq!(texts::origin(&draft), "«\u{a0}9f2c.json\u{a0}» · 3 pages");
     let held: Vec<_> = draft.pages().iter().map(texts::holds).collect();
     assert_eq!(
@@ -420,30 +525,25 @@ fn un_schema_de_kyfrev_a_son_compte_rendu() {
     );
     assert_eq!(
         texts::taken(&draft),
-        "7 équipements, 5 câbles, 3 adresses, 17 noms de ports, 2 VLAN."
+        "6 équipements, 6 câbles, 3 adresses, 12 noms de ports, 2 VLAN."
     );
     let say = |lines: &[Line]| lines.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
     assert_eq!(
         say(draft.approximate()),
         [
             "1 câble de couleur, repris avec la couleur de son support",
-            // Son équipement est sur deux pages : chacun des deux schémas a le sien.
-            "2 agrégats en LACP sans sens précisé\u{a0}: notés actifs. À vérifier.",
+            // Son équipement est sur deux pages, et l'agrégat ne se dit qu'une fois.
+            "1 agrégat en LACP sans sens précisé\u{a0}: noté actif. À vérifier.",
         ]
     );
     assert_eq!(
         say(draft.left()),
         [
-            "1 câble d'une page à une autre",
             "1 relation de kyfRev, qui n'est pas un câble",
-            "1 nom de câble",
-            "Informations sur 4 équipements\u{a0}: nom d'hôte, fabricant, référence, numéro de série, site, salle et 6 autres",
-            "Informations sur 5 ports\u{a0}: description, adresses MAC, autres adresses et VLAN de voix ou PVID",
-            "Informations sur 1 câble\u{a0}: longueur",
-            "Informations sur 1 VLAN\u{a0}: usage",
-            "Informations sur le schéma\u{a0}: description",
+            "Informations sur 1 équipement\u{a0}: référence d'un secret et accès de gestion",
             "1 zone\u{a0}: «\u{a0}Local technique\u{a0}»",
-            "1 texte libre",
+            "2 textes libres",
+            "1 dessin",
         ]
     );
     let [shape] = draft.shapes() else {
@@ -454,21 +554,20 @@ fn un_schema_de_kyfrev_a_son_compte_rendu() {
     // Une valeur du fichier ne se voit nulle part.
     let all = format!("{:?}{:?}", draft.left(), draft.approximate());
     assert!(!all.contains("S-0001") && !all.contains("coffre"), "{all}");
-    // Le switch de deux pages perd les siennes sur chacune : une seule page gardée le dit encore.
+    // L'agrégat de l'équipement de deux pages se dit encore, quelle que soit celle que l'on garde.
+    let told = say(draft.approximate());
     draft.keep(0, false);
-    let told = say(draft.left());
-    let device = "Informations sur 1 équipement\u{a0}: fabricant, baie et étiquettes".to_owned();
-    assert!(told.contains(&device), "{told:?}");
+    assert!(say(draft.approximate()).contains(&told[1]));
     draft.keep(0, true);
     draft.keep(1, false);
+    draft.keep(2, false);
+    assert!(say(draft.approximate()).contains(&told[1]));
     assert!(texts::taken(&draft).ends_with("2 VLAN."));
-    let titles: Vec<_> = draft
-        .finish()
-        .schemas
-        .into_iter()
-        .map(|(title, _)| title)
-        .collect();
-    assert_eq!(titles, ["Agence nord, Rez"]);
+    // Les câbles de la page 1 à la page 2 n'y sont plus, et se disent.
+    assert_eq!(left_out(&draft)[0], "3 câbles vers une page non cochée");
+    let kept = draft.finish();
+    assert_eq!(kept.title, "Agence nord, Rez");
+    comes_back(kept.session.document());
 }
 
 /// Lire, garder, enregistrer, rouvrir : le même schéma.
@@ -485,20 +584,135 @@ fn un_schema_de_kyfrev_fait_l_aller_entier() {
     ];
     for bytes in samples {
         let kept = lire("Plan.json", bytes).unwrap().finish();
-        assert!(!kept.schemas.is_empty());
-        for (title, session) in kept.schemas {
-            let document = session.document();
-            assert_eq!(document.title(), title);
-            let written = kyf_format::write(
-                document,
-                &kyf_format::Kept::default(),
-                &kyf_format::Routes::default(),
-                None,
-            );
-            let opened = kyf_format::read(&written.unwrap()).unwrap();
-            assert_eq!(opened.document, *document, "{title}");
+        let document = kept.session.document();
+        assert_eq!(document.title(), kept.title);
+        assert!(!document.devices().is_empty());
+        comes_back(document);
+    }
+}
+
+/// Le même aller, depuis draw.io et Visio, à plusieurs pages : mêmes pages, et le schéma rouvert se modifie.
+#[test]
+fn un_dessin_de_plusieurs_pages_fait_l_aller_entier() {
+    let siege = include_bytes!("../../../../testdata/drawio/siege.drawio").to_vec();
+    let visio = visio_pages(
+        &[
+            ("Sommaire", "", SUMMARY),
+            ("Plan", "", SWITCH),
+            ("Rez", "", SWITCH),
+        ],
+        &[],
+    );
+    for (name, bytes, least) in [
+        ("Siège.drawio", siege, 1),
+        ("Plan.vsdx", visio, 3),
+        (
+            "Plan.drawio",
+            file(&[("Rez", 2), ("Étage", 1), ("Vide", 0)]).into_bytes(),
+            3,
+        ),
+    ] {
+        let kept = lire(name, bytes).unwrap().finish();
+        let document = kept.session.document();
+        assert!(document.page_count() >= least, "{name}");
+        let written = comes_back(document);
+        let opened = Arc::new(kyf_format::read(&written).unwrap().document);
+        let before = Arc::new(document.clone());
+        for page in 0..document.page_count() {
+            assert_eq!(opened.on_page(page), before.on_page(page), "{name}");
         }
     }
+}
+
+/// Le fichier se lit, et ne s'écrit jamais : l'import ne reçoit que de quoi le lire, et ses octets restent les mêmes.
+#[test]
+fn le_fichier_d_origine_ne_change_pas() {
+    let folder = std::env::temp_dir().join(format!("kyftopo-import-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    for (name, bytes) in [
+        ("agence.json", AGENCE.to_vec()),
+        ("plan.drawio", file(&[("Rez", 2), ("Étage", 1)]).into_bytes()),
+        ("siege.vsdx", visio_file::pack(&visio_file::SIEGE)),
+    ] {
+        let path = folder.join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        let source: Source = Arc::new(|path| Ok((std::fs::read(path).unwrap(), Secrecy::Ordinary)));
+        let draft = wait(&Reading::start(path.clone(), source, || {})).unwrap();
+        drop(draft.finish());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
+    }
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Une page illisible n'arrête pas les autres : elle est nommée, et l'on garde le reste.
+#[test]
+fn une_page_illisible_est_nommee() {
+    let text = format!(
+        "<mxfile>{}<diagram name=\"Cave\">%%%</diagram>{}</mxfile>",
+        sheet("Rez", 1),
+        sheet("Étage", 2)
+    );
+    let mut draft = lire("Plan.drawio", text).unwrap();
+    let said = "1 page illisible\u{a0}: «\u{a0}Cave\u{a0}»";
+    assert_eq!(left_out(&draft), [said]);
+    draft.keep(0, false);
+    assert_eq!(left_out(&draft), [said]);
+    assert_eq!(texts::taken(&draft), "2 équipements.");
+}
+
+/// Un petit fichier peut poser beaucoup d'équipements sur deux cents pages : les aperçus s'arrêtent, l'import va au bout.
+#[test]
+fn des_pages_sans_apercu_s_importent_aussi() {
+    let pages: Vec<_> = (0..200).map(|rank| format!(r#"{{ "id": "p{rank}" }}"#)).collect();
+    let devices: Vec<_> = (0..500)
+        .map(|rank| {
+            let position = format!(
+                r#""position": {{ "x": {}, "y": {} }}"#,
+                rank % 25 * 120,
+                rank / 25 * 120
+            );
+            let places: Vec<_> = (1..200)
+                .map(|page| format!(r#"{{ "page": "p{page}", {position} }}"#))
+                .collect();
+            let places = places.join(",");
+            format!(r#"{{ "id": "e{rank}", "page": "p0", {position}, "ailleurs": [{places}] }}"#)
+        })
+        .collect();
+    let json = format!(
+        r#"{{ "format": 4, "pages": [{}], "equipements": [{}] }}"#,
+        pages.join(","),
+        devices.join(",")
+    );
+    let start = Instant::now();
+    let mut draft = lire("Plan.json", json).unwrap();
+    let drawn = (0..200).filter(|rank| draft.session(*rank).is_some()).count();
+    assert_eq!(drawn, MOST_DRAWN / 500);
+    // Un objet qui n'a pas d'aperçu ne se propose pas.
+    assert!(
+        draft
+            .stops(Seen::Shapes)
+            .iter()
+            .all(|stop| draft.session(stop.page).is_some())
+    );
+    draft.keep(0, false);
+    let kept = draft.finish();
+    assert_eq!(kept.session.document().page_count(), 199);
+    assert_eq!(kept.session.document().devices().len(), 500);
+    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
+}
+
+/// Un schéma avec une relation s'ouvre en lecture seule : l'import la laisse, et le schéma enregistré se rouvre pour être modifié.
+#[test]
+fn un_schema_de_kyfrev_avec_une_relation_se_modifie_apres_coup() {
+    let json = r#"{ "format": 4, "equipements": [{ "id": "a" }, { "id": "b", "position": { "x": 300, "y": 0 } }],
+        "relations": [{ "id": "r", "a": "a", "b": "b", "nom": "Réplication" }] }"#;
+    let draft = lire("Plan.json", json).unwrap();
+    assert_eq!(left_out(&draft), ["1 relation de kyfRev, qui n'est pas un câble"]);
+    let kept = draft.finish();
+    let written = comes_back(kept.session.document());
+    let opened = crate::files::open(&written).unwrap();
+    assert!(!opened.session.saving().is_locked());
 }
 
 /// Un titre vide, ou celui que kyfRev donne d'office : le nom du fichier en dit plus.
@@ -509,7 +723,7 @@ fn un_schema_de_kyfrev_sans_titre_prend_le_nom_du_fichier() {
             r#"{{ "format": 4, "titre": "{title}", "equipements": [{{ "id": "a", "type": "switch" }}] }}"#
         );
         let kept = lire("Baie nord.json", json).unwrap().finish();
-        assert_eq!(kept.schemas[0].0, "Baie nord");
+        assert_eq!(kept.title, "Baie nord");
     }
 }
 
@@ -558,12 +772,12 @@ fn chaque_refus_d_un_schema_de_kyfrev_dit_pourquoi() {
     }
     let empty = lire(
         "Plan.json",
-        r#"{ "format": 4, "equipements": [], "annotations": [{}] }"#,
+        r#"{ "format": 4, "equipements": [], "annotations": [{}, { "texte": "Vu", "position": { "x": 1, "y": 1 } }] }"#,
     )
     .unwrap_err();
     let empty = refusal("Plan.json", &empty);
     assert_eq!(empty.title, "Aucun équipement dans «\u{a0}Plan.json\u{a0}»");
-    assert_eq!(empty.left, ["1 texte libre"]);
+    assert_eq!(empty.left, ["2 textes libres"]);
 }
 
 /// Un refus peut finir dans un journal : il ne porte rien du fichier.

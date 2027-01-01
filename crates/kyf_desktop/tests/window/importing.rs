@@ -78,6 +78,12 @@ pub(super) fn drawing(pages: &[(&str, usize, usize)]) -> String {
 }
 
 const THREE: [(&str, usize, usize); 3] = [("Rez", 2, 3), ("Étage 1", 1, 2), ("Légende", 0, 0)];
+/// Ce que le compte rendu dit de chacune.
+const EACH: [&str; 3] = [
+    "Rez, 6 équipements, 5 câbles, 1 zone, 1 texte",
+    "Étage 1, 4 équipements, 3 câbles, 1 zone, 1 texte",
+    "Légende, Aucun équipement, 1 zone, 1 texte",
+];
 
 fn put(bench: &Bench, name: &str, pages: &[(&str, usize, usize)]) -> PathBuf {
     let path = bench.folder.at(name);
@@ -126,9 +132,9 @@ fn let_through(gate: &(Mutex<bool>, Condvar)) {
     gate.1.notify_all();
 }
 
-/// Tout le parcours au clavier : le schéma vide, le fichier, le compte rendu, les onglets.
+/// Tout le parcours au clavier : le schéma vide, le fichier, le compte rendu, l'onglet.
 #[test]
-fn importer_au_clavier_du_schema_vide_aux_onglets() {
+fn importer_au_clavier_du_schema_vide_a_l_onglet() {
     let mut bench = Bench::new();
     let path = put(&bench, "Agence nord.drawio", &THREE);
     let before = std::fs::read(&path).unwrap();
@@ -142,19 +148,21 @@ fn importer_au_clavier_du_schema_vide_aux_onglets() {
     for label in [
         "Repris",
         "Approché",
-        "Laissé",
         "5 câbles à flèche, repris sans la flèche",
         "À choisir\u{a0}: 1 forme à confirmer, 5 sur le plan",
     ] {
         assert!(has(&bench.window, label), "{label}");
     }
+    // Les zones et les textes sont repris : rien n'est laissé.
+    assert!(!has(&bench.window, "Laissé"));
     // Rien n'est posé avant « Garder ».
     assert_eq!(bench.names(), ["Nouveau schéma"]);
     enter(&mut bench);
     bench.window.run();
-    assert_eq!(bench.names(), ["Agence nord, Rez", "Agence nord, Étage 1"]);
-    assert_eq!(bench.shown(), "Agence nord, Rez");
-    assert!(message(&bench.window).contains("2 schémas importés, un par onglet."));
+    // Trois pages, un schéma.
+    assert_eq!(bench.names(), ["Agence nord"]);
+    assert_eq!(bench.window.state().session().document().page_count(), 3);
+    assert!(message(&bench.window).contains("Agence nord\u{a0}» est importé."));
     assert!(!bench.window.state().session().can_undo());
     // Un brouillon est gardé ; aucun fichier n'est créé, et le dessin n'a pas changé.
     bench.until("les brouillons", |window| {
@@ -173,7 +181,7 @@ fn importer_au_clavier_du_schema_vide_aux_onglets() {
     }
 }
 
-/// Fermer les onglets importés suffit à défaire l'import.
+/// Fermer l'onglet importé suffit à défaire l'import.
 #[test]
 fn un_import_s_annule_en_fermant_l_onglet() {
     let mut bench = Bench::new();
@@ -453,16 +461,15 @@ fn sans_page_le_clavier_est_sur_tout_cocher() {
     comes(&mut bench, KEEP);
     // La fenêtre se centre à l'image qui suit.
     bench.window.run();
-    for page in ["Rez, 6 équipements, 5 câbles", "Étage 1, 4 équipements, 3 câbles"] {
+    for page in EACH {
         let at = bench.window.get_by_label(page).rect().center();
         click(&mut bench.window, at, Modifiers::NONE);
         bench.window.run();
     }
     assert_eq!(focused(&bench.window).as_deref(), Some("Tout cocher"));
-    // Une page sans équipement n'a pas de case.
-    let empty = "Légende, Aucun équipement\u{a0}: 1 texte et 1 zone laissés";
-    let empty = bench.window.get_by_label(empty);
-    assert_eq!(empty.accesskit_node().role(), Role::Label);
+    // Une page sans équipement se coche comme les autres.
+    let empty = bench.window.get_by_label(EACH[2]);
+    assert_eq!(empty.accesskit_node().role(), Role::CheckBox);
     enter(&mut bench);
     bench.window.run();
     assert!(!has(&bench.window, "Tout cocher"));
@@ -485,7 +492,7 @@ fn en_fenetre_etroite_un_lien_mene_a_ce_qui_manque() {
         node.accesskit_node().raw_bounds().is_some()
     };
     assert!(!is_seen(&bench.window));
-    bench.window.get_by_label("5 approchés, 4 laissés").click();
+    bench.window.get_by_label("5 approchés").click();
     bench.window.run();
     assert!(is_seen(&bench.window));
 }
@@ -685,8 +692,7 @@ fn cocher_les_pages() {
     bench.plan(&[&path]);
     bench.key(CONTROL, Key::O);
     comes(&mut bench, KEEP);
-    let pages = ["Rez, 6 équipements, 5 câbles", "Étage 1, 4 équipements, 3 câbles"];
-    for page in pages {
+    for page in EACH {
         bench.window.get_by_label(page).click_accesskit();
         bench.window.run();
     }
@@ -698,10 +704,12 @@ fn cocher_les_pages() {
     bench.window.get_by_label("Tout cocher").click_accesskit();
     bench.window.run();
     assert!(!has(&bench.window, "Tout cocher"));
-    bench.window.get_by_label(pages[0]).focus();
-    bench.window.step();
-    bench.key(Modifiers::NONE, Key::Space);
-    bench.window.run();
+    for page in [EACH[0], EACH[2]] {
+        bench.window.get_by_label(page).focus();
+        bench.window.step();
+        bench.key(Modifiers::NONE, Key::Space);
+        bench.window.run();
+    }
     bench.window.get_by_label(KEEP).focus();
     bench.window.step();
     enter(&mut bench);
@@ -718,7 +726,7 @@ fn espace_deux_fois_recoche_la_page() {
         bench.plan(&[&path]);
         bench.key(CONTROL, Key::O);
         comes(&mut bench, KEEP);
-        let page = "Rez, 6 équipements, 5 câbles";
+        let page = EACH[0];
         bench.window.get_by_label(page).focus();
         bench.window.run();
         for is_offered in [true, false] {
@@ -823,12 +831,18 @@ fn un_schema_de_kyfrev_mene_au_meme_compte_rendu() {
             _ => bench.window.state_mut().launch(vec![path.clone()]),
         }
         comes(&mut bench, KEEP);
-        assert!(has(&bench.window, "1 câble d'une page à une autre"), "{way}");
+        assert!(
+            has(&bench.window, "1 relation de kyfRev, qui n'est pas un câble"),
+            "{way}"
+        );
         assert_eq!(bench.names(), ["Nouveau schéma"]);
         enter(&mut bench);
+        assert_eq!(bench.names(), ["Agence nord"], "{way}");
+        // Une relation ferait rouvrir le schéma en lecture seule : elle est dite, et reste au fichier de kyfRev.
+        let document = bench.window.state().session().document();
         assert_eq!(
-            bench.names(),
-            ["Agence nord, Rez", "Agence nord, Étage 1"],
+            (document.page_count(), document.relations().len()),
+            (3, 0),
             "{way}"
         );
         // Des brouillons : rien ne les relie au fichier de kyfRev.
@@ -1165,7 +1179,7 @@ mod images {
             }),
             ("i7-aucune-page", |bench| {
                 report(bench, &THREE);
-                for page in ["Rez, 6 équipements, 5 câbles", "Étage 1, 4 équipements, 3 câbles"] {
+                for page in EACH {
                     bench.window.get_by_label(page).click_accesskit();
                     bench.window.run();
                 }
@@ -1219,7 +1233,7 @@ mod images {
                 ("fonce", Theme::Dark, false),
                 ("contraste", Theme::Dark, true),
             ] {
-                for size in [[470.0, 540.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+                for size in [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]] {
                     let mut bench = Bench::with(builder(theme, size, 1.0).wgpu(), Sample::Empty);
                     theme::set_contrast(&bench.window.ctx, high);
                     act(&mut bench);

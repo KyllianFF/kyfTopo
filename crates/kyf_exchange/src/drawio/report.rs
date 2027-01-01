@@ -1,7 +1,7 @@
 //! Le compte rendu d'une page : ce qui est repris, ce qui l'est à peu près, ce qui reste dans le fichier.
 
 use super::cells::{Area, Cell};
-use kyf_model::{Device, ObjectId, shorten};
+use kyf_model::{Device, Document, ObjectId, shorten};
 use std::collections::HashMap;
 
 /// Objets montrés pour une même raison, au plus. Le compte, lui, est toujours entier.
@@ -43,6 +43,10 @@ pub enum Reason {
     MovedObject,
     /// Groupe replié : son contenu est repris, déplié.
     FoldedGroup,
+    /// Liste trop longue, comme les adresses d'un port : seules les premières sont reprises.
+    ShortenedList,
+    /// VLAN qu'une autre page nomme autrement : le premier nom reste.
+    OtherVlanName,
 
     /// Câble dont un bout n'est sur rien.
     LooseCable,
@@ -50,15 +54,15 @@ pub enum Reason {
     CableToDrawing,
     /// Câble d'un équipement à lui-même, sans point de passage : il serait invisible.
     LoopCable,
-    /// Relation entre deux équipements, et non un câble (export de kyfRev).
+    /// Relation entre deux équipements, et non un câble : un schéma qui en a ne s'ouvre encore qu'en lecture seule.
     Relation,
     /// Texte d'un câble dont le sens n'est pas certain.
     CableText,
     /// Texte en trop sur un équipement.
     DeviceText,
-    /// Zone ou cadre.
+    /// Zone ou cadre dont la place ou la forme n'est pas sûre.
     Zone,
-    /// Texte libre.
+    /// Texte libre qui n'a pas de place dans un schéma.
     FreeText,
     /// Dessin : rectangle, ellipse, symbole, trait.
     Drawing,
@@ -105,10 +109,10 @@ pub enum Reason {
     MergedPage,
     /// VLAN de kyfRev repris, dont le nom ou la couleur ne se lit pas.
     HalfReadVlan,
-    /// Câble de kyfRev entre deux équipements qui n'ont pas de page en commun.
+    /// Câble dont un seul bout est sur les pages gardées.
     CableToOtherPage,
-    /// Nom donné à un câble.
-    CableName,
+    /// Page qui ne se lit pas. Les autres sont reprises.
+    UnreadPage,
     /// Agrégat sans équipement, ou dont aucun port n'existe.
     EmptyAggregate,
     /// Port d'un agrégat repris, en double ou que son équipement n'a pas.
@@ -142,6 +146,10 @@ pub enum Detailed {
     Vlans,
     /// Des agrégats.
     Aggregates,
+    /// Des zones.
+    Areas,
+    /// Des notes.
+    Notes,
     /// Des pages.
     Pages,
     /// Le schéma lui-même.
@@ -163,6 +171,8 @@ impl Reason {
             | Self::ShortenedText
             | Self::MovedObject
             | Self::FoldedGroup
+            | Self::ShortenedList
+            | Self::OtherVlanName
             | Self::PlacedLabel
             | Self::PlacedName
             | Self::ShortenedAggregate
@@ -194,7 +204,7 @@ impl Reason {
             | Self::EmbeddedObject
             | Self::DataConnection
             | Self::CableToOtherPage
-            | Self::CableName
+            | Self::UnreadPage
             | Self::EmptyAggregate
             | Self::LostMember
             | Self::StrayPlace
@@ -256,11 +266,41 @@ pub struct Taken {
     pub port_vlans: usize,
     /// VLAN nommés.
     pub vlans: usize,
+    /// Zones.
+    pub areas: usize,
+    /// Textes, notes et formes.
+    pub notes: usize,
 }
 
 impl Taken {
+    /// Ce que porte un document entier.
+    pub fn of(document: &Document) -> Self {
+        let mut all = Self {
+            devices: document.devices().len(),
+            links: document.links().len(),
+            vlans: document.vlans().len(),
+            areas: document.areas().len(),
+            notes: document.notes().len(),
+            ..Self::default()
+        };
+        all.add_ports(document.devices());
+        all
+    }
+
+    /// Ajoute un autre compte à celui-ci.
+    pub fn add(&mut self, other: Self) {
+        self.devices += other.devices;
+        self.links += other.links;
+        self.ports += other.ports;
+        self.addresses += other.addresses;
+        self.port_vlans += other.port_vlans;
+        self.vlans += other.vlans;
+        self.areas += other.areas;
+        self.notes += other.notes;
+    }
+
     /// Compte les ports, leurs VLAN, et toutes les adresses.
-    pub(crate) fn add_ports(&mut self, devices: &[Device]) {
+    pub fn add_ports<'a>(&mut self, devices: impl IntoIterator<Item = &'a Device>) {
         for device in devices {
             self.addresses += usize::from(device.address.is_some());
             for port in &device.interfaces {

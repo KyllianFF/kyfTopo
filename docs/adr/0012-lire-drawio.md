@@ -1,10 +1,12 @@
 # 12. Lire un dessin draw.io : reprendre ce qui est sûr, dire le reste
 
-**Statut :** accepté, 31 décembre 2026. « Importer un schéma… » s'en sert.
+**Statut :** accepté, 31 décembre 2026. Revu le 1er janvier 2027 : un dessin donne un seul schéma, avec toutes ses pages. « Importer un schéma… » s'en sert.
 
-**Décision.** `kyf_exchange::drawio` lit un fichier `.drawio` ou `.xml` en mémoire et en fait des schémas. Un dessin ne dit pas ce qu'est un réseau ; il le montre. Le lecteur ne reprend donc que ce qui ne laisse pas de doute, et range tout le reste dans un compte rendu : **repris, approché, laissé**, avec la raison et les objets concernés. Un câble n'est jamais complété.
+**Décision.** `kyf_exchange::drawio` lit un fichier `.drawio` ou `.xml` en mémoire et en fait un schéma. Un dessin ne dit pas ce qu'est un réseau ; il le montre. Le lecteur ne reprend donc que ce qui ne laisse pas de doute, et range tout le reste dans un compte rendu : **repris, approché, laissé**, avec la raison et les objets concernés. Un câble n'est jamais complété.
 
-**Une page, un schéma.** Un document de kyfTopo n'a pas de pages, de zones ni de textes. Chaque page est rendue à part, avec des identifiants qui ne se répètent pas d'une page à l'autre : elles pourront se réunir. Zones et textes sont laissés et comptés, avec leur place. Quand le document saura les porter, il suffira de les lui donner.
+**Un dessin, un schéma.** Chaque page du dessin est une page du schéma. Un équipement de draw.io n'est que sur une page : deux formes du même nom sur deux pages restent deux équipements, et rien ne les réunit. Un même numéro de VLAN ne fait qu'un VLAN : un autre nom sur une autre page est compté, et le premier sert. Dans le compte rendu, chaque page se coche ; voir la décision 18.
+
+**Ce qui devient une zone ou un texte.** Un cadre, et un rectangle droit, sans câble, qui entoure au moins un équipement, sont des zones. Un texte posé à part est une note, avec ses lignes. Une forme tournée, une ellipse, une image, un dessin qui n'entoure rien : laissés et comptés.
 
 **Ce qui devient un équipement**
 
@@ -27,7 +29,7 @@ Une icône qui en contient d'autres, sans câble à elle, est un cadre : une bai
 | « Fibre » sans dire laquelle | Multimode, comme kyfRev. Dit « approché » |
 | VLAN écrit sur un câble sans nom de port | Un port sans nom le porte, à chaque bout. Le plan ne l'écrit pas : un « ? » n'y reste que pour porter un débit, ou pour garder son rang dans une pile dont un autre port a un nom |
 | Deux câbles au même port | Un seul port, partagé |
-| Une page abîmée | Tout le fichier est refusé, et la page est nommée |
+| Une page abîmée | Elle est laissée et nommée, et les autres sont reprises. Si aucune ne se lit, le fichier est refusé |
 | Schéma que kyfRev joint à son export draw.io | Laissé et compté : c'est le dessin qui se lit, peut-être retouché depuis |
 | Couleurs, polices, épaisseurs des formes | Jamais reprises. C'est vrai de tout fichier : ce n'est pas compté forme par forme |
 
@@ -45,6 +47,6 @@ Vingt mille éléments se lisent en un dixième de seconde.
 
 **La bibliothèque.** `roxmltree` 0.21 (MIT ou Apache-2.0), avec `flate2` et `base64`. Les trois étaient déjà dans le programme : aucun paquet de plus.
 
-**Écarté.** Un serveur ou draw.io lui-même pour convertir ; deviner un câble d'après deux formes proches ; lire un port au milieu d'un câble ; garder la page lisible quand sa voisine est abîmée.
+**Écarté.** Un serveur ou draw.io lui-même pour convertir ; deviner un câble d'après deux formes proches ; lire un port au milieu d'un câble.
 
 **Ce qu'on y perd.** Un dessin très libre donne un schéma maigre et un long compte rendu. C'est voulu : un faux câble se voit moins qu'un câble absent.
