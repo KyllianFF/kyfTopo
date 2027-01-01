@@ -23,12 +23,15 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::ops::Range;
+pub(crate) use veil::without_addresses;
 use written::{Plain, Starts, address_at, folded, humps, like_addresses};
 
+mod cards;
 mod details;
 mod drawn;
 mod inside;
 mod serials;
+mod veil;
 mod written;
 
 /// Un nom plus court se trouve dans trop de textes pour y être remplacé.
@@ -212,6 +215,8 @@ impl<T: Copy> Words<T> {
 /// De quoi remplacer.
 pub struct Mask {
     hidden: Hidden,
+    /// Vrai si une adresse s'efface au lieu de recevoir un numéro : voir `veil`.
+    veils: bool,
     /// Le rang de chaque nom, tel qu'il se compare.
     names: HashMap<String, usize>,
     /// Ce qui se remplace dans un autre texte, écrit ainsi.
@@ -252,6 +257,7 @@ impl Mask {
     pub fn new(document: &Document, hidden: Hidden) -> Self {
         let mut this = Self {
             hidden,
+            veils: false,
             names: HashMap::new(),
             exact: Words::new(Vec::new()),
             loose: Words::new(Vec::new()),
@@ -381,7 +387,7 @@ impl Mask {
                 continue;
             };
             out.push_str(&line[places[from]..places[at]]);
-            out.push_str(&stand.text());
+            out.push_str(&self.written(stand));
             kept.push((from..at, is_after_name));
             is_after_name = is_name;
             (from, at) = (end, end);
@@ -409,11 +415,23 @@ impl Mask {
             left.count += 1;
         }
         // Rien n'a été remplacé : le texte ne change pas, espaces compris.
-        if kept.len() == 1 { text.to_owned() } else { out }
+        let out = if kept.len() == 1 { text.to_owned() } else { out };
+        if self.veils { self.veiled(out) } else { out }
     }
 
     /// La valeur masquée qui commence à ce signe, et où elle finit. Vrai si c'est un nom, même venu d'un champ d'adresse.
     fn found_at(&mut self, text: &[char], at: usize) -> Option<(Stand, usize, bool)> {
+        let found = self.value_at(text, at);
+        // « 10-20-30-40-50-60 » contient de quoi lire une adresse IP : la plus longue passe, sans quoi la fin resterait.
+        let card = self.veils.then(|| cards::card_end(text, at)).flatten();
+        match card {
+            Some(end) if found.is_none_or(|(_, last, _)| last < end) => Some((Stand::Address(0), end, false)),
+            _ => found,
+        }
+    }
+
+    /// La même chose, sans les adresses matérielles : un fichier exporté les garde.
+    fn value_at(&mut self, text: &[char], at: usize) -> Option<(Stand, usize, bool)> {
         let word = is_limit(text, at).then(|| self.word_at(text, at)).flatten();
         if self.hidden.addresses
             && let Some(found) = address_at(text, at)
@@ -649,6 +667,10 @@ impl Mask {
             None => shorten(&self.text(name), MAX_NAME).0,
         };
         let address = |mask: &mut Self, text: &mut Option<String>| {
+            // Sur un plan que l'on présente, sa ligne disparaît.
+            if mask.veils {
+                *text = None;
+            }
             let Some(own) = text else { return };
             *own = if mask.hidden.addresses {
                 Stand::Address(mask.address(own)).text()
