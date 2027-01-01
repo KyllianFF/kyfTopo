@@ -330,6 +330,30 @@ fn la_fenetre_ne_dit_que_ce_qui_est_vrai() {
     }
 }
 
+/// Le plan peut cacher ce que le fichier contient : la fenêtre le dit, à toutes les tailles, et seulement quand c'est vrai.
+#[test]
+fn ce_que_le_plan_cache_se_dit_avant_d_exporter() {
+    use kyf_app::display::Level;
+    const HIDDEN: &str = "Le plan ne les montre pas, mais elles sont dans ce fichier.";
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut bench = siege(builder(Theme::Light, size, 1.0));
+        begin(&mut bench);
+        assert!(has(&bench.window, "Ce fichier contient") && !has(&bench.window, HIDDEN));
+        press(&mut bench, CANCEL);
+        let session = bench.window.state_mut().session_mut();
+        let command = Level::Names.command(session.document());
+        session.play(&command).unwrap();
+        settle(&mut bench.window);
+        begin(&mut bench);
+        assert!(has(&bench.window, "Ce fichier contient") && has(&bench.window, HIDDEN));
+        // Une fois masquées, elles n'y sont plus.
+        hide(&mut bench, "adresses IP");
+        assert!(!has(&bench.window, HIDDEN));
+        hide(&mut bench, "adresses IP");
+        assert!(has(&bench.window, HIDDEN));
+    }
+}
+
 /// Un schéma au long titre, avec des ports et des VLAN.
 fn long_title(bench: &mut Bench) {
     let own = bench.window.state().session().document().clone();

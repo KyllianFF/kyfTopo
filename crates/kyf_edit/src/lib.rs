@@ -15,6 +15,7 @@ mod ports;
 mod rename;
 mod setting;
 mod shift;
+mod view;
 
 pub use add::{free_place, free_place_in};
 pub use connect::{Plug, PlugPort, free_name};
@@ -29,8 +30,8 @@ pub use ports::{
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Device, DeviceSize, Document, MAX_NAME, MAX_SHORT_TEXT, Medium, ObjectId, Patch, PortMode,
-    Position, Speed, VlanId, VlanList,
+    CableShape, Device, DeviceSize, Document, LabelSettings, MAX_NAME, MAX_SHORT_TEXT, Medium, ObjectId,
+    Patch, PortMode, Position, Speed, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -163,6 +164,17 @@ pub enum Command {
         /// Le réglage.
         setting: VlanSetting,
     },
+    /// Règle le plan entier, d'un seul pas.
+    SetView(ViewSetting),
+}
+
+/// Un réglage du plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewSetting {
+    /// Ce qui s'y écrit. Un câble qui a son propre réglage le garde.
+    Labels(LabelSettings),
+    /// La forme des câbles qui n'ont pas la leur.
+    Shape(CableShape),
 }
 
 /// Un réglage d'un équipement.
@@ -447,6 +459,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::SetDevice { objects, setting } => {
             Ok(device::plan(document, &chosen(document, objects)?, *setting))
         }
+        Command::SetView(setting) => Ok(view::plan(document, *setting)),
         Command::SetAddress {
             device,
             port,

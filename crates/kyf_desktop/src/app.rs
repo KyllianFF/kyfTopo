@@ -11,6 +11,7 @@ use crate::calls::Calls;
 use crate::canvas::{Around, Canvas};
 use crate::catalog::{Catalog, Pick};
 use crate::dialogs::{Dialogs, Without};
+use crate::display;
 use crate::drawings::Drawings;
 use crate::echo;
 use crate::home::{Home, Key as RowKey};
@@ -454,7 +455,8 @@ impl App {
                     .is_some_and(|(id, is_field)| is_field && !self.ports.holds(id) || self.search.holds(id)),
             covered: self.catalog.is_open(),
             ports: shows_ports,
-            undoes: !asks && self.ports.is_blank(ui.ctx()),
+            // Le menu « Affichage » reste ouvert pour comparer : revenir en arrière en fait partie.
+            undoes: !is_asking && display::is_open(ui.ctx()) || !asks && self.ports.is_blank(ui.ctx()),
             veiled: is_asking,
         };
         let asked = self.asked().cloned();
@@ -568,6 +570,11 @@ impl App {
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
                 Ask::Cables if self.tools.swaps().is_some() => self.tools.close_ports(),
                 Ask::Cables => {}
+                Ask::View(setting) => {
+                    if let Err(refused) = self.session_mut().play(&Command::SetView(setting)) {
+                        self.refuse(&refused, ui.ctx());
+                    }
+                }
             }
             ui.ctx().request_repaint();
         }

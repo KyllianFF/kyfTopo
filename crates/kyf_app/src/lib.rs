@@ -3,6 +3,7 @@
 pub mod addresses;
 pub mod clipboard;
 pub mod details;
+pub mod display;
 pub mod exporting;
 pub mod file_texts;
 pub mod files;
@@ -23,6 +24,8 @@ pub mod trial;
 
 /// Les types d'équipement et leurs dessins, tels que la fenêtre les emploie.
 pub use kyf_catalog as catalog;
+/// Les réglages du plan.
+pub use kyf_edit::ViewSetting;
 /// Ce qui se demande à un schéma, et ce que l'action en rend.
 pub use kyf_edit::{Command, Refusal, Report};
 /// Les réglages d'un équipement, d'un port et des VLAN.

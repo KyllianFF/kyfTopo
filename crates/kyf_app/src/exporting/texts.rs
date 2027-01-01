@@ -14,8 +14,15 @@ pub const TITLE: &str = "Exporter le schéma";
 pub const FORMAT: &str = "Format";
 /// Au-dessus de l'image.
 pub const PREVIEW: &str = "Aperçu";
-/// Au-dessus des valeurs que l'on peut masquer.
-pub const SHOWS: &str = "Ce fichier montre";
+/// Au-dessus des valeurs que l'on peut masquer. Un fichier de kyfTopo a aussi ce que son plan ne montre pas.
+pub fn shows(format: Format) -> &'static str {
+    match format {
+        Format::Kyftopo => "Ce fichier contient",
+        _ => "Ce fichier montre",
+    }
+}
+/// Dessous, quand le plan cache les adresses que ce fichier contient.
+pub const HIDDEN: &str = "Le plan ne les montre pas, mais elles sont dans ce fichier.";
 /// La case de chacune.
 pub const HIDE: &str = "Masquer";
 /// Continuer.

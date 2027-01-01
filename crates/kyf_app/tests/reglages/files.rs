@@ -4,12 +4,21 @@ use crate::{id, play};
 use kyf_app::details::Field;
 use kyf_app::files;
 use kyf_app::session::{Refused, Session};
-use kyf_edit::{Command, DeviceSetting, LinkSetting, PortSetting, VlanSetting};
-use kyf_model::{CableShape, DeviceSize, PortMode, Speed, VlanId};
+use kyf_edit::{Command, DeviceSetting, LinkSetting, PortSetting, ViewSetting, VlanSetting};
+use kyf_model::{CableShape, DeviceSize, LabelSettings, PortMode, Speed, VlanId, VlanLabels};
 
 const WITNESS: &[u8] = include_bytes!("../../../../testdata/format/format-1.kyftopo");
 const WORDS: &[u8] = include_bytes!("../../../../testdata/format/mots-inconnus.kyftopo");
 const NEWER: &[u8] = include_bytes!("../../../../testdata/format/plus-recent.kyftopo");
+
+/// Rien ne s'écrit que les noms.
+const NOTHING: LabelSettings = LabelSettings {
+    ports: false,
+    vlans: VlanLabels::Hidden,
+    addresses: false,
+    bundle_speeds: false,
+    compact: true,
+};
 
 fn save(session: &Session) -> Vec<u8> {
     session.saving().bytes(None).unwrap()
@@ -87,6 +96,9 @@ fn settings() -> Vec<Command> {
         link(LinkSetting::OwnShape(Some(CableShape::Angled))),
         link(LinkSetting::OwnShape(None)),
         link(LinkSetting::Speed(None)),
+        Command::SetView(ViewSetting::Shape(CableShape::Straight)),
+        Command::SetView(ViewSetting::Labels(NOTHING)),
+        Command::SetView(ViewSetting::Labels(LabelSettings::default())),
     ]
 }
 
@@ -144,6 +156,8 @@ fn un_mot_inconnu_part_avec_le_choix_et_revient_en_annulant() {
                 setting: LinkSetting::OwnShape(Some(CableShape::Straight)),
             },
         ),
+        ("spline", Command::SetView(ViewSetting::Shape(CableShape::Curved))),
+        ("colors", Command::SetView(ViewSetting::Labels(NOTHING))),
     ] {
         let mut session = reopen(WORDS);
         let words = [word.trim_matches('"'), "dynamic", "ghost"];

@@ -101,6 +101,8 @@ pub struct Made {
     pub name: String,
     /// Combien d'adresses le fichier montre, ou montrerait sans masque.
     pub addresses: usize,
+    /// Vrai si le plan de ce fichier les cache, et qu'elles y sont.
+    pub hides: bool,
     /// Combien de noms d'équipement.
     pub names: usize,
     /// Ce qui change dans ce format, en phrases.
@@ -243,8 +245,10 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
     let has_addresses = addresses > 0 && !wish.hidden.addresses;
     let stays = texts::stays(document.title(), &names_left, has_addresses);
     let session = Session::reopened(document, &saving.memory, Kept::default(), Access::Write);
+    let hides = wish.format == Format::Kyftopo && has_addresses && !original.labels().addresses;
     Ok(Made {
         wish,
+        hides,
         session,
         bytes: bytes.into(),
         name,
