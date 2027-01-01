@@ -41,6 +41,13 @@ fn revealed(session: &Session) -> Vec<(String, Target)> {
     read.collect()
 }
 
+/// Le côté et la place du nom de l'équipement choisi, s'il est seul.
+fn chosen_name(session: &Session) -> Option<(kyf_scene::label::Side, kyf_scene::Rect)> {
+    session
+        .selected()
+        .and_then(|device| session.name_place(&device.id))
+}
+
 #[test]
 fn survoler_une_etiquette_survole_ce_dont_elle_parle() {
     for document in [samples::siege().unwrap(), samples::bundles().unwrap()] {
@@ -148,7 +155,7 @@ fn le_choix_ne_revele_que_le_nom_et_ne_le_deplace_pas() {
             assert!(found.len() <= 1, "{found:?}");
             assert!(found.iter().all(|(_, target)| *target == Target::Device(rank)));
             count += found.len();
-            let (now, _) = session.name_place().unwrap();
+            let (now, _) = chosen_name(&session).unwrap();
             assert!(
                 side.is_none_or(|side| side == now),
                 "{rank} : {side:?} puis {now:?}"
@@ -303,7 +310,7 @@ fn un_pointeur_immobile_survole_toujours_la_meme_chose() {
             };
             let (before, point) = (near(), near());
             session.hover_at(None);
-            let chosen = session.name_place();
+            let chosen = chosen_name(&session);
             session.hover_at((turn % 3 > 0).then_some(before));
             session.hover_at(Some(point));
             let first = session.hovered();
@@ -317,7 +324,7 @@ fn un_pointeur_immobile_survole_toujours_la_meme_chose() {
             }
             // Le nom de ce qui est choisi ne bouge pas non plus sous le survol.
             assert_eq!(
-                session.name_place(),
+                chosen_name(&session),
                 chosen,
                 "{name} à {zoom}, centre {center:?}, {point:?}"
             );
@@ -344,12 +351,12 @@ fn survoler_un_voisin_ne_deplace_pas_le_nom_de_ce_qui_est_choisi() {
                     ..View::default()
                 });
                 session.select(Some(link.a.device.clone()));
-                let chosen = session.name_place();
+                let chosen = chosen_name(&session);
                 let other = session.document().device(&link.b.device).unwrap().position;
                 let point = session.view().to_screen(Point::new(other.x, other.y));
                 session.hover_at(Some(point));
                 tried += 1;
-                if session.name_place() != chosen {
+                if chosen_name(&session) != chosen {
                     moved += 1;
                     println!("{name} à {zoom} : {:?}", link.id);
                 }
