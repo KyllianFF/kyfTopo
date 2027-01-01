@@ -50,7 +50,7 @@ pub const SHAPE: &str = "Tracé";
 /// Le choix du support.
 pub const MEDIUM: &str = "Support physique";
 /// L'exemple en gris d'une adresse.
-pub const ADDRESS_EXAMPLE: &str = "10.0.99.1/24";
+pub const ADDRESS_EXAMPLE: &str = "Exemple : 10.0.99.1/24";
 /// Les adresses des ports, sous l'adresse de gestion.
 pub const PORT_ADDRESSES: &str = "Adresses des ports";
 /// Le bouton qui en ajoute une.
@@ -71,6 +71,22 @@ pub fn several(devices: usize, cables: usize) -> String {
         (0, 2..) => format!("{} câbles", count(cables)),
         _ => elements(devices + cables),
     }
+}
+
+/// Qui d'autre a l'adresse que l'on vient d'écrire : « Aussi sur PC-101 et 2 autres. », en trois morceaux. Celui du milieu, le nom du
+/// premier, mène à lui.
+pub fn also_on(first: &str, more: usize) -> [String; 3] {
+    let after = match more {
+        0 => ".".to_owned(),
+        1 => " et 1 autre.".to_owned(),
+        more => format!(" et {} autres.", count(more)),
+    };
+    ["Aussi sur ".to_owned(), quoted(named(first)), after]
+}
+
+/// Ce que dit le tiroir au lecteur d'écran.
+pub fn properties_of(title: &str) -> String {
+    format!("Propriétés de {title}")
 }
 
 /// Le nom du bouton qui retire l'adresse d'un port.

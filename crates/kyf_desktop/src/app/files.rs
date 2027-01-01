@@ -1,7 +1,7 @@
 //! Ce que la fenêtre fait des fichiers et des onglets : les touches, les questions, la fermeture, et ce qui va et vient du disque.
 //! Les règles sont dans [`kyf_app::tabs`], les phrases dans [`kyf_app::file_texts`].
 
-use super::{App, Sample, drawings, drop_objects, keep_name};
+use super::{App, Sample, drawings, drop_objects};
 use crate::asking::{self, Answer, Refused};
 use crate::banner::{self, Banner};
 use crate::bar::{Bars, EDGE, FileState};
@@ -394,6 +394,7 @@ impl App {
             || self.tools.cable().is_some()
             || self.tools.swaps().is_some()
             || self.rename.is_open()
+            || self.properties.is_typing()
             || self.insert.is_open()
             || egui::Popup::is_any_open(ctx);
         let long = hands.moved.map_or(since, |moved| moved.max(since)) + LONG;
@@ -407,7 +408,7 @@ impl App {
 
     /// Une question vient d'arriver : le nom qui s'écrivait est gardé, et rien d'ouvert ne reste sous elle.
     fn make_way(&mut self, ctx: &Context) {
-        keep_name(ctx, &mut self.rename, self.open.session_mut());
+        self.keep_typing(ctx);
         self.insert.close();
         self.search.close();
         egui::Popup::close_all(ctx);
@@ -419,7 +420,7 @@ impl App {
             return;
         }
         self.files.hands.demands = true;
-        keep_name(ctx, &mut self.rename, self.open.session_mut());
+        self.keep_typing(ctx);
         drop_objects(ctx, &mut self.tools, self.open.desk());
         self.open.tabs.quit(now);
     }
@@ -554,12 +555,13 @@ impl App {
     /// Le schéma que l'on regarde va peut-être changer : ce qui est en main est à lui. Un nom qui s'écrit est gardé.
     pub(super) fn leave_plan(&mut self, ctx: &Context) {
         self.let_go();
-        keep_name(ctx, &mut self.rename, self.open.session_mut());
+        self.keep_typing(ctx);
         self.put_away();
         self.tools.disarm(self.open.session_mut());
-        // Le menu des ports a pu faire glisser le plan.
+        // Le menu des ports et le tiroir ont pu faire glisser le plan.
         let work = self.open.shown();
         self.ports.give_back(work, self.open.session_mut());
+        self.drawer.give_back(work, self.open.session_mut());
         // L'essai mène la vue : elle est rendue au schéma que l'on quitte.
         self.finish(false);
         self.hide_history(ctx);
@@ -773,7 +775,7 @@ impl App {
         };
         match action {
             Action::Save => {
-                keep_name(ctx, &mut self.rename, self.open.session_mut());
+                self.keep_typing(ctx);
                 self.rename.close();
                 match self.open.tabs.save(shown, now) {
                     Save::Underway | Save::Past => {}
@@ -789,7 +791,7 @@ impl App {
                     .history()
                     .is_some_and(|history| history.chosen().is_some()) => {}
             Action::SaveAs => {
-                keep_name(ctx, &mut self.rename, self.open.session_mut());
+                self.keep_typing(ctx);
                 self.rename.close();
                 self.ask_windows(Purpose::SaveAs(shown), ctx);
             }
@@ -989,7 +991,7 @@ impl App {
             Button::SaveAs(_) => {
                 // C'est le schéma qui s'enregistre : la version que l'on regarde lui rend sa place.
                 self.hide_history(ctx);
-                keep_name(ctx, &mut self.rename, self.open.session_mut());
+                self.keep_typing(ctx);
                 self.rename.close();
                 self.ask_windows(Purpose::SaveAs(work), ctx);
             }
@@ -1100,7 +1102,7 @@ impl App {
     /// Montre la recherche sous la loupe, avec ce qui a déjà été tapé. L'écran des versions n'en a pas.
     pub(super) fn find(&mut self, ctx: &Context, typed: &str) {
         if self.open.tabs.history().is_none() {
-            keep_name(ctx, &mut self.rename, self.open.session_mut());
+            self.keep_typing(ctx);
             self.insert.close();
             self.search.open(typed);
             ctx.request_repaint();

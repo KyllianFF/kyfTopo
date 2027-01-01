@@ -420,7 +420,8 @@ fn le_menu_au_clavier_s_ouvre_toujours_a_l_ecran() {
 fn la_vue_glisse_juste_assez_pour_montrer_l_objet() {
     let mut bench = Bench::new(trio(), 2.0);
     let insets = Insets {
-        side: 20.0,
+        left: 20.0,
+        right: 20.0,
         top: 60.0,
         bottom: 70.0,
     };

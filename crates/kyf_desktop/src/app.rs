@@ -3,6 +3,7 @@
 mod files;
 mod home;
 mod past;
+mod typing;
 
 use crate::asking::Asking;
 use crate::bar::{self, Ask, BETWEEN, Bars, EDGE, State};
@@ -11,6 +12,7 @@ use crate::calls::Calls;
 use crate::canvas::{Around, Canvas};
 use crate::catalog::{Catalog, Pick};
 use crate::dialogs::{Dialogs, Without};
+use crate::drawer::Drawer;
 use crate::drawings::Drawings;
 use crate::echo;
 use crate::home::{Home, Key as RowKey};
@@ -22,6 +24,7 @@ use crate::notice::{Notices, Pressed};
 use crate::open::Open;
 use crate::plug;
 use crate::ports::{self, Ports};
+use crate::properties::Properties;
 use crate::rename::{Named, Rename, Then};
 use crate::search::Search;
 use crate::start::{self, Start};
@@ -154,6 +157,10 @@ pub struct App {
     rename: Rename,
     cable_bar: CableBar,
     ports: Ports,
+    drawer: Drawer,
+    properties: Properties,
+    /// La dernière saisie que le tiroir n'a pas pu garder. Le message la cite et la copie.
+    lost: String,
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
@@ -263,6 +270,9 @@ impl App {
             rename: Rename::default(),
             cable_bar: CableBar::default(),
             ports: Ports::default(),
+            drawer: Drawer::default(),
+            properties: Properties::default(),
+            lost: String::new(),
             carries: false,
             menu: Menu::default(),
             start: Start::default(),
@@ -299,6 +309,16 @@ impl App {
     /// Les outils, en lecture.
     pub fn tools(&self) -> &Tools {
         &self.tools
+    }
+
+    /// Ferme le tiroir des propriétés comme sa croix : un clic ne l'ouvre plus. Pour les essais et les mesures.
+    pub fn refuse_properties(&mut self) {
+        self.properties.close();
+    }
+
+    /// La place du tiroir des propriétés.
+    pub fn drawer_mut(&mut self) -> &mut Drawer {
+        &mut self.drawer
     }
 
     /// Éléments peints à la dernière image.
@@ -388,18 +408,25 @@ impl App {
         self.give_view_back();
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
-        let bars = Bars::new(ui).with_banner(banner.as_ref().map(|banner| banner.height));
+        let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
+        let unkept = self.place_properties(ui, &whole);
+        let bars = whole.with_drawer(ui, self.drawer.width());
+        let bars = bars.with_drawer_below(self.drawer.height());
         let is_held = self.tools.is_busy() || self.meter.running();
-        // La taille et le bandeau déplacent la vue sans menu, jamais celle qu'il a fait glisser.
-        self.ports.lift(self.open.shown(), self.open.session_mut());
-        self.session_mut().reframe(width, height, bars.insets(), is_held);
+        // La taille et le bandeau déplacent la vue sans menu ni tiroir, jamais celle qu'ils ont fait glisser.
+        let shown = self.open.shown();
+        self.ports.lift(shown, self.open.session_mut());
+        let is_bare = self.drawer.lift(shown, self.open.session_mut());
+        let insets = if is_bare { whole } else { bars }.insets();
+        self.session_mut().reframe(width, height, insets, is_held);
         if !std::mem::replace(&mut self.fitted, true) {
             // Un message annonce parfois ce schéma : il ne doit rien en cacher.
             let room = f64::from(NOTICE + BETWEEN);
             let spare = if self.notices.is_shown() { room } else { 0.0 };
-            self.session_mut().fit_above(bars.insets(), spare);
+            self.session_mut().fit_above(insets, spare);
         }
         let shakes = self.slide(ui, &bars, &bare);
+        let shakes = self.drawer.lay(ui, shown, self.open.session_mut()) || shakes;
         self.ports.lay(self.open.session_mut(), shakes);
         let now = ui.input(|input| input.time);
         self.meter.frame(now, work);
@@ -428,6 +455,12 @@ impl App {
         if let Some(named) = named {
             self.name(ui, named, &bars);
         }
+        if let Some(typed) = unkept {
+            self.write(typed, false, ui.ctx());
+        }
+        if !is_asking {
+            self.type_on(ui);
+        }
         // Un menu ou une question passe avant tout le reste, Échap compris.
         let asks = is_asking || egui::Popup::is_any_open(ui.ctx());
         if !asks && !self.tools.is_busy() {
@@ -454,7 +487,7 @@ impl App {
                     .is_some_and(|(id, is_field)| is_field && !self.ports.holds(id) || self.search.holds(id)),
             covered: self.catalog.is_open(),
             ports: shows_ports,
-            undoes: !asks && self.ports.is_blank(ui.ctx()),
+            undoes: !asks && (self.ports.is_blank(ui.ctx()) || self.properties.is_intact(ui.ctx())),
             veiled: is_asking,
         };
         let asked = self.asked().cloned();
@@ -500,6 +533,7 @@ impl App {
         for effect in effects {
             self.obey(effect, &bars, asks, ui);
         }
+        self.follow(ui, &whole, before);
         self.start_here(ui, &palette, &bars);
 
         // Avant les barres : Tab y mène juste après le plan.
@@ -517,7 +551,7 @@ impl App {
             let is_low = low.is_some() || self.asked().is_some() && ports::is_low(ui.max_rect().width());
             let hint = hint.or_else(|| self.tools.cable_hint(self.open.session()).filter(|_| !is_low));
             let bottom = self.clear_of_name(ui, &bars, self.message_bottom(&bars, true));
-            let room = ui.max_rect();
+            let room = ui.max_rect().with_max_x(ui.max_rect().right() - bars.right());
             let bottom = low.map_or(bottom, |top| room.bottom() - top + BETWEEN);
             let room = room.with_max_y(room.bottom() - bottom);
             let (pressed, has_keyboard) = self.notices.show(ui, &palette, version, hint, room);
@@ -580,6 +614,7 @@ impl App {
         if self.clear_of_name(ui, &bars, usual) != before {
             ui.ctx().request_repaint();
         }
+        self.show_properties(ui, &palette, &bars);
         self.adding(ui, &palette, &bars);
         self.linking(ui, &palette, &bars);
         if let Some(action) = self.menu.show(ui, &palette, self.open.session()) {
@@ -614,7 +649,10 @@ impl App {
             return bottom;
         };
         let (all, size) = (ui.max_rect(), said.size());
-        let corner = pos2(all.center().x - size.x / 2.0, all.bottom() - bottom - size.y);
+        let corner = pos2(
+            all.center().x - (bars.right() + size.x) / 2.0,
+            all.bottom() - bottom - size.y,
+        );
         if !Rect::from_min_size(corner, size).intersects(name) {
             return bottom;
         }
@@ -642,7 +680,8 @@ impl App {
     fn room(&self, bars: &Bars, stays: bool) -> Insets {
         let above = NOTICE + BETWEEN / 2.0;
         Insets {
-            side: f64::from(EDGE),
+            left: f64::from(EDGE),
+            right: f64::from(EDGE + bars.right()),
             top: f64::from(bars.top() - EDGE + BETWEEN / 2.0),
             bottom: f64::from(self.message_bottom(bars, stays) + above),
         }
@@ -686,6 +725,8 @@ impl App {
             self.act_on_files(action, ui.ctx());
             return;
         }
+        // Un lecteur d'écran appuie sans quitter le champ.
+        self.keep_field(ui.ctx());
         if action == Action::Connect {
             self.notices.clear();
         }
@@ -722,7 +763,8 @@ impl App {
         // Jusqu'aux barres, sans la marge que laisse un plan que l'on déplace.
         let edge = f64::from(EDGE);
         let seen = Insets {
-            side: 0.0,
+            left: 0.0,
+            right: insets.right - 2.0 * edge,
             top: insets.top - edge,
             bottom: insets.bottom - edge,
         };
@@ -794,6 +836,7 @@ impl App {
                 self.menu.open(at, self.open.session());
                 ctx.request_repaint();
             }
+            Effect::Window(Action::Properties) => self.open_properties(ui),
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
             Effect::Window(Action::Find) => self.find(ctx, ""),
             Effect::Window(Action::Measures) if self.asks() => {}
@@ -809,6 +852,11 @@ impl App {
                     ctx.request_repaint();
                 } else if self.meter.running() {
                     self.finish(false);
+                } else if elsewhere.is_some_and(|(id, _)| self.properties.holds(id)) {
+                    if !self.properties.revert() {
+                        self.close_properties(ui, true);
+                    }
+                    ctx.request_repaint();
                 } else if let Some((id, is_field)) = elsewhere {
                     // egui vient de reprendre le clavier. Quitter un champ, ou un résultat, ferme aussi la recherche.
                     if is_field || self.search.holds(id) {
@@ -818,7 +866,12 @@ impl App {
                     && !self.tools.disarm(self.open.session_mut())
                     && !self.search.close()
                 {
-                    self.session_mut().select(None);
+                    if self.properties.is_shown() {
+                        self.properties.close();
+                        ctx.request_repaint();
+                    } else {
+                        self.session_mut().select(None);
+                    }
                 }
             }
             // Les autres actions, les outils les font eux-mêmes.
@@ -878,28 +931,30 @@ impl App {
             || self.rename.is_on_plan()
             || self.catalog.is_open()
             || self.insert.is_open()
+            || self.drawer.height() > 0.0
             || self.meter.running());
+        let offers = !(self.properties.is_shown() || self.properties.is_coming());
         let session = self.open.session();
-        let (mut connects, mut change) = (false, None);
+        let (mut asked, mut change) = (None, None);
         let named = if is_free {
             let free = between(all, bars);
             let open = self.tools.swaps().map(|(_, side)| side);
             change = self.cable_bar.show(ui, palette, session, (all.min, free), open);
-            let bar = self.rename.bar(ui, palette, session, all.min, free);
-            bar.and_then(|(named, asked)| {
-                connects = asked;
+            let bar = self.rename.bar(ui, palette, session, (all.min, free), offers);
+            bar.and_then(|(named, action)| {
+                asked = action;
                 named
             })
         } else {
             self.rename.show(ui, palette, session, all.min)
         };
         // Un lecteur d'écran clique sans toucher au champ : le nom se garde, comme pour un clic ailleurs.
-        let named = named.or_else(|| connects.then(|| self.rename.leave(ui.ctx(), 0)).flatten());
+        let named = named.or_else(|| asked.and_then(|_| self.rename.leave(ui.ctx(), 0)));
         if let Some(named) = named.or_else(|| self.rename.sweep(ui.ctx())) {
             self.name(ui, named, bars);
         }
-        if connects {
-            self.act(Action::Connect, bars, ui);
+        if let Some(action) = asked {
+            self.act(action, bars, ui);
         }
         match change {
             None => {}
@@ -926,7 +981,7 @@ impl App {
     /// Prend un câble en main, depuis le menu des câbles. Choisi au clavier, le clavier va au plan : Tab y mène au premier
     /// équipement, Entrée montre ses ports.
     fn take_cable(&mut self, ui: &Ui, medium: Option<Medium>, bars: &Bars) {
-        keep_name(ui.ctx(), &mut self.rename, self.open.session_mut());
+        self.keep_typing(ui.ctx());
         self.put_away();
         self.notices.clear();
         self.tools.take_cable(medium, self.open.session_mut());
@@ -1035,7 +1090,9 @@ impl App {
         let armed = self.tools.placing();
         let bottom = bars.bottom() - EDGE + BETWEEN;
         let top = bars.top() - EDGE;
-        let pick = self.catalog.show(ui, palette, (top, bottom), armed, tiles);
+        let pick = self
+            .catalog
+            .show(ui, palette, (top, bottom, bars.right()), armed, tiles);
         let inserted = self.insert.show(ui, palette, ui.max_rect().min, tiles);
         if let Some(kind) = armed.filter(|_| self.carries && self.tools.preview().is_none())
             && let Some(at) = ui.input(|input| input.pointer.latest_pos())
@@ -1282,7 +1339,7 @@ impl App {
 fn between(all: Rect, bars: &Bars) -> Rect {
     Rect::from_min_max(
         pos2(all.left() + EDGE, all.top() + bars.top()),
-        pos2(all.right() - EDGE, all.bottom() - bars.bottom()),
+        pos2(all.right() - EDGE - bars.right(), all.bottom() - bars.bottom()),
     )
 }
 
@@ -1299,13 +1356,6 @@ fn typed(ctx: &Context) -> String {
         });
     });
     typed
-}
-
-/// Garde le nom en train de s'écrire, comme un clic ailleurs. Un nom refusé laisse l'ancien.
-fn keep_name(ctx: &Context, rename: &mut Rename, session: &mut Session) {
-    if let Some(Named { device, name, .. }) = rename.leave(ctx, usize::MAX) {
-        let _ = session.play(&Command::Rename { device, name });
-    }
 }
 
 /// Termine un déplacement en cours, ou pose la tuile qui glisse, comme si tout se relâchait : cela compte alors parmi les

@@ -25,6 +25,12 @@ mod add;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/drawer.rs"]
+mod drawer;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/files.rs"]
 mod files;
 #[path = "window/link.rs"]
@@ -39,6 +45,12 @@ mod natural;
 )]
 #[path = "window/ports.rs"]
 mod ports;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/properties.rs"]
+mod properties;
 #[path = "window/reach.rs"]
 mod reach;
 #[allow(
@@ -72,8 +84,15 @@ fn open(builder: HarnessBuilder<App>, app: App) -> Window {
     window
 }
 
-/// Ses premières images seulement, autant que cette fenêtre en permet.
-fn mount(builder: HarnessBuilder<App>, app: App) -> Window {
+/// Ses premières images seulement, autant que cette fenêtre en permet. Le tiroir des propriétés y est déjà fermé, comme par sa croix : un
+/// clic ne l'ouvre pas.
+fn mount(builder: HarnessBuilder<App>, mut app: App) -> Window {
+    app.refuse_properties();
+    fresh(builder, app)
+}
+
+/// La même chose, telle qu'au premier lancement.
+fn fresh(builder: HarnessBuilder<App>, app: App) -> Window {
     builder.build_ui_state(
         |ui, app| {
             // Comme dans la vraie fenêtre : sans marge, sur la couleur dont elle s'efface.

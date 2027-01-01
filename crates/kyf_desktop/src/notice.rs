@@ -37,6 +37,8 @@ pub enum Pressed {
     Reveal,
     /// Rendre la ligne que l'on vient de retirer de l'accueil.
     PutBack,
+    /// Copier la saisie que le tiroir n'a pas pu garder.
+    CopyLost,
 }
 
 /// Quand une phrase se dit, si une autre est à l'écran.
@@ -147,6 +149,17 @@ impl Notices {
             removes: false,
         };
         self.put(notice, Some(Pressed::Reveal), None, Turn::Now, None);
+    }
+
+    /// Dit qu'une saisie n'a pas été gardée. Son bouton la copie.
+    pub fn lost(&mut self, text: String) {
+        let notice = Notice {
+            name: None,
+            text,
+            undoes: None,
+            removes: false,
+        };
+        self.put(notice, Some(Pressed::CopyLost), None, Turn::Now, None);
     }
 
     /// Dit qu'une ligne est partie de l'accueil. `lingers` : il dure deux fois plus, puis attend encore le prochain geste.
@@ -411,6 +424,7 @@ fn content(
             .small(),
         Pressed::PutBack => Button::text(file_texts::Button::Cancel.text(), Look::Framed).small(),
         Pressed::File(button, _) => Button::text(button.text(), Look::Framed).small(),
+        Pressed::CopyLost => Button::text("Copier", Look::Framed).small(),
         Pressed::Reveal => Button::text(exporting::texts::REVEAL, Look::Framed).small(),
     });
     let button = shown.as_ref().map_or(0.0, |button| button.needs(ui) + GAP);

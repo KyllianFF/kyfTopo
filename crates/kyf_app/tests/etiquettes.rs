@@ -418,7 +418,8 @@ fn presque_tous_les_noms_s_ecrivent_des_quarante_pour_cent() {
 #[test]
 fn tout_voir_tient_compte_des_textes_qui_apparaissent() {
     const BARS: Insets = Insets {
-        side: 24.0,
+        left: 24.0,
+        right: 24.0,
         top: 64.0,
         bottom: 64.0,
     };
@@ -430,8 +431,8 @@ fn tout_voir_tient_compte_des_textes_qui_apparaissent() {
             let view = session.view();
             let place = session.scene().on_screen(&view).unwrap();
             let room = Rect::from_points(
-                Point::new(BARS.side - 0.1, BARS.top - 0.1),
-                Point::new(width - BARS.side + 0.1, height - BARS.bottom + 0.1),
+                Point::new(BARS.left - 0.1, BARS.top - 0.1),
+                Point::new(width - BARS.right + 0.1, height - BARS.bottom + 0.1),
             );
             assert!(
                 room.contains(place.min) && room.contains(place.max),
@@ -589,5 +590,21 @@ fn la_plupart_des_noms_et_des_adresses_s_ecrivent() {
                 "{title} à {zoom} : {addressed} % des adresses"
             );
         }
+    }
+}
+
+#[test]
+fn le_milieu_reste_a_l_ecran_meme_sans_place() {
+    let mut session = open(samples::siege().unwrap());
+    session.resize(470.0, 540.0);
+    for (right, x) in [(0.0, 235.0), (460.0, 5.0), (472.0, 0.0), (2_000.0, 0.0)] {
+        session.set_room(Insets {
+            right,
+            ..Insets::default()
+        });
+        assert!(
+            (session.view().to_screen(session.center()).x - x).abs() < 1e-6,
+            "{right}"
+        );
     }
 }

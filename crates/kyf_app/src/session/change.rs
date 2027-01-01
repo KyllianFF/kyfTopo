@@ -157,6 +157,11 @@ impl Session {
         Ok(self.run(&Command::Delete { objects })?.1)
     }
 
+    /// Vrai si le schéma se regarde seulement.
+    pub fn is_read_only(&self) -> bool {
+        self.can_change().is_err()
+    }
+
     /// Refuse si le schéma se regarde seulement.
     pub(crate) fn can_change(&self) -> Result<(), Refused> {
         match self.access {
