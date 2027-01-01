@@ -82,6 +82,12 @@ impl Menu {
                 if line.show(ui, palette).clicked() {
                     asked = Some(Choice::Do(Action::Connect));
                 }
+                let name = shortcuts::of(Action::Properties).map_or("", |line| line.name);
+                let key = crate::bar::key(Action::Properties);
+                let line = Line::new(Role::MenuItem, name, WIDTH).key(&key);
+                if line.show(ui, palette).clicked() {
+                    asked = Some(Action::Properties);
+                }
                 menu_rule(ui, palette, WIDTH);
             }
             for action in [Action::Copy, Action::Duplicate] {

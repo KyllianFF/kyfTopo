@@ -229,7 +229,7 @@ fn dress(ctx: &egui::Context) {
             visuals.window_corner_radius = CornerRadius::same(RADIUS_PANEL);
             visuals.menu_corner_radius = CornerRadius::same(RADIUS_PANEL);
             visuals.selection.bg_fill = palette.active;
-            visuals.selection.stroke = Stroke::new(1.0, palette.ink);
+            visuals.selection.stroke = Stroke::new(1.0, palette.on_active);
             visuals.text_cursor.stroke = Stroke::new(1.5, palette.ink);
             let shadow = shadow(&palette);
             visuals.popup_shadow = shadow;

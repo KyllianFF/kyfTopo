@@ -246,6 +246,23 @@ fn chaque_ligne_se_lit_au_survol_et_au_clavier_dans_les_quatre_themes() {
 }
 
 #[test]
+fn un_texte_choisi_se_lit_dans_les_quatre_themes() {
+    for (theme, high) in [
+        (Theme::Light, false),
+        (Theme::Dark, false),
+        (Theme::Light, true),
+        (Theme::Dark, true),
+    ] {
+        let mut window = build(builder(theme, [900.0, 700.0], 1.0), Sample::Siege);
+        theme::set_contrast(&window.ctx, high);
+        window.run();
+        let own = window.ctx.global_style().visuals.selection;
+        let own = contrast(own.stroke.color, own.bg_fill);
+        assert!(own >= 4.5, "{theme:?} {high} {own}");
+    }
+}
+
+#[test]
 fn autres_commandes_s_ouvre_au_clavier() {
     for key in [Key::Enter, Key::Space] {
         for hovers in [false, true] {
