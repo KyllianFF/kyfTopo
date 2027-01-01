@@ -28,6 +28,8 @@ mod home;
 mod importing;
 #[path = "questions.rs"]
 mod questions;
+#[path = "settings.rs"]
+mod settings;
 #[path = "title.rs"]
 mod title;
 

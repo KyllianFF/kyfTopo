@@ -25,6 +25,12 @@ mod add;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/attach.rs"]
+mod attach;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/display.rs"]
 mod display;
 #[allow(
@@ -33,12 +39,6 @@ mod display;
 )]
 #[path = "window/drawer.rs"]
 mod drawer;
-#[allow(
-    clippy::unwrap_used,
-    reason = "un module d'essai : ses fonctions d'aide aussi"
-)]
-#[path = "window/attach.rs"]
-mod attach;
 #[allow(
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
