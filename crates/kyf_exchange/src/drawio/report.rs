@@ -47,6 +47,10 @@ pub enum Reason {
     ShortenedList,
     /// VLAN qu'une autre page nomme autrement : le premier nom reste.
     OtherVlanName,
+    /// Numéro que plusieurs VLAN du fichier portent, alors qu'une page laissée s'en sert aussi : tous restent.
+    TwinVlan,
+    /// VLAN du fichier qui ne sert à aucune page, alors que l'on en laisse : il reste.
+    UnusedVlan,
 
     /// Câble dont un bout n'est sur rien.
     LooseCable,
@@ -175,6 +179,8 @@ impl Reason {
             | Self::FoldedGroup
             | Self::ShortenedList
             | Self::OtherVlanName
+            | Self::TwinVlan
+            | Self::UnusedVlan
             | Self::PlacedLabel
             | Self::PlacedName
             | Self::ShortenedAggregate

@@ -12,10 +12,12 @@ use crate::texts::named;
 use keep::Keep;
 use kyf_exchange::drawio::{self, ImportError, Numbers, Progress, Reason, Report, Taken};
 use kyf_exchange::{kyfrev, visio};
-use kyf_model::{Document, MAX_ALL_INTERFACES, MAX_OBJECTS, MAX_SIZE, MAX_TITLE, ObjectId, Vlan, shorten};
+use kyf_model::{
+    Document, MAX_ALL_INTERFACES, MAX_OBJECTS, MAX_SIZE, MAX_TITLE, ObjectId, Vlan, VlanId, shorten,
+};
 use kyf_storage::{OpenFile, SystemDisk, Work};
 pub use kyf_storage::{Secrecy, StorageError};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -292,6 +294,8 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
         vlans: Vec::new(),
         renamed: Vec::new(),
         unkept: 0,
+        twins: Vec::new(),
+        unused: (0, Vec::new()),
         taken: Taken::default(),
         cut: 0,
         told: Told::default(),
@@ -424,6 +428,10 @@ pub struct Draft {
     vlans: Vec<Vlan>,
     renamed: Vec<String>,
     unkept: usize,
+    /// Ceux du fichier que l'on garde dans le doute, si l'on laisse une page : les numéros que plusieurs portent, et ceux dont aucune ne
+    /// se sert, avec le nombre de ces VLAN.
+    twins: Vec<String>,
+    unused: (usize, Vec<String>),
     /// Ce que gardent les pages cochées, et combien de câbles y perdent un bout.
     taken: Taken,
     cut: usize,
@@ -552,8 +560,25 @@ impl Draft {
         let stays = |vlan: &&Vlan| kept.has(vlan.number) || !left.has(vlan.number);
         self.vlans = all.iter().filter(stays).cloned().collect();
         self.unkept = all.len() - self.vlans.len();
+        (self.twins, self.unused) = (Vec::new(), (0, Vec::new()));
         if self.count() == 0 {
             (self.vlans, self.unkept) = (Vec::new(), 0);
+        }
+        if !self.can_keep_more() {
+            return;
+        }
+        let mut times: BTreeMap<u16, usize> = BTreeMap::new();
+        for vlan in &self.vlans {
+            *times.entry(vlan.number.number()).or_default() += 1;
+        }
+        for (number, times) in times {
+            let Some(id) = VlanId::new(number) else { continue };
+            if !kept.has(id) {
+                self.unused.0 += times;
+                self.unused.1.push(number.to_string());
+            } else if left.has(id) && times > 1 {
+                self.twins.push(number.to_string());
+            }
         }
     }
 
@@ -694,6 +719,14 @@ impl Draft {
         match reason {
             Reason::CableToOtherPage => count += self.cut,
             Reason::VlanOfOtherPage => count += self.unkept,
+            Reason::TwinVlan => {
+                count += self.twins.len();
+                texts.extend(self.twins.iter().map(String::as_str));
+            }
+            Reason::UnusedVlan => {
+                count += self.unused.0;
+                texts.extend(self.unused.1.iter().map(String::as_str));
+            }
             Reason::OtherVlanName => {
                 count += self.renamed.len();
                 let mut seen = HashSet::new();

@@ -479,6 +479,95 @@ fn les_vlan_de_kyfrev_suivent_les_pages() {
     }
 }
 
+/// Ce que l'on ne sait pas ranger par page reste, et le compte rendu le dit dès qu'une page est décochée.
+#[test]
+fn les_vlan_gardes_dans_le_doute_se_disent() {
+    let port = |id: &str, page: &str, vlans: &str| {
+        format!(
+            r#"{{ "id": "{id}", "page": "{page}", "interfaces": [{{ "id": "1", "vlan": {{ "mode": "trunk", "tagues": "{vlans}" }} }}] }}"#
+        )
+    };
+    let vlan = |rank: usize, (number, name): (u16, &str)| {
+        format!(r#"{{ "id": "v{rank}", "numero": {number}, "nom": "{name}" }}"#)
+    };
+    let plan = |vlans: &[(u16, &str)], uses: [&str; 2]| {
+        let vlans: Vec<_> = vlans
+            .iter()
+            .enumerate()
+            .map(|(rank, one)| vlan(rank, *one))
+            .collect();
+        let json = format!(
+            r#"{{ "format": 4, "pages": [{{ "id": "p1" }}, {{ "id": "p2" }}], "equipements": [{}, {}], "vlans": [{}] }}"#,
+            port("a", "p1", uses[0]),
+            port("b", "p2", uses[1]),
+            vlans.join(",")
+        );
+        lire("Plan.json", json).unwrap()
+    };
+    let said = |draft: &Draft| -> Vec<String> {
+        let lines = draft.approximate().iter().chain(draft.left());
+        lines
+            .map(|line| line.text.clone())
+            .filter(|text| text.contains("VLAN"))
+            .collect()
+    };
+    let twins = [
+        (20, "Paie"),
+        (20, "Imprimantes"),
+        (30, "Vide"),
+        (40, "Radio"),
+        (40, "Radio"),
+        (50, "Seul"),
+    ];
+    let mut draft = plan(&twins, ["20,40,50", "20,50"]);
+    // Tout est coché : rien n'est gardé dans le doute.
+    assert_eq!(said(&draft), [""; 0]);
+    draft.keep(0, false);
+    assert_eq!(
+        said(&draft),
+        [
+            "VLAN 20, plusieurs fois dans le fichier\u{a0}: gardé avec tous ses noms, rien ne dit lequel sert à quelle page",
+            "1 VLAN sans usage, gardé avec son nom\u{a0}: 30",
+            "2 VLAN qui ne servent qu'à des pages non cochées",
+        ]
+    );
+    let kept = draft.finish().unwrap();
+    let names: Vec<_> = kept
+        .session
+        .document()
+        .vlans()
+        .iter()
+        .map(|vlan| &*vlan.name)
+        .collect();
+    assert_eq!(names, ["Paie", "Imprimantes", "Vide", "Seul"]);
+    // L'autre page seule : le 40 ne sert qu'à elle, rien n'y est douteux.
+    let mut draft = plan(&twins, ["20,40,50", "20,50"]);
+    draft.keep(1, false);
+    assert!(
+        said(&draft)[0].starts_with("VLAN 20, plusieurs"),
+        "{:?}",
+        said(&draft)
+    );
+    draft.keep(0, false);
+    assert_eq!(said(&draft), [""; 0]);
+    draft.keep_all();
+    assert_eq!(said(&draft), [""; 0]);
+    // Plusieurs numéros, et trop pour les dire tous.
+    let many: Vec<_> = (1..=8)
+        .flat_map(|number| [(number, "A"), (number, "B"), (number + 100, "C")])
+        .collect();
+    let mut draft = plan(&many, ["1-8", "1-8"]);
+    draft.keep(1, false);
+    assert_eq!(
+        said(&draft),
+        [
+            "VLAN 1, 2, 3, 4, 5, 6 et 2 autres, plusieurs fois dans le fichier\u{a0}: gardés avec tous leurs noms, rien ne dit lequel \
+             sert à quelle page",
+            "8 VLAN sans usage, gardés avec leurs noms\u{a0}: 101, 102, 103, 104, 105, 106 et 2 autres",
+        ]
+    );
+}
+
 /// Un câble dessiné seulement sur une page décochée n'est pas gardé, même si ses deux équipements sont aussi sur une autre.
 #[test]
 fn un_cable_d_une_page_decochee_ne_reste_pas() {
