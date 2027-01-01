@@ -51,7 +51,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Barres d'outils en haut et en bas. Ce qui n'existe pas encore est grisé, à sa place. Dans une petite fenêtre, la vue, la revue, « Présenter » et « Exporter… » passent sous le « ··· » de la barre de titre.
 - Un lecteur d'écran trouve chaque équipement visible, et tout ce qu'il a sous le doigt ou le pointeur.
 - Le contraste élevé de Windows est suivi.
-- Noms posés à côté ou au-dessous des équipements, jamais l'un sur l'autre ; un nom ou une adresse sans place attend qu'on s'approche.
+- Noms posés à côté ou au-dessous des équipements, jamais l'un sur l'autre. Un nom long sans place s'écrit sur deux lignes, sinon coupé au milieu (« Switch du…, étage 2 ») ; il se complète en s'approchant et se lit en entier au survol. De loin, un nom ou une adresse peut encore attendre qu'on s'approche.
 - VLAN écrits sur les câbles, dans la couleur du VLAN : courts de loin, entiers de près. Une seule étiquette pour un agrégat, une par configuration pour des câbles parallèles.
 - Ports et débits au bout de chaque câble à partir de 150 %.
 - Le survol montre les étiquettes qui attendaient leur place, et une bulle donne la liste entière des VLAN quand elle est abrégée.

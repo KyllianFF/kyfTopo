@@ -48,6 +48,44 @@ fn documents() -> Vec<Document> {
     all
 }
 
+/// Un nom long d'après le nom et le rang de l'équipement.
+type Naming = fn(&str, usize) -> String;
+
+/// Trois façons d'avoir des noms longs. Les deuxièmes ne diffèrent que par leur fin ; les troisièmes dépassent toute largeur.
+const NAMINGS: [Naming; 3] = [
+    |name, _| format!("{name} du bâtiment des archives, au fond"),
+    |_, rank| format!("Commutateur du bâtiment A, étage {rank}"),
+    |name, rank| format!("{name} {} n° {rank}", "de la salle des machines ".repeat(3)),
+];
+
+/// Le même schéma, avec ces noms.
+fn renamed(document: &Document, naming: Naming) -> Option<Document> {
+    let devices = document.devices().iter().cloned().enumerate();
+    let devices = devices.map(|(rank, mut device)| {
+        device.name = naming(&device.name, rank);
+        device
+    });
+    let made = Document::new(document.title(), devices.collect(), document.links().to_vec()).ok()?;
+    let made = made.with_aggregates(document.aggregates().to_vec()).ok()?;
+    let made = made.with_vlans(document.vlans().to_vec()).ok()?;
+    Some(
+        made.with_cabling(document.cabling())
+            .with_labels(document.labels()),
+    )
+}
+
+/// Les mêmes schémas, sauf le plus grand, avec des noms longs.
+fn long_documents() -> Vec<Document> {
+    let documents = documents();
+    let small = documents.iter().filter(|one| one.devices().len() < 2_000);
+    let all: Vec<Document> = small
+        .flat_map(|one| NAMINGS.map(|naming| renamed(one, naming)))
+        .flatten()
+        .collect();
+    assert_eq!(all.len(), 27);
+    all
+}
+
 fn view(zoom: f64) -> View {
     View {
         zoom,
@@ -163,7 +201,30 @@ fn crossed<'a>(items: &[Item], view: &View, labels: &'a [Written]) -> HashSet<&'
 
 #[test]
 fn aucune_etiquette_n_en_touche_une_autre_ni_un_equipement_ni_un_cable() {
-    for document in documents() {
+    check_free(
+        documents(),
+        |count| if count > 13 { 4.max(count / 25) } else { 0 },
+    );
+}
+
+/// Un nom long ne touche rien, lui non plus. S'il cache un câble, faute d'une place libre à 85 %, il le cache aussi de loin,
+/// mais aucun autre ne s'y ajoute.
+#[test]
+fn les_noms_longs_ne_touchent_rien_non_plus() {
+    // Les faisceaux aux noms longs ont déjà un port sur un câble à 240 %, que les noms soient coupés ou non.
+    let mut documents = long_documents();
+    documents.retain(|one| one.title() != "Faisceaux");
+    for hiding in check_free(documents, |count| count * 2 / 5) {
+        let near = hiding[ZOOMS.iter().position(|zoom| *zoom == 0.85).unwrap()];
+        assert!(hiding.iter().all(|names| *names <= near), "{hiding:?}");
+    }
+}
+
+/// `hides` : combien de noms peuvent cacher un câble, pour tant d'équipements. Rend combien le font, à chaque zoom.
+fn check_free(documents: Vec<Document>, hides: impl Fn(usize) -> usize) -> Vec<Vec<usize>> {
+    let mut all = Vec::new();
+    for document in documents {
+        let mut hiding = Vec::new();
         let title = document.title().to_owned();
         let count = document.devices().len();
         let session = open(document);
@@ -197,8 +258,8 @@ fn aucune_etiquette_n_en_touche_une_autre_ni_un_equipement_ni_un_cable() {
             // Un nom sans aucune place libre en cache quand même : il doit rester une exception.
             let names = under(|label| label.owner == Owner::Device);
             println!("{title} à {zoom} : {names} noms sur un câble");
-            assert!(names <= 4.max(count / 25), "{title} à {zoom} : {names}");
-            assert!(count > 13 || names == 0, "{title} à {zoom} : {names}");
+            assert!(names <= hides(count), "{title} à {zoom} : {names}");
+            hiding.push(names);
             let ports = under(|label| label.owner == Owner::Cable && label.frame.is_none());
             assert_eq!(ports, 0, "{title} à {zoom} : un port sur un câble");
             // Et chaque VLAN est sur le sien.
@@ -221,12 +282,24 @@ fn aucune_etiquette_n_en_touche_une_autre_ni_un_equipement_ni_un_cable() {
                 );
             }
         }
+        all.push(hiding);
     }
+    all
+}
+
+/// Ce que dit une étiquette : le nom est-il entier, combien de lettres il a, et l'adresse est-elle là.
+fn said(label: &Label) -> (bool, usize, bool) {
+    let name = label.lines.iter().filter(|line| line.face() == Face::Strong);
+    let letters = name
+        .flat_map(|line| line.text().chars())
+        .filter(|one| *one != ' ');
+    let has_address = label.lines.iter().any(|line| line.face() == Face::Mono);
+    (label.full.is_none(), letters.count(), has_address)
 }
 
 #[test]
 fn de_plus_pres_aucun_texte_ne_disparait_ni_ne_change_de_cote() {
-    for document in documents() {
+    for document in documents().into_iter().chain(long_documents()) {
         let session = open(document);
         let mut before: HashMap<String, &Label> = HashMap::new();
         for zoom in ZOOMS {
@@ -242,7 +315,16 @@ fn de_plus_pres_aucun_texte_ne_disparait_ni_ne_change_de_cote() {
                     (old.anchor, old.side, old.shift, old.cover),
                     (new.anchor, new.side, new.shift, new.cover)
                 );
-                assert!(new.lines.len() >= old.lines.len() || new.lines.len() == 1);
+                if new.owner == Owner::Device {
+                    // Un nom coupé se complète, et une adresse écrite reste.
+                    let ((whole, letters, address), after) = (said(old), said(new));
+                    assert!(
+                        after.0 >= whole && after.1 >= letters && after.2 >= address,
+                        "{name} à {zoom} : {old:?} puis {new:?}"
+                    );
+                } else {
+                    assert!(new.lines.len() >= old.lines.len() || new.lines.len() == 1);
+                }
             }
             before = now;
         }
@@ -252,16 +334,17 @@ fn de_plus_pres_aucun_texte_ne_disparait_ni_ne_change_de_cote() {
 }
 
 /// D'un palier à l'autre, la ligne d'écriture d'un nom reste où elle est : l'adresse n'arrive que dans la place prévue.
-/// Seul le passage du plan vu de loin aux adresses peut la déplacer. Un nom coupé en deux lignes ne l'est que de loin.
+/// Seul le passage du plan vu de loin aux adresses peut la déplacer. Un nom coupé se complète sur place.
 #[test]
 fn un_nom_ne_bouge_qu_a_cinquante_cinq_pour_cent() {
-    let mut moved = 0;
-    for document in documents() {
+    let (mut moved, mut completed) = (0, 0);
+    for document in documents().into_iter().chain(long_documents()) {
         let title = document.title().to_owned();
         for session in [open(document.clone()), Session::new(document)] {
             let items = &session.scene().items;
             // Du point auquel il tient à sa première ligne d'écriture, en pixels.
-            let lines = |zoom: f64| -> HashMap<&str, (&str, Point)> {
+            // Avec le nombre de lignes du nom.
+            let lines = |zoom: f64| -> HashMap<&str, (&Label, Point, usize)> {
                 let view = view(zoom);
                 let line = |label: &Label| {
                     let anchor = view.to_screen(label.anchor);
@@ -270,7 +353,10 @@ fn un_nom_ne_bouge_qu_a_cinquante_cinq_pour_cent() {
                 };
                 let found = names(items, &view).into_iter();
                 found
-                    .filter_map(|(id, label)| Some((id, (label.lines[0].text(), line(label)?))))
+                    .filter_map(|(id, label)| {
+                        let name = label.lines.iter().filter(|line| line.face() == Face::Strong);
+                        Some((id, (label, line(label)?, name.count())))
+                    })
                     .collect()
             };
             let mut steps: Vec<f64> = items
@@ -284,11 +370,14 @@ fn un_nom_ne_bouge_qu_a_cinquante_cinq_pour_cent() {
             steps.dedup();
             for zoom in steps {
                 let (before, after) = (lines(zoom * (1.0 - 1e-9)), lines(zoom));
-                for (id, (text, old)) in before {
-                    let (now, new) = after[id];
-                    let still = text == now && (old.x - new.x).hypot(old.y - new.y) < 0.01;
-                    // De loin, un nom coupé en deux peut redevenir une ligne : c'est admis.
-                    let joined = zoom < 0.55 && text != now && now.starts_with(text);
+                for (id, (label, old, was)) in before {
+                    let (next, new, count) = after[id];
+                    let [text, now] = [label, next].map(|label| label.lines[0].text());
+                    let is_there = (old.x - new.x).hypot(old.y - new.y) < 0.01;
+                    let still = is_there && (text == now || label.full.is_some());
+                    completed += usize::from(still && text != now);
+                    // Un nom sur deux lignes peut redevenir une ligne, et un nom coupé passer sur deux : c'est admis.
+                    let joined = was != count;
                     assert!(
                         still || joined || zoom == 0.55,
                         "{title} à {zoom} : « {text} » en {old:?} puis « {now} » en {new:?}"
@@ -298,7 +387,104 @@ fn un_nom_ne_bouge_qu_a_cinquante_cinq_pour_cent() {
             }
         }
     }
-    println!("{moved} noms bougent à 55 %");
+    println!("{moved} noms bougent à 55 %, {completed} se complètent sur place");
+    assert!(completed > 20, "{completed}");
+}
+
+/// L'image qui a montré le défaut : le siège aux noms longs, dans une petite fenêtre. Chacun a son nom, et aucun n'en sort.
+#[test]
+fn tout_voir_montre_le_nom_long_de_chaque_equipement() {
+    // Les derniers noms dépassent toute largeur : « Tout voir » recule alors jusqu'à ne plus en écrire aucun.
+    for naming in &NAMINGS[..2] {
+        for (width, height) in [(900.0, 700.0), (1_280.0, 800.0), (3_440.0, 1_440.0)] {
+            let mut session = Session::new(renamed(&samples::siege().unwrap(), *naming).unwrap());
+            session.resize(width, height);
+            session.fit(Insets {
+                side: 24.0,
+                top: 64.0,
+                bottom: 64.0,
+            });
+            let view = session.view();
+            let labels = names(&session.scene().items, &view);
+            let texts: Vec<&str> = labels.iter().map(|(_, label)| label.lines[0].text()).collect();
+            assert_eq!(labels.len(), 13, "{width} à {} : {texts:?}", view.zoom);
+            for (id, label) in labels {
+                let place = view.label(label).unwrap().place;
+                let is_in =
+                    place.min.x >= 0.0 && place.max.x <= width && place.min.y >= 0.0 && place.max.y <= height;
+                assert!(is_in, "{id} à {} : {place:?}", view.zoom);
+            }
+        }
+    }
+}
+
+/// Des noms qui ne diffèrent que par leur fin restent distincts, de loin comme de près.
+#[test]
+fn deux_noms_coupes_restent_distincts() {
+    let mut cuts = 0;
+    for document in documents().iter().filter(|one| one.devices().len() <= 50) {
+        let session = open(renamed(document, NAMINGS[1]).unwrap());
+        for zoom in ZOOMS {
+            let mut seen = HashSet::new();
+            for (id, label) in names(&session.scene().items, &view(zoom)) {
+                let name = label.lines.iter().filter(|line| line.face() == Face::Strong);
+                let text: String = name.map(|line| line.text()).collect();
+                cuts += usize::from(text.contains('…'));
+                assert!(seen.insert(text.clone()), "{id} à {zoom} : deux fois « {text} »");
+            }
+        }
+    }
+    assert!(cuts > 50, "{cuts}");
+}
+
+/// Déplacer un équipement pas à pas ne change pas les noms qui en sont loin.
+#[test]
+fn deplacer_un_equipement_laisse_les_noms_lointains() {
+    let document = renamed(&samples::generated(50).unwrap(), NAMINGS[0]).unwrap();
+    let read = |document: Document| -> HashMap<String, (Side, f64, String)> {
+        let session = Session::new(document);
+        let items = &session.scene().items;
+        let label = |label: &Label| {
+            let lines: Vec<&str> = label.lines.iter().map(|line| line.text()).collect();
+            (label.side, label.shift, lines.join(" / "))
+        };
+        [0.4, 0.6, 0.85, 1.5]
+            .into_iter()
+            .flat_map(|zoom| {
+                names(items, &view(zoom))
+                    .into_iter()
+                    .map(move |(id, one)| (format!("{id} {zoom}"), label(one)))
+            })
+            .collect()
+    };
+    let (mut far, mut count) = (0, 0);
+    for rank in [3, 20, 45] {
+        let start = document.devices()[rank].position;
+        let mut before = read(document.clone());
+        for step in 1..=10 {
+            let mut devices = document.devices().to_vec();
+            devices[rank].position.x = start.x + 10.0 * f64::from(step);
+            let moved = Document::new("Essai", devices, document.links().to_vec()).unwrap();
+            let moved = moved
+                .with_cabling(document.cabling())
+                .with_labels(document.labels());
+            let now = read(moved);
+            for device in document.devices() {
+                let away = (device.position.x - start.x).hypot(device.position.y - start.y);
+                if away < 900.0 {
+                    continue;
+                }
+                for zoom in [0.4, 0.6, 0.85, 1.5] {
+                    let key = format!("{} {zoom}", device.id.as_str());
+                    far += usize::from(before.get(&key) != now.get(&key));
+                    count += 1;
+                }
+            }
+            before = now;
+        }
+    }
+    println!("{far} textes lointains changés sur {count}");
+    assert!(count > 1_000 && far == 0, "{far} sur {count}");
 }
 
 #[test]

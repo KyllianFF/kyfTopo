@@ -31,6 +31,8 @@ mod files;
 mod link;
 #[path = "window/modify.rs"]
 mod modify;
+#[path = "window/names.rs"]
+mod names;
 #[path = "window/natural.rs"]
 mod natural;
 #[allow(
