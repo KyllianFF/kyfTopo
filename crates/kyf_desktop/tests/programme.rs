@@ -27,8 +27,14 @@ const AFTER: &str = "apres";
 /// Rien : seul compte ce que Windows charge avant le programme.
 const NOTHING: &str = "rien";
 
-/// Le cœur de Windows : déjà là dans tout programme, il n'en cherche pas d'autre. `api-ms-win-core-` en est un autre nom.
-const CORE: [&str; 3] = ["ntdll.dll", "kernel32.dll", "kernelbase.dll"];
+/// Le cœur de Windows : déjà là dans tout programme, il n'en cherche pas d'autre. Le dernier est un autre nom de `kernelbase`. Il
+/// est entier : `api-ms-win-core-winrt-l1-1-0`, lui, mène à `combase`.
+const CORE: [&str; 4] = [
+    "ntdll.dll",
+    "kernel32.dll",
+    "kernelbase.dll",
+    "api-ms-win-core-synch-l1-2-0.dll",
+];
 
 /// Celles que Windows n'a pas, ou pas toujours : un programme qui les cherche les prend où il peut.
 const ABSENT: [&str; 4] = [
@@ -145,7 +151,7 @@ fn kyftopo_ne_cherche_ses_bibliotheques_que_dans_system32() {
     println!("au lancement : {first:#?}\nau premier appel : {late:#?}");
     // Une bibliothèque de Windows en charge d'autres, où qu'elles soient, avant que nous ayons pu rien dire. Une nouvelle venue ici se
     // met dans `crates/kyf_windows/link.rs`.
-    let early = |name: &&String| !CORE.contains(&name.as_str()) && !name.starts_with("api-ms-win-core-");
+    let early = |name: &&String| !CORE.contains(&name.as_str());
     assert_eq!(first.iter().find(early), None, "chargée avant `main`");
     assert!(late.iter().any(|name| name == "dxgi.dll"), "{late:?}");
     let imports = [first, late].concat();
