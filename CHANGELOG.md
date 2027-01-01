@@ -85,6 +85,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Le format `.kyftopo` accepte plusieurs pages : un équipement peut être sur plusieurs, avec une place sur chacune, et un câble y a son propre tracé. Un schéma d'une seule page s'écrit comme avant ; à partir de deux, une version plus ancienne l'ouvre en lecture seule.
 - Un schéma de plusieurs pages s'ouvre pour l'instant en lecture seule, sur sa première page. Un bandeau et l'export disent combien il en a, même s'il vient d'une version plus récente. Le fichier ne change pas.
 - `docs/format` annonce les champs à venir : zones, notes, images, relations et informations détaillées.
+- Le format `.kyftopo` accepte des zones, des textes, des formes, des images et des relations entre équipements. kyfTopo les garde sans les montrer encore. Un schéma qui a des relations s'ouvre en lecture seule pour l'instant.
+- Un export dit quand des zones, des notes ou des relations n'y sont pas. Masqué, il remplace aussi les noms et les adresses écrits dedans, et n'emporte pas les images.
 
 ### Corrigé
 

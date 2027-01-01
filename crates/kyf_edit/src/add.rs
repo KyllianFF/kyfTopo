@@ -93,13 +93,16 @@ pub fn room(document: &Document, new: &[(Counted, usize)]) -> Result<(), Refusal
             Counted::Links => document.links().len(),
             Counted::Aggregates => document.aggregates().len(),
             Counted::Interfaces => ports(document.devices()),
-            Counted::Waypoints => points(document.links()),
+            Counted::Waypoints => document.waypoint_count(),
             Counted::Pages => document.pages().len(),
             Counted::Presences => {
                 let others = document.devices().iter().map(|device| device.elsewhere.len());
                 document.devices().len() + others.sum::<usize>()
             }
-            Counted::Traces => document.links().iter().map(|link| link.elsewhere.len()).sum(),
+            Counted::Traces => document.trace_count(),
+            Counted::Areas => document.areas().len(),
+            Counted::Notes => document.notes().len(),
+            Counted::Relations => document.relations().len(),
         };
         if new > 0 && old + new > most {
             return Err(Refusal::TooMany { what, most });

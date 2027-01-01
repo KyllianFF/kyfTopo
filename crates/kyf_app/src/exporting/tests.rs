@@ -316,6 +316,35 @@ fn les_pages_qui_manquent_se_disent_meme_dans_un_fichier_plus_recent() {
     }
 }
 
+/// Aucun écran ne montre encore les zones, les notes ni les relations : un dessin qui ne les a pas le dit, le fichier de kyfTopo les a.
+#[test]
+fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
+    let zones = include_bytes!("../../../../testdata/format/format-1-zones.kyftopo");
+    let session = open(zones).unwrap_or_else(|_| panic!("illisible")).session;
+    let missing = "les zones, les notes et les relations entre équipements n'y sont pas";
+    for format in Format::ALL {
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Plan".to_owned(),
+        };
+        let made = make(&subject, wish(format, BOTH)).unwrap_or_else(|why| panic!("{why:?}"));
+        let says = |text: &str| made.changes.iter().any(|line| line.contains(text));
+        let is_own = format == Format::Kyftopo;
+        assert_eq!(says(missing), !is_own, "{format:?} : {:?}", made.changes);
+        assert_eq!(says("les images n'y sont pas"), is_own, "{:?}", made.changes);
+        assert!(says("2 pages"), "{:?}", made.changes);
+        if is_own {
+            let again = kyf_format::read(&made.bytes).unwrap();
+            let counts = |document: &Document| {
+                let (areas, notes) = (document.areas().len(), document.notes().len());
+                [areas, notes, document.relations().len()]
+            };
+            assert_eq!(counts(&again.document), counts(session.document()));
+            assert!(!again.kept.has_unknown());
+        }
+    }
+}
+
 /// Un nom ou une adresse de la deuxième page, répété sur la première : il ne sort d'aucun export, et rien ne reste à dire.
 #[test]
 fn une_valeur_d_une_page_que_l_on_ne_voit_pas_se_masque() {

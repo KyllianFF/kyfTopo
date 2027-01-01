@@ -16,6 +16,10 @@ fn ce_qui_s_ecrit_se_relit() {
             format!("{:?}", opened.document.links()),
             format!("{:?}", document.explicit().links())
         );
+        assert_eq!(
+            format!("{:?}", opened.document.relations()),
+            format!("{:?}", document.explicit().relations())
+        );
         assert_eq!(opened.routes, routes, "graine {seed}");
         assert!(opened.kept.is_empty() && opened.recovery.is_none());
         assert_eq!((opened.access.clone(), opened.format), (Access::Write, 1));
@@ -82,6 +86,7 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
         elsewhere: (81..90).map(presence).collect(),
         interfaces: (100..120).map(port).collect(),
         locked: true,
+        group: Some(id(0)),
         ..Device::new(id(rank), hard(MAX_KIND), hard(MAX_NAME), place)
     };
     let end = |rank: usize| End {
@@ -159,6 +164,54 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
             bundle_speeds: true,
             compact: true,
         });
+    let size = Extent {
+        width: 1.234_567_890_123_456_7,
+        height: 1.234_567_890_123_456_7,
+    };
+    let color = Some(Color([255; 3]));
+    let area = |rank: usize| Area {
+        page: Some(id(80)),
+        kind: AreaKind::Building,
+        shape: AreaShape::Rounded,
+        name: hard(MAX_AREA_NAME),
+        color,
+        locked: true,
+        group: Some(id(0)),
+        ..Area::new(id(rank), place, size)
+    };
+    let note = |rank: usize| Note {
+        page: Some(id(80)),
+        size: Some(size),
+        tip: Some(place),
+        angle: long,
+        color,
+        image: Some(ImageName {
+            hash: [255; 32],
+            kind: ImageKind::Jpeg,
+        }),
+        group: Some(id(0)),
+        ..Note::new(id(rank), NoteKind::Rectangle, hard(200), place)
+    };
+    let relation = |rank: usize| Relation {
+        name: hard(MAX_RELATION_NAME),
+        page: Some(id(80)),
+        waypoints: vec![place; 20],
+        elsewhere: (81..84)
+            .map(|page| Course {
+                page: id(page),
+                waypoints: vec![place; 20],
+            })
+            .collect(),
+        status: Status::Maintenance,
+        ..Relation::new(id(rank), RelationKind::HighAvailability, id(0), id(1))
+    };
+    let document = document
+        .with_areas((200..220).map(area).collect())
+        .unwrap()
+        .with_notes((220..240).map(note).collect())
+        .unwrap()
+        .with_relations((240..260).map(relation).collect())
+        .unwrap();
     let bytes = save(&document, &Kept::default(), &routes);
     let written = text_of(&bytes).len();
     assert!(document.size() >= written, "{} < {written}", document.size());
@@ -195,6 +248,7 @@ fn une_valeur_par_defaut_ne_s_ecrit_pas() {
 #[test]
 fn le_fichier_commence_par_son_type_et_ne_dit_ni_date_ni_auteur() {
     let (document, routes) = random::document(1);
+    let document = document.with_relations(vec![]).unwrap();
     let bytes = save(&document, &Kept::default(), &routes);
     assert_eq!(&bytes[30..59], b"mimetypeapplication/x-kyftopo");
     let manifest = String::from_utf8(entry(&bytes, "manifest.json")).unwrap();

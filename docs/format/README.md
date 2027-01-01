@@ -11,6 +11,7 @@ Un fichier `.kyftopo` est une archive ZIP. Renommé en `.zip`, il s'ouvre avec n
 | `mimetype` | `application/x-kyftopo`, sans fin de ligne |
 | `manifest.json` | La version du format |
 | `document.json` | Le schéma |
+| `images/…` | Les images que des notes montrent. Voir `notes[]` |
 | `recovery.json` | Seulement dans une copie de reprise. Voir plus bas |
 
 Les fichiers JSON sont en UTF-8, sans marque d'ordre des octets.
@@ -53,9 +54,9 @@ Un lecteur commence par elles, avant de juger le reste. Même devant un contenu 
 | `requires` | Quand l'écrire | Sans elle |
 |---|---|---|
 | `pages` | Dès deux pages | Toutes les pages se dessineraient l'une sur l'autre |
-| `relations` ¹ | Dès une relation | Un lien entre deux équipements manquerait sans que rien ne le dise |
+| `relations` | Dès une relation | Un lien entre deux équipements manquerait sans que rien ne le dise |
 
-Un schéma d'une seule page, sans relation, ne demande rien : une version de kyfTopo d'avant les pages l'ouvre et le modifie.
+Un schéma d'une seule page, sans relation, ne demande rien : une version de kyfTopo d'avant les pages l'ouvre et le modifie. S'il a des zones, des notes ou des images, elle les garde sans les montrer.
 
 ¹ **Annoncé, pas encore écrit.** Cette marque, dans toute la page, dit un champ que kyfTopo ne lit ni n'écrit encore, mais dont le nom, la forme et les bornes sont arrêtés. D'ici là, il est traité comme un champ inconnu : gardé. Un autre programme ne donne pas un autre sens à ces noms.
 
@@ -98,7 +99,7 @@ Les longueurs sont dans l'unité du plan, un pixel à 100 %. L'axe des abscisses
 
 ### Identifiants
 
-Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet près. Les pages, les équipements, les câbles, les agrégats et les VLAN partagent le même ensemble : deux d'entre eux n'ont jamais le même. Les relations ¹, les zones ¹ et les notes ¹ en font partie aussi. L'identifiant d'une interface n'est unique que dans son équipement.
+Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet près. Les pages, les équipements, les câbles, les agrégats, les VLAN, les zones, les notes et les relations partagent le même ensemble : deux d'entre eux n'ont jamais le même. L'identifiant d'une interface n'est unique que dans son équipement.
 
 ### À la racine
 
@@ -112,8 +113,7 @@ Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet pr
 | `labels.addresses` | `true` | Écrire les adresses |
 | `labels.bundleSpeeds` | `false` | Écrire le débit total des agrégats |
 | `labels.compact` | `false` | Des étiquettes courtes |
-| `pages`, `vlans`, `devices`, `links`, `aggregates` | `[]` | Voir les tableaux suivants |
-| `areas` ¹, `notes` ¹, `relations` ¹ | `[]` | Voir les tableaux suivants |
+| `pages`, `vlans`, `devices`, `links`, `aggregates`, `areas`, `notes`, `relations` | `[]` | Voir les tableaux suivants |
 | `description` ¹ | | 4 000 caractères au plus |
 | `view` ¹ | `physical` | La vue choisie : `physical`, `logical`, `virtualization`, `storage`, `simple` |
 | `reviewIgnored` ¹ | `[]` | Les points de la revue à ne plus dire, 200 au plus. Voir `reviewIgnored[]` |
@@ -127,7 +127,7 @@ Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet pr
 
 Leur ordre est celui des onglets. 200 au plus. Sans `pages`, le schéma a une page sans nom.
 
-**Dès deux pages, chaque objet qui a une page la dit** : un équipement, un câble, une zone ¹, une note ¹, une relation ¹. Changer l'ordre des pages ne déplace alors rien. Avec une seule page, `page` est facultatif.
+**Dès deux pages, chaque objet qui a une page la dit** : un équipement, un câble, une zone, une note, une relation. Changer l'ordre des pages ne déplace alors rien. Avec une seule page, `page` est facultatif.
 
 Un objet qui ne la dit pas est lu sur la première. Un programme qui change l'ordre des pages d'un tel fichier écrit d'abord `page` dans ce qui n'en a pas.
 
@@ -145,7 +145,7 @@ Un équipement est sur sa page, et sur celles de son `elsewhere`. C'est le même
 | `interfaces` | `[]` | 4 096 au plus |
 | `page` | la première | Sa page, où `at` donne sa place |
 | `elsewhere` | `[]` | Sa place sur d'autres pages : `{"page": page, "at": [x, y]}`. Chaque page une fois au plus, jamais la sienne |
-| `group` ¹ | | Un texte de 1 à 64 octets. Ce qui porte le même se choisit ensemble |
+| `group` | | Un texte de 1 à 64 octets, sans caractère de contrôle. Ce qui porte le même se choisit ensemble : équipements, zones et notes |
 | `details` ¹ | | Voir plus bas |
 
 ### `devices[].interfaces[]`
@@ -216,7 +216,7 @@ Ce que l'on note d'un équipement. Chaque champ est un texte de 300 caractères 
 
 Les équipements cités doivent exister. Une interface citée peut manquer : le câble tient alors à l'équipement.
 
-**En déplaçant un objet d'une page à l'autre**, un programme peut perdre les champs inconnus de la place ou du tracé qu'il avait sur sa nouvelle page : ils étaient dans `elsewhere`, et cette ligne n'existe plus. kyfTopo accepte cette perte. Ceux de l'objet lui-même restent.
+**En déplaçant un objet d'une page à l'autre**, un programme peut perdre les champs inconnus de la place ou du tracé qu'il avait sur sa nouvelle page : ils étaient dans `elsewhere`, et cette ligne n'existe plus. kyfTopo accepte cette perte. Ceux de l'objet lui-même restent. Un `landing` d'une sorte inconnue n'est pas dans ce cas : il suit le tracé, comme un palier connu.
 
 **Un câble ne dit pas où il se dessine** : ses deux bouts en décident. Sur une page dont il ne parle pas, il choisit son chemin. Un tracé pour une page où il ne se dessine pas est permis, et attend.
 
@@ -249,7 +249,7 @@ Une route absente, illisible, hors de ses bornes ou d'une forme inconnue est ign
 | `description` ¹ | | 300 caractères au plus |
 | `usage` ¹ | | À quoi il sert : un mot d'une liste qui reste à arrêter |
 
-### `areas[]` ¹ : les zones
+### `areas[]` : les zones
 
 | Champ | Défaut | Sens |
 |---|---|---|
@@ -264,14 +264,14 @@ Une route absente, illisible, hors de ses bornes ou d'une forme inconnue est ign
 
 Une zone n'a pas de liste : elle contient ce dont le centre est dedans.
 
-### `notes[]` ¹ : les textes, les formes et les images
+### `notes[]` : les textes, les formes et les images
 
 | Champ | Défaut | Sens |
 |---|---|---|
 | `id`, `at` | obligatoires | `at` : le coin en haut à gauche, avant de tourner ; le départ d'une flèche |
 | `page` | la première | |
 | `kind` | `text` | `text`, `note`, `info`, `warning`, `routing`, `rectangle`, `ellipse`, `cloud`, `cylinder`, `arrow`, `image` |
-| `text` | `""` | 4 000 caractères au plus |
+| `text` | `""` | 4 000 caractères au plus. Ses lignes sont séparées par U+000A |
 | `size` | celle de sa sorte | `[largeur, hauteur]`, chacune de 1 à 200 000. La hauteur d'un texte suit ce qu'il dit : celle du fichier n'est qu'une indication |
 | `to` | | La pointe d'une flèche : une place de la page, comme `at`, et non un décalage |
 | `angle` | `0` | En degrés, dans le sens des aiguilles d'une montre, autour du centre. De -360 à 360. Sans effet sur une flèche |
@@ -279,7 +279,9 @@ Une zone n'a pas de liste : elle contient ce dont le centre est dedans.
 | `image` | | Le nom de l'entrée de l'archive : `images/`, l'empreinte SHA-256 du contenu, puis `.png` ou `.jpg`. Peut manquer |
 | `group` | | Comme un équipement |
 
-### `relations[]` ¹
+L'empreinte s'écrit en 64 chiffres hexadécimaux minuscules. Une image absente, trop grande, ou dont le contenu n'est pas celui que son nom annonce, ne se montre pas : le schéma s'ouvre, et l'entrée se garde. Plusieurs notes peuvent montrer la même image, écrite une seule fois. kyfTopo n'écrit plus celle qu'aucune note ne montre après une modification ; il garde celle qu'aucune note ne montrait déjà à l'ouverture. Un nom d'une autre forme est gardé, comme un mot inconnu.
+
+### `relations[]`
 
 | Champ | Défaut | Sens |
 |---|---|---|
@@ -289,7 +291,7 @@ Une zone n'a pas de liste : elle contient ce dont le centre est dedans.
 | `page`, `points`, `elsewhere` | | Comme un câble : `points` vaut sur `page`, et `elsewhere` donne `points` sur d'autres pages |
 | `status` | `active` | Comme un équipement |
 
-Comme un câble, une relation se dessine sur chaque page où ses deux équipements sont. Ses points comptent avec ceux des câbles.
+Comme un câble, une relation se dessine sur chaque page où ses deux équipements sont. Ses points comptent avec ceux des câbles, et ses tracés hors de sa page aussi : voir les bornes. Dans `elsewhere`, une ligne sans `points` ne dit rien, et ne compte pas comme un tracé.
 
 ### `reviewIgnored[]` ¹
 
@@ -309,20 +311,19 @@ Un objet ou un port absent est permis : le point ne s'applique plus.
 | Interfaces en tout | 500 000 | Refus |
 | Pages | 200 | Refus |
 | Équipements comptés sur chaque page où ils sont | 100 000 | Refus |
-| Tracés de câbles hors de leur page | 100 000 | Refus |
+| Tracés de câbles et de relations hors de leur page, ensemble | 100 000 | Refus |
 | Routes hors de la page de leur câble | 100 000 | Ignorées |
 | Lignes de tous les `elsewhere`, même vides | 1 000 000 | Refus |
-| Points de passage en tout, sur toutes les pages | 200 000 | Refus |
-| Zones ¹ ; notes ¹ ; relations ¹ | 20 000 de chaque | Refus |
-| Une image ¹ | 20 Mo et 50 millions de points | L'image ne se montre pas |
-| Les images ¹ et les entrées inconnues, ensemble | 48 Mo | Lecture seule |
-| Coordonnées d'un équipement ou d'un point de passage | 100 000 de chaque côté de zéro | Refus |
+| Points de passage des câbles et des relations, sur toutes les pages | 200 000 | Refus |
+| Zones ; notes ; relations | 20 000 de chaque | Refus |
+| Une image | 20 Mo et 50 millions de points | L'image ne se montre pas |
+| Coordonnées d'un équipement, d'une zone, d'une note ou d'un point de passage | 100 000 de chaque côté de zéro | Refus |
 | Champs d'un même objet JSON, connus ou non | 10 000 | Refus |
 | Objets et tableaux les uns dans les autres, dans la valeur d'un champ inconnu | 127 | Refus |
 | Le schéma écrit, sans l'inconnu | 64 Mo | Refus |
 | Champs inconnus de `document.json` | 8 Mo | Lecture seule |
 | Champs inconnus de `manifest.json` | 32 Ko | Lecture seule |
-| Entrées inconnues, décompressées | 48 Mo et 9 000 entrées | Lecture seule |
+| Images et entrées inconnues, ensemble, décompressées | 48 Mo et 9 000 entrées | Lecture seule |
 | `document.json` | 72 Mo | Refus |
 | `manifest.json` | 64 Ko | Refus |
 | `recovery.json` | 64 Ko | Ignoré |
@@ -361,6 +362,6 @@ Le schéma :
 }
 ```
 
-Réservés, et pas encore définis : le dossier `attachments/` et l'entrée `preview.png` de l'archive. Un autre programme n'écrit rien sous ces noms, ni sous `images/`.
+Réservés, et pas encore définis : le dossier `attachments/` et l'entrée `preview.png` de l'archive. Un autre programme n'écrit rien sous ces noms, et n'écrit sous `images/` que les images des notes.
 
-`testdata/format/format-1.kyftopo` a chaque champ et chaque mot de ce format, et de l'inconnu à chaque niveau. `format-1-pages.kyftopo` a plusieurs pages. `mots-inconnus.kyftopo` a un mot inconnu dans chaque liste fermée.
+`testdata/format/format-1.kyftopo` a chaque champ et chaque mot de ce format, et de l'inconnu à chaque niveau. `format-1-pages.kyftopo` a plusieurs pages. `format-1-zones.kyftopo` a des zones, des notes, une image et des relations, avec un mot inconnu dans chacune de leurs listes fermées. `mots-inconnus.kyftopo` en a un dans chaque autre liste.

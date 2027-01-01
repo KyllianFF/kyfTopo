@@ -2,7 +2,8 @@
 
 use crate::RouteShape;
 use kyf_model::{
-    CableShape, DeviceSize, LineStyle, Medium, PortKind, PortMode, PortNature, PortRole, VlanLabels,
+    AreaKind, AreaShape, CableShape, DeviceSize, LineStyle, Medium, NoteKind, PortKind, PortMode, PortNature,
+    PortRole, RelationKind, Status, VlanLabels,
 };
 
 /// Une valeur d'une liste fermée.
@@ -79,6 +80,48 @@ words!(PortRole {
 });
 words!(PortMode { Access = "access", Trunk = "trunk", Hybrid = "hybrid" });
 words!(VlanLabels { Hidden = "hidden", Modes = "modes", All = "all" });
+words!(AreaKind {
+    Zone = "zone",
+    Site = "site",
+    Building = "building",
+    Room = "room",
+    Group = "group",
+});
+words!(AreaShape { Rectangle = "rectangle", Rounded = "rounded" });
+words!(NoteKind {
+    Text = "text",
+    Note = "note",
+    Info = "info",
+    Warning = "warning",
+    Routing = "routing",
+    Rectangle = "rectangle",
+    Ellipse = "ellipse",
+    Cloud = "cloud",
+    Cylinder = "cylinder",
+    Arrow = "arrow",
+    Image = "image",
+});
+words!(RelationKind {
+    Dependency = "dependency",
+    Hosting = "hosting",
+    Cluster = "cluster",
+    HighAvailability = "highAvailability",
+    Wifi = "wifi",
+    Vpn = "vpn",
+    Carrier = "carrier",
+    Storage = "storage",
+    Volume = "volume",
+    ContainerNetwork = "containerNetwork",
+    DataFlow = "dataFlow",
+    Management = "management",
+    Authentication = "authentication",
+});
+words!(Status {
+    Active = "active",
+    Planned = "planned",
+    Maintenance = "maintenance",
+    Down = "down",
+});
 words!(RouteShape {
     VerticalZ = "verticalZ",
     HorizontalZ = "horizontalZ",

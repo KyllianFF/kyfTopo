@@ -4,7 +4,8 @@
 //! la plus longue qu'il puisse avoir. Un essai de `kyf_format` compare les deux : un champ ajouté là-bas s'ajoute ici.
 
 use crate::{
-    Aggregate, Device, Interface, Landing, Link, ObjectId, Page, PortKind, PortNature, PortVlans, Position,
+    Aggregate, Area, AreaKind, AreaShape, Color, Device, Extent, ImageName, Interface, Landing, Link, Note,
+    NoteKind, ObjectId, Page, PortKind, PortNature, PortVlans, Position, Relation, RelationKind, Status,
     Vlan, VlanList,
 };
 
@@ -52,7 +53,6 @@ fn address(address: Option<&String>) -> usize {
 }
 
 fn interface(port: &Interface) -> usize {
-    let when = |is_written: bool, field: &str| if is_written { field.len() } else { 0 };
     r#"{"id":,"name":},"#.len()
         + 1
         + id(&port.id)
@@ -69,6 +69,95 @@ fn interface(port: &Interface) -> usize {
         + port.speed.map_or(0, |_| SPEED)
         + address(port.address.as_ref())
         + vlans(port.vlans.as_ref())
+}
+
+/// Ce que prend un champ, s'il s'écrit.
+fn when(is_written: bool, field: &str) -> usize {
+    if is_written { field.len() } else { 0 }
+}
+
+/// Une liste d'objets que les anciens fichiers n'ont pas. Vide, elle ne s'écrit pas.
+pub fn lines<T>(key: &str, objects: &[T], one: impl Fn(&T) -> usize) -> usize {
+    if objects.is_empty() {
+        return 0;
+    }
+    r#","":[]"#.len() + 2 + key.len() + objects.iter().map(one).sum::<usize>()
+}
+
+/// Le groupe d'un objet, s'il en a un.
+fn group(group: Option<&ObjectId>) -> usize {
+    group.map_or(0, |group| r#","group":"#.len() + id(group))
+}
+
+fn color(color: Option<Color>) -> usize {
+    when(color.is_some(), r##","color":"#ffffff""##)
+}
+
+/// Un champ dont la valeur est deux nombres.
+fn pair(key: &str) -> usize {
+    r#","":[,]"#.len() + key.len() + 2 * NUMBER
+}
+
+fn extent(extent: Option<Extent>) -> usize {
+    extent.map_or(0, |_| pair("size"))
+}
+
+pub fn area(area: &Area) -> usize {
+    r#"{"id":},"#.len()
+        + 1
+        + id(&area.id)
+        + own_page(area.page.as_ref())
+        + when(area.kind != AreaKind::default(), r#","kind":"building""#)
+        + when(area.shape != AreaShape::default(), r#","shape":"rounded""#)
+        + r#","name":"#.len()
+        + text(&area.name)
+        + pair("at")
+        + extent(Some(area.size))
+        + color(area.color)
+        + when(area.locked, r#","locked":true"#)
+        + group(area.group.as_ref())
+}
+
+pub fn note(note: &Note) -> usize {
+    let image = |_: ImageName| r#","image":"images/.png""#.len() + 64;
+    r#"{"id":},"#.len()
+        + 1
+        + id(&note.id)
+        + own_page(note.page.as_ref())
+        + when(note.kind != NoteKind::default(), r#","kind":"rectangle""#)
+        + r#","text":"#.len()
+        + text(&note.text)
+        + pair("at")
+        + extent(note.size)
+        + note.tip.map_or(0, |_| pair("to"))
+        + when(note.angle != 0.0, r#","angle":"#)
+        + if note.angle == 0.0 { 0 } else { NUMBER }
+        + color(note.color)
+        + note.image.map_or(0, image)
+        + group(note.group.as_ref())
+}
+
+pub fn relation(relation: &Relation) -> usize {
+    let points = |waypoints: &[Position]| match waypoints.len() {
+        0 => 0,
+        count => r#","points":[]"#.len() + count * ("[,],".len() + 2 * NUMBER),
+    };
+    r#"{"id":,"a":,"b":,"name":},"#.len()
+        + 1
+        + id(&relation.id)
+        + id(&relation.a)
+        + id(&relation.b)
+        + when(
+            relation.kind != RelationKind::default(),
+            r#","kind":"highAvailability""#,
+        )
+        + text(&relation.name)
+        + own_page(relation.page.as_ref())
+        + points(&relation.waypoints)
+        + elsewhere(&relation.elsewhere, |own| {
+            r#"{"page":},"#.len() + id(&own.page) + points(&own.waypoints)
+        })
+        + when(relation.status != Status::default(), r#","status":"maintenance""#)
 }
 
 /// La page d'un objet, s'il la dit.
@@ -110,6 +199,7 @@ pub fn device(device: &Device) -> usize {
             r#"{"page":,"at":[,]},"#.len() + 2 * NUMBER + id(&place.page)
         })
         + address(device.address.as_ref())
+        + group(device.group.as_ref())
         + device.interfaces.iter().map(interface).sum::<usize>()
 }
 
