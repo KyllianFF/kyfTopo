@@ -394,8 +394,9 @@ impl SettingsFile {
         page.map_or_else(Settings::lost, |page| Settings::of(&page))
     }
 
-    /// Change un réglage, et laisse le reste du fichier comme il est. Un fichier abîmé est d'abord gardé de côté ; trop
-    /// gros, il s'en va. Faux si ce n'est pas certain : le fichier est alors l'ancien ou le nouveau, entier, ou le trop gros est parti.
+    /// Change un réglage, et laisse le reste du fichier comme il est. Un fichier abîmé est d'abord copié de côté ; trop gros, il est
+    /// remplacé sans copie. Faux si ce n'est pas certain : le fichier est alors l'ancien ou le nouveau, entier. Il ne manque jamais : ce
+    /// serait un premier lancement, et ce qui est perdu ne se dirait plus.
     pub fn keep<D: Disk>(&self, disk: &D, change: &Change) -> bool {
         self.keep_all(disk, std::slice::from_ref(change))
     }
@@ -404,21 +405,21 @@ impl SettingsFile {
     fn keep_all<D: Disk>(&self, disk: &D, changes: &[Change]) -> bool {
         let _lock = self.0.hold(disk);
         let read = self.0.read_at_most(disk, NAME, MOST);
-        let is_large = matches!(&read, Err(error) if error.cause == Cause::TooLarge);
+        let mut broken = Vec::new();
         let page = match read {
             Ok(None) => Some(Map::new()),
-            // Coupé net : ce qu'il disait est perdu, et il n'y a rien à garder de côté.
-            Ok(Some(bytes)) if bytes.is_empty() => {
-                let mut page = Map::new();
-                lose(&mut page);
-                Some(page)
+            Ok(Some(bytes)) => {
+                let page = parse(&bytes);
+                if page.is_none() {
+                    broken = bytes;
+                }
+                page
             }
-            Ok(Some(bytes)) => parse(&bytes),
-            Err(_) if is_large => None,
+            // Ce n'est pas de nous, et il n'a jamais rien réglé : le garder remplirait le disque.
+            Err(error) if error.cause == Cause::TooLarge => None,
             // Il est peut-être bon : ne pas écrire par-dessus.
             Err(_) => return false,
         };
-        let is_broken = page.is_none();
         let mut page = page.unwrap_or_else(|| {
             let mut page = Map::new();
             lose(&mut page);
@@ -433,25 +434,33 @@ impl SettingsFile {
         if bytes.len() > MOST {
             return false;
         }
-        let is_free = match (is_broken, is_large) {
-            (false, _) => true,
-            (true, false) => self.put_aside(disk),
-            // Ce n'est pas de nous, et il n'a jamais rien réglé : le garder remplirait le disque.
-            (true, true) => self.0.remove(disk, NAME),
-        };
-        is_free && self.0.write(disk, NAME, bytes.as_bytes()).is_ok()
+        // Vide, il a été coupé net : il n'y a rien à garder de côté.
+        (broken.is_empty() || self.copy_aside(disk, &broken))
+            && self.0.write(disk, NAME, bytes.as_bytes()).is_ok()
     }
 
-    /// Garde de côté le fichier abîmé, et retire les plus anciennes copies. Faux s'il est resté à sa place.
-    fn put_aside<D: Disk>(&self, disk: &D) -> bool {
+    /// Garde de côté ce que dit le fichier abîmé, qui reste à sa place, et retire les plus anciennes copies. Faux si ce n'est pas fait.
+    fn copy_aside<D: Disk>(&self, disk: &D, broken: &[u8]) -> bool {
+        // Leur nom porte l'heure : dans l'ordre, les plus anciennes d'abord.
+        let copies = || {
+            let mut copies = self.0.names(disk);
+            copies.retain(|name| name.starts_with(BROKEN));
+            copies.sort_by_key(|name| (name.len(), name.clone()));
+            copies
+        };
+        let says = |name: &String| self.0.read_at_most(disk, name, MOST).ok().flatten();
+        // Un essai précédent l'a déjà copié, et n'a pas pu écrire la suite : une copie de plus chasserait les autres.
+        if copies().iter().any(|name| says(name).as_deref() == Some(broken)) {
+            return true;
+        }
         let aside = format!("{BROKEN}{}.json", disk.now().as_millis());
-        if self.0.set_aside(disk, NAME, &aside).is_err() {
+        // Deux fichiers abîmés au même instant : le prochain essai aura un autre nom.
+        if !matches!(self.0.read_at_most(disk, &aside, MOST), Ok(None))
+            || self.0.write(disk, &aside, broken).is_err()
+        {
             return false;
         }
-        // Leur nom porte l'heure : dans l'ordre, les plus anciennes d'abord.
-        let mut copies = self.0.names(disk);
-        copies.retain(|name| name.starts_with(BROKEN));
-        copies.sort_by_key(|name| (name.len(), name.clone()));
+        let copies = copies();
         let excess = copies.len().saturating_sub(MAX_BROKEN);
         for name in &copies[..excess] {
             self.0.remove(disk, name);

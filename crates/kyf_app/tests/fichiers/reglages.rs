@@ -485,6 +485,68 @@ fn une_panne_laisse_un_fichier_entier() {
     assert!(refused > 0);
 }
 
+/// Un fichier abîmé, vide ou trop gros, et une panne ou une coupure à chaque opération : ce qui est perdu le reste, tout de suite, après
+/// un nouvel essai et au lancement suivant. Ce qu'il disait se garde une fois, même après plusieurs essais.
+#[test]
+fn une_panne_n_oublie_pas_ce_qui_est_perdu() {
+    let is_lost = |disk: &FakeDisk| {
+        let read = file().read(disk);
+        read.is_hidden_lost && read.hidden.names && read.hidden.addresses && read.kept_versions == ALL_KEPT
+    };
+    for broken in [b"{".to_vec(), Vec::new(), vec![b' '; 64 * 1024 + 1]] {
+        let start = || {
+            let disk = FakeDisk::default();
+            disk.put(FILE, &broken);
+            disk.restart();
+            disk
+        };
+        let copies = if broken == b"{" {
+            vec![broken.clone()]
+        } else {
+            Vec::new()
+        };
+        let count = {
+            let disk = start();
+            assert!(keep(&disk, Theme::Dark));
+            disk.operations()
+        };
+        let mut refused = 0;
+        for (at, code, lasts, done_anyway) in (0..=count).flat_map(|at| {
+            let codes = [5, 32, 112].into_iter();
+            codes.flat_map(move |code| (0..4).map(move |bits| (at, code, bits & 1 > 0, bits & 2 > 0)))
+        }) {
+            let place = format!("{} {at} {code} {lasts} {done_anyway}", broken.len());
+            let disk = start();
+            disk.break_down(Some(Breakdown {
+                at,
+                code,
+                lasts,
+                done_anyway,
+            }));
+            // Le fil réessaie, plus tard, tant que c'est refusé.
+            for _ in 0..3 {
+                refused += usize::from(!keep(&disk, Theme::Dark));
+                disk.tick(Duration::from_secs(1));
+            }
+            disk.break_down(None);
+            assert!(is_lost(&disk), "{place}");
+            assert!(keep(&disk, Theme::Light), "{place}");
+            assert!(is_lost(&disk) && theme(&disk) == Theme::Light, "{place}");
+            assert_eq!(aside(&disk), copies, "{place}");
+        }
+        assert!(refused > 0);
+        for rank in 0..=count {
+            let disk = start();
+            disk.crash(When::During(rank));
+            keep(&disk, Theme::Dark);
+            for disk in disk.after_reboot() {
+                assert!(is_lost(&disk), "coupure {} {rank}", broken.len());
+                assert!(keep(&disk, Theme::Light) && is_lost(&disk));
+            }
+        }
+    }
+}
+
 /// Une coupure de courant rend l'ancien fichier ou le nouveau, jamais un mélange.
 #[test]
 fn une_coupure_ne_melange_rien() {
