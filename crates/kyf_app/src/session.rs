@@ -1317,13 +1317,14 @@ impl Session {
         }
     }
 
+    /// La même chose, à l'écran.
+    pub fn free_place(&self) -> Rect {
+        self.view.rect_to_screen(&self.free_area())
+    }
+
     /// Ce qu'un panneau posé là cacherait, en pixels : des équipements, puis des étiquettes.
     pub fn hidden_by(&self, panel: &Rect) -> (f64, f64) {
-        let area = |place: Rect| {
-            let width = place.max.x.min(panel.max.x) - place.min.x.max(panel.min.x);
-            let height = place.max.y.min(panel.max.y) - place.min.y.max(panel.min.y);
-            width.max(0.0) * height.max(0.0)
-        };
+        let area = |place: Rect| areas::common(&place, panel);
         let written = self.shown(0.0, 0.0, |_| false).filter(|shown| !shown.covered);
         let written = written.map(|shown| shown.item);
         let all = written.chain(self.revealed().map(|(item, _)| item));

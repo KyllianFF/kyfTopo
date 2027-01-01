@@ -1622,14 +1622,8 @@ fn bubble_over(painter: &egui::Painter, rect: Rect, label: Rect, text: &str, sha
     if share <= 0.0 {
         return;
     }
-    let palette = Palette::now(painter.ctx());
-    let (pad, gap) = BUBBLE_PAD;
-    let font = theme::regular(TEXT_SIZE as f32);
-    let width = BUBBLE.0.min(rect.width() - 2.0 * (pad.x + gap)).max(1.0);
-    let mut job = LayoutJob::simple(text.to_owned(), font, Color32::PLACEHOLDER, width);
-    job.wrap.max_rows = BUBBLE.1;
-    let galley = painter.layout_job(job);
-    let size = galley.size() + 2.0 * pad;
+    let (galley, size) = bubble(painter, rect, text);
+    let gap = BUBBLE_PAD.1;
     let below = label.bottom() + gap;
     let top = if below + size.y <= rect.bottom() - gap {
         below
@@ -1645,7 +1639,25 @@ fn bubble_over(painter: &egui::Painter, rect: Rect, label: Rect, text: &str, sha
         ),
         inside(top, rect.top() + gap, rect.bottom() - gap - size.y),
     );
-    let place = Rect::from_min_size(corner, size);
+    paint_bubble(painter, corner, galley, share);
+}
+
+/// Le texte d'une bulle, et la taille de celle-ci.
+fn bubble(painter: &egui::Painter, rect: Rect, text: &str) -> (std::sync::Arc<egui::Galley>, Vec2) {
+    let (pad, gap) = BUBBLE_PAD;
+    let font = theme::regular(TEXT_SIZE as f32);
+    let width = BUBBLE.0.min(rect.width() - 2.0 * (pad.x + gap)).max(1.0);
+    let mut job = LayoutJob::simple(text.to_owned(), font, Color32::PLACEHOLDER, width);
+    job.wrap.max_rows = BUBBLE.1;
+    let galley = painter.layout_job(job);
+    let size = galley.size() + 2.0 * pad;
+    (galley, size)
+}
+
+fn paint_bubble(painter: &egui::Painter, corner: Pos2, galley: std::sync::Arc<egui::Galley>, share: f32) {
+    let palette = Palette::now(painter.ctx());
+    let pad = BUBBLE_PAD.0;
+    let place = Rect::from_min_size(corner, galley.size() + 2.0 * pad);
     painter.rect_filled(place, theme::RADIUS_TOUCH, palette.ink.gamma_multiply(share));
     painter.galley(corner + pad, galley, palette.on_ink.gamma_multiply(share));
 }

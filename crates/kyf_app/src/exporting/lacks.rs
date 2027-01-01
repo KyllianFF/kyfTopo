@@ -78,7 +78,7 @@ fn on_plan(document: &Document, (has_ports, has_speeds): (bool, bool)) -> Vec<Fo
     let has = |has: fn(&DeviceDetails) -> bool| details(document).any(has);
     let vlans = document.vlans();
     let mut all = vec![(has_ports, "ports"), (has_speeds, "débits")];
-    all.extend(drawn(document));
+    all.extend(unseen(document));
     all.extend([
         (
             document.aggregates().iter().any(|group| group.lacp.is_some()),
@@ -159,15 +159,15 @@ fn in_table(document: &Document) -> Vec<Found> {
         (!document.aggregates().is_empty(), "agrégats"),
     ];
     all.extend(untold(document));
-    all.extend(drawn(document));
+    all.push((!document.areas().is_empty(), "zones"));
+    all.extend(unseen(document));
     all.push((!document.description().trim().is_empty(), "description du schéma"));
     all
 }
 
-/// Ce que le plan dessine autour des équipements, et qu'aucun de ces formats n'a encore.
-fn drawn(document: &Document) -> [Found; 3] {
+/// Ce que le plan ne dessine pas encore, ni aucun de ces formats.
+fn unseen(document: &Document) -> [Found; 2] {
     [
-        (!document.areas().is_empty(), "zones"),
         (!document.notes().is_empty(), "notes du plan"),
         (!document.relations().is_empty(), "relations entre équipements"),
     ]

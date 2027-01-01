@@ -3,13 +3,14 @@
 use crate::{Bench, device, document, id, ids, trio};
 use kyf_app::area_texts;
 use kyf_app::focus::{Mark, Target};
+use kyf_app::session::Session;
 use kyf_app::session::{Handle, Refused};
 use kyf_app::shortcuts::{Action, Arrow, Key, Mods};
 use kyf_app::texts;
-use kyf_app::tools::{Button, Cursor, Effect, Input, ORDINARY};
-use kyf_app::{AreaCommand, AreaSetting, Command};
+use kyf_app::tools::{Button, Cursor, Effect, Input, ORDINARY, Tools};
+use kyf_app::{AreaCommand, AreaSetting, Command, PageCommand};
 use kyf_model::{Area, AreaKind, Document, Extent, ObjectId, Position};
-use kyf_scene::{Rect, Shape};
+use kyf_scene::{Point, Rect, Shape};
 
 fn area(name: &str, (x, y): (f64, f64), (width, height): (f64, f64)) -> Area {
     let mut area = Area::new(id(name), Position { x, y }, Extent { width, height });
@@ -563,4 +564,96 @@ fn un_titre_coupe_se_donne_en_entier() {
     );
     bench.settle();
     assert!(bench.session.entire(None).is_none());
+}
+
+fn named(bench: &Bench) -> Vec<String> {
+    let areas = bench.session.sheet().areas().iter();
+    areas.map(|area| area.name.clone()).collect()
+}
+
+/// Une zone est à la page où on la trace, où on la colle, et suit la sienne quand on la double ou la retire.
+#[test]
+fn les_zones_vont_et_viennent_avec_leur_page() {
+    let mut bench = bench(rooms());
+    let play = |bench: &mut Bench, command: PageCommand| {
+        bench.session.play(&Command::Pages(command)).unwrap().unwrap();
+        bench.settle();
+    };
+    let go = |bench: &mut Bench, page: usize| {
+        bench.session.go_to_page(page);
+        bench.settle();
+    };
+    play(&mut bench, PageCommand::Add { after: 0 });
+    go(&mut bench, 1);
+    assert!(bench.session.sheet().areas().is_empty());
+
+    assert!(bench.tools.take_area(AreaKind::Building, &mut bench.session));
+    let middle = bench.session.view().to_plan(Point::new(600.0, 500.0));
+    let done = sweep(
+        &mut bench,
+        (middle.x - 90.0, middle.y - 70.0),
+        (middle.x + 90.0, middle.y + 70.0),
+    );
+    assert!(matches!(done, Effect::Rename(_)));
+    bench.settle();
+    assert_eq!(named(&bench), ["Bâtiment"]);
+
+    go(&mut bench, 0);
+    assert_eq!(named(&bench), ["site", "salle"]);
+    bench.select("salle");
+    bench.act(Action::Copy);
+    go(&mut bench, 1);
+    bench.act(Action::Paste);
+    bench.settle();
+    assert_eq!(named(&bench), ["Bâtiment", "salle"]);
+
+    play(&mut bench, PageCommand::Duplicate { page: 1 });
+    go(&mut bench, 2);
+    assert_eq!(named(&bench), ["Bâtiment", "salle"]);
+    // La copie est une autre zone : la retirer laisse l'originale.
+    let copy = bench.session.sheet().areas()[0].id.clone();
+    bench.session.select_only([copy]);
+    bench.act(Action::Delete);
+    bench.settle();
+    assert_eq!(named(&bench), ["salle"]);
+    go(&mut bench, 1);
+    assert_eq!(named(&bench), ["Bâtiment", "salle"]);
+
+    play(&mut bench, PageCommand::Remove { page: 1 });
+    assert_eq!(bench.session.document().page_count(), 2);
+    assert_eq!(bench.session.document().areas().len(), 3);
+    go(&mut bench, 0);
+    assert_eq!(named(&bench), ["site", "salle"]);
+    go(&mut bench, 1);
+    assert_eq!(named(&bench), ["salle"]);
+    assert!(bench.session.undo().unwrap());
+    bench.settle();
+    assert_eq!(bench.session.document().areas().len(), 5);
+}
+
+/// Un fichier à plusieurs pages, avec des zones : il s'ouvre, se modifie, et rien ne s'y perd.
+#[test]
+fn un_fichier_de_plusieurs_pages_avec_des_zones_se_modifie() {
+    let mut first = Session::new(rooms());
+    let add = Command::Pages(PageCommand::Duplicate { page: 0 });
+    first.play(&add).unwrap().unwrap();
+    let bytes = first.saving().bytes(None).unwrap();
+    let mut session = kyf_app::files::open(&bytes).unwrap().session;
+    assert!(session.changes());
+    session.resize(1200.0, 1000.0);
+    session.go_to_page(1);
+    let own = session.sheet().areas()[0].clone();
+    let set = Command::Areas(AreaCommand::Set {
+        objects: vec![own.id.clone()],
+        setting: AreaSetting::Kind(AreaKind::Building),
+    });
+    session.play(&set).unwrap().unwrap();
+    let mut tools = Tools::default();
+    let done = tools.pose_area(AreaKind::Room, &mut session);
+    assert!(matches!(done, Effect::Rename(_)), "{done:?}");
+    let again = kyf_app::files::open(&session.saving().bytes(None).unwrap()).unwrap();
+    let document = again.session.document();
+    assert_eq!(document, session.document());
+    let count = |page: usize| session.shared().on_page(page).areas().len();
+    assert_eq!([count(0), count(1)], [2, 3]);
 }

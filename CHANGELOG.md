@@ -126,6 +126,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Le tableau dit quelles colonnes importer en texte, pour garder les zéros du début.
 - « Présenter » (touche P) montre le plan seul, en plein écran, page après page. Échap rend la fenêtre comme avant. Pendant ce temps rien ne se modifie, et l'enregistrement continue.
 - En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
+- **Zones.** Tracez un cadre, ou entourez les équipements choisis (Z) : nom, sorte, couleur, coins arrondis, verrou. Une zone se déplace avec son contenu ; avec Alt, elle bouge seule.
+- Les zones se voient dans les exports SVG, PNG, PDF, draw.io et Visio. Leur nom se masque comme le reste, numéros de série compris.
 
 ### Corrigé
 

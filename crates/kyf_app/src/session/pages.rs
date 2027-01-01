@@ -97,15 +97,20 @@ struct Look {
     view: View,
     size: Point,
     frame: Option<Frame>,
-    /// On y a déjà vu un équipement : cette vue a été choisie pour ce qu'elle montre.
+    /// On y a déjà vu un équipement ou une zone : cette vue a été choisie pour ce qu'elle montre.
     is_filled: bool,
 }
 
 impl Look {
     /// Vrai si cette vue, laissée sur une page encore vide, ne dit rien de ce que la page montre maintenant.
     fn is_stale(&self, sheet: &Document) -> bool {
-        !self.is_filled && !sheet.devices().is_empty()
+        !self.is_filled && is_filled(sheet)
     }
+}
+
+/// Vrai si cette page montre quelque chose.
+fn is_filled(sheet: &Document) -> bool {
+    !(sheet.devices().is_empty() && sheet.areas().is_empty())
 }
 
 /// Ce que garde une page que l'on ne regarde pas.
@@ -392,7 +397,7 @@ impl Session {
                 view: self.view,
                 size: self.size,
                 frame: self.frame,
-                is_filled: self.pages.was_filled || !self.sheet.devices().is_empty(),
+                is_filled: self.pages.was_filled || is_filled(&self.sheet),
             }),
             stamp: self.pages.stamp,
         }
@@ -519,7 +524,7 @@ impl Session {
         // Ailleurs que sur cette page, rien n'est à redessiner ici.
         if self.document.page_count() < 2 || *sheet != *self.sheet {
             self.seen = self.version;
-            self.pages.was_filled |= !self.sheet.devices().is_empty();
+            self.pages.was_filled |= is_filled(&self.sheet);
             self.sheet = sheet;
         } else if self.plan.version() == self.seen {
             self.remember(Arc::clone(&self.plan.memory));

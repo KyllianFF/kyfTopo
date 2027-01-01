@@ -685,6 +685,55 @@ fn masquer_les_adresses_les_retire_de_tout_l_ecran() {
     assert!(!window.state().presenting().unwrap().deck().is_masked());
 }
 
+/// Les zones de la page se présentent, celles des autres non, et leur nom se masque comme le reste.
+#[test]
+fn les_zones_se_presentent_et_se_masquent() {
+    use kyf_app::model::{Area, Extent};
+    let zone = |name: &str, page: &str| {
+        let size = Extent {
+            width: 420.0,
+            height: 300.0,
+        };
+        let mut area = Area::new(id(name), Position { x: 420.0, y: 80.0 }, size);
+        area.name = format!("{name} {ADDRESS}");
+        area.page = Some(id(page));
+        area
+    };
+    let areas = vec![zone("Baie", "p1"), zone("Étage", "p2")];
+    let mut window = plain([1280.0, 800.0]);
+    show_pages(&mut window, two_pages().with_areas(areas).unwrap());
+    enter(&mut window);
+    let frame = |window: &Window| {
+        let session = window.state().presenting().unwrap().deck().session();
+        let place = session.place_of_area(&session.sheet().areas()[0]);
+        let drawn = |own: &&egui::epaint::ClippedShape| {
+            let Shape::Rect(own) = &own.shape else {
+                return false;
+            };
+            let size = own.rect.size();
+            (f64::from(size.x) - place.width()).abs() < 2.0
+                && (f64::from(size.y) - place.height()).abs() < 2.0
+        };
+        window.output().shapes.iter().filter(drawn).count()
+    };
+    assert!(frame(&window) > 0);
+    let all = everything(&window);
+    assert!(
+        all.contains(&format!("Baie {ADDRESS}")) && !all.contains("Étage 198"),
+        "{all}"
+    );
+    push(&mut window, texts::MASK);
+    let all = everything(&window);
+    assert!(all.contains("Baie") && !all.contains("198.51"), "{all}");
+    assert!(frame(&window) > 0);
+    key(&mut window, Key::ArrowRight);
+    settle(&mut window);
+    assert_eq!(page(&window), 1);
+    let all = everything(&window);
+    assert!(!all.contains("Baie") && !all.contains("198.51"), "{all}");
+    assert!(frame(&window) > 0);
+}
+
 /// Le nom de la page passe encore quand on masque : il ne garde pas l'adresse.
 #[test]
 fn le_nom_qui_passe_se_masque_aussi() {

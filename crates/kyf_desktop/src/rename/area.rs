@@ -20,6 +20,8 @@ const FIELD: f32 = 150.0;
 const AFTER: f32 = 4.0;
 /// Entre la zone et la barre.
 const AWAY: f32 = 12.0;
+/// Au moins, quand la place manque dessous.
+const CLOSE: f32 = 4.0;
 /// En dessous de cette largeur de fenêtre, elle a deux rangées, et cette largeur.
 const NARROW: f32 = 620.0;
 const DOUBLE: f32 = 240.0;
@@ -147,14 +149,21 @@ impl Rename {
             pos2(across, area.top().min(title) - AWAY - size.y),
             pos2(seen.left() + AWAY, seen.bottom() - AWAY - size.y),
         ];
-        let all = all.map(|at| Some(at).filter(|at| free.contains_rect(Rect::from_min_size(*at, size))));
+        let fits = |at: Pos2| free.contains_rect(Rect::from_min_size(at, size));
+        let mut all = all.map(|at| Some(at).filter(|at| fits(*at)));
+        if all[0].is_none() {
+            // Un peu plus serrée, au ras de la barre du bas, plutôt qu'au-dessus de ce qui s'y lit.
+            let at = pos2(across, free.bottom() + AWAY - CLOSE - size.y);
+            let gap = at.y - area.bottom();
+            all[0] = Some(at).filter(|at| (CLOSE..AWAY).contains(&gap) && fits(pos2(at.x, at.y - AWAY)));
+        }
         let fallback = || {
             let low = (free.bottom() - size.y).max(free.top());
             pos2(across, (area.bottom() + AWAY).clamp(free.top(), low))
         };
         let before = self.near.take_if(|near| near.device == *id);
         let seen = (session.plan().version(), session.view(), area, free, [size; 2]);
-        let known = before.as_ref().and_then(|near| near.at).map(|(side, _)| side);
+
         if let Some(near) = before.filter(|near| near.seen == seen) {
             let at = self.near.insert(near).at.and_then(|(side, _)| all[side]);
             return Some(at.unwrap_or_else(fallback));
@@ -166,11 +175,8 @@ impl Rename {
         };
         let costs = all.iter().enumerate();
         let costs = costs.filter_map(|(side, at)| Some((side, hides((*at)?))));
-        let best = costs.min_by(|(one, (a, b)), (two, (c, d))| {
-            let moves = |side: &usize| known.is_some_and(|known| known != *side);
-            let order = a.total_cmp(c).then(b.total_cmp(d));
-            order.then(moves(one).cmp(&moves(two)))
-        });
+        // Autant d'un côté que de l'autre : le premier, dessous.
+        let best = costs.min_by(|(_, (a, b)), (_, (c, d))| a.total_cmp(c).then(b.total_cmp(d)));
         let at = best.map(|(side, _)| (side, true));
         self.near = Some(Near {
             device: id.clone(),

@@ -94,6 +94,13 @@ impl Late {
     }
 }
 
+/// Ce que ces deux places ont en commun, en pixels.
+pub(super) fn common(one: &Rect, other: &Rect) -> f64 {
+    let width = one.max.x.min(other.max.x) - one.min.x.max(other.min.x);
+    let height = one.max.y.min(other.max.y) - one.min.y.max(other.min.y);
+    width.max(0.0) * height.max(0.0)
+}
+
 /// La place d'une zone dans le plan.
 pub(crate) fn rect(area: &Area) -> Rect {
     kyf_layout::area_frame(area).rect
@@ -226,6 +233,33 @@ impl Session {
         let title =
             items.find(|item| matches!(item.shape, Shape::Title(_)) && *item.object == *area.id.as_str());
         title?.on_screen(&self.view)
+    }
+
+    /// Comme [`Session::hidden_by`], pendant un déplacement : ce qui suit le pointeur compte là où on le voit.
+    pub fn hidden_in_motion(&self, panel: &Rect) -> (f64, f64) {
+        let (mut devices, mut names) = self.hidden_by(panel);
+        let Some(live) = self.live() else {
+            return (devices, names);
+        };
+        for device in self.sheet.devices().iter().filter(|own| live.touches(&own.id)) {
+            devices += common(&self.place_of_device(device), panel);
+        }
+        for (item, _, by) in self.carried() {
+            let by = Point::new(by.x * self.view.zoom, by.y * self.view.zoom);
+            let moved = |point: Point| Point::new(point.x + by.x, point.y + by.y);
+            if let Some(own) = item.on_screen(&self.view) {
+                names += common(&Rect::from_points(moved(own.min), moved(own.max)), panel);
+            }
+        }
+        for own in self
+            .late
+            .titles
+            .iter()
+            .filter_map(|item| item.on_screen(&self.view))
+        {
+            names += common(&own, panel);
+        }
+        (devices, names)
     }
 
     /// Vrai si l'on tire un bord d'une zone.

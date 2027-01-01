@@ -258,7 +258,7 @@ impl Told {
             going(stops)?;
             self.places.insert(Place::AreaName);
             self.others += usize::from(probe.has_address(&area.name));
-            mask.text(&area.name);
+            mask.replacing(|own| own.text(&area.name));
         }
         // Un renvoi écrit l'équipement et la page où il mène : ils ne sont pas sur celle-ci.
         let leads = original.beyond().into_iter();

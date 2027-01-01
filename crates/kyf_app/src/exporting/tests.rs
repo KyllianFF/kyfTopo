@@ -733,10 +733,12 @@ fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
         let is_table = format == Format::Csv;
         let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
         assert_eq!(says(missing), is_drawing, "{format:?} : {:?}", made.changes);
-        for name in ["zones", "notes du plan", "relations entre équipements"] {
+        for name in ["notes du plan", "relations entre équipements"] {
             let is_told = whole.contains(name) || is_drawing;
             assert_eq!(is_told, !is_own, "{format:?} : {name}, {whole}");
         }
+        // Les zones sont dans chaque plan.
+        assert_eq!(whole.contains("zones"), is_table, "{format:?} : {whole}");
         assert_eq!(says("les images n'y sont pas"), is_own, "{:?}", made.changes);
         let is_whole = is_own || is_table || format == Format::Pdf;
         assert_eq!(says("seule la page"), !is_whole, "{:?}", made.changes);
@@ -761,9 +763,13 @@ fn le_titre_d_une_zone_se_masque_dans_chaque_format() {
         height: 300.0,
     };
     let mut area = Area::new(id("z"), Position::default(), size);
-    area.name = "Local de SW-Quokka, 10.77.12.3".to_owned();
+    area.name = "Local de SW-Quokka, 10.77.12.3, Gnou7001".to_owned();
     let mut device = Device::new(id("a"), "switch", "SW-Quokka", Position::default());
     device.address = Some("10.77.12.3".to_owned());
+    device.details = Some(Arc::new(kyf_model::DeviceDetails {
+        serial: "Gnou7001".to_owned(),
+        ..kyf_model::DeviceDetails::default()
+    }));
     let own = Document::new("Plan", vec![device], Vec::new()).unwrap();
     let own = own.with_areas(vec![area]).unwrap();
     // Un tableau n'a pas de zones.
@@ -784,6 +790,8 @@ fn le_titre_d_une_zone_se_masque_dans_chaque_format() {
             let drawn = made.session.document().areas()[0].name.clone();
             assert_eq!(drawn.contains("Quokka"), hidden == NOTHING, "{drawn}");
             assert_eq!(drawn.contains("10.77"), hidden == NOTHING, "{drawn}");
+            assert_eq!(drawn.contains("Gnou7001"), hidden == NOTHING, "{drawn}");
+            assert!(made.left.is_empty(), "{format:?} {hidden:?} : {:?}", made.left);
             if matches!(format, Format::Svg | Format::DrawIo) {
                 let text = String::from_utf8_lossy(&made.bytes);
                 assert!(text.contains("Local de"), "{format:?}");

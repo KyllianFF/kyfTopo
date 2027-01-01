@@ -178,6 +178,54 @@ fn la_petite_barre_tient_dans_la_fenetre_sous_les_autres() {
     }
 }
 
+/// Dans la plus petite fenêtre, elle se serre sous la zone plutôt que de cacher ce qui est au-dessus.
+#[test]
+fn la_petite_barre_se_pose_d_abord_dessous() {
+    let mut window = sized(Theme::Light, [470.0, 540.0]);
+    around(&mut window, "Étage 1");
+    let (bar, own) = (area(&window, BAR), place(&window, "Étage 1"));
+    assert!(bar.top() > own.bottom() + 3.0, "{bar:?} {own:?}");
+}
+
+/// La bulle qui dit ce qui suit ne cache aucun nom, même ceux qui bougent avec la zone.
+#[test]
+fn la_bulle_du_deplacement_ne_cache_aucun_nom() {
+    for size in SIZES {
+        let mut window = sized(Theme::Light, size);
+        board(&mut window);
+        for by in [vec2(24.0, 24.0), vec2(-30.0, 10.0), vec2(0.0, -40.0)] {
+            let grip = grip(&window, "Salle serveurs");
+            drag(&mut window, grip, grip + by);
+            let all = names(&window);
+            let rect = |(_, size, at, width): &(String, f32, egui::Pos2, f32)| {
+                egui::Rect::from_min_size(*at, vec2(*width, *size * 1.2))
+            };
+            let said = window.output().shapes.iter().find_map(|own| match &own.shape {
+                Shape::Text(text) if text.galley.text().contains("suivent. Alt") => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                _ => None,
+            });
+            let bubble = said.unwrap().expand2(vec2(8.0, 6.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+            assert!(screen.contains_rect(bubble), "{size:?} {bubble:?}");
+            let on_plan = |name: &str| {
+                let sheet = window.state().session().sheet();
+                sheet.devices().iter().any(|own| own.name == name)
+                    || sheet.areas().iter().any(|own| own.name == name)
+            };
+            for own in all.iter().filter(|own| on_plan(&own.0)) {
+                assert!(
+                    !rect(own).shrink(1.0).intersects(bubble),
+                    "{size:?} {by:?} {own:?} {bubble:?}"
+                );
+            }
+            release(&mut window, grip + by);
+            settle(&mut window);
+        }
+    }
+}
+
 #[test]
 fn un_message_ne_couvre_pas_la_petite_barre() {
     for size in SIZES {

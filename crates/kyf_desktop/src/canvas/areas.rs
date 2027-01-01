@@ -1,6 +1,6 @@
 //! Les zones sur le plan : leur cadre et leur titre, ce qui se voit d'une zone choisie, et le cadre que l'on trace.
 
-use super::{Brush, Screen, baseline, bubble_over, on_window, rgb};
+use super::{BUBBLE_PAD, Brush, Screen, baseline, bubble, on_window, paint_bubble, rgb};
 use crate::theme::{self, Palette};
 
 use eframe::egui::epaint::RectShape;
@@ -134,12 +134,77 @@ pub(super) fn going(painter: &Painter, rect: Rect, session: &Session, tools: &To
     }
     if let Some((at, text)) = tools.following(session) {
         let at = rect.min + vec2(at.x as f32, at.y as f32);
-        bubble_over(
-            painter,
-            rect,
-            Rect::from_center_size(at, Vec2::splat(AWAY)),
-            &text,
-            1.0,
-        );
+        let free = on_window(rect, &session.free_place());
+        let (galley, size) = bubble(painter, free, &text);
+        let chosen = session.selected_areas();
+        let view = session.view();
+        let titles = session.late_titles().iter();
+        let titles = titles.filter(|title| chosen.iter().any(|area| *title.object == *area.id.as_str()));
+        let places = titles.filter_map(|title| title.on_screen(&view));
+        let places = places.chain(chosen.iter().map(|area| session.place_of_area(area)));
+        let area = places.map(|place| on_window(rect, &place)).reduce(Rect::union);
+        let corner = beside(free, (at, area), size, |place| {
+            let point = |pos: Pos2| {
+                let pos = pos - rect.min;
+                kyf_scene::Point::new(f64::from(pos.x), f64::from(pos.y))
+            };
+            let place = kyf_scene::Rect::from_points(point(place.min), point(place.max));
+            session.hidden_in_motion(&place)
+        });
+        paint_bubble(painter, corner, galley, 1.0);
     }
+}
+
+/// Le coin d'une bulle de cette taille : près du pointeur, sinon le long de la zone, à la première place où elle ne cache ni nom ni
+/// dessin. Sans elle, là où elle cache le moins de noms. `hides` : ce qu'elle cacherait, des dessins puis des noms.
+fn beside(
+    free: Rect,
+    (at, area): (Pos2, Option<Rect>),
+    size: Vec2,
+    hides: impl Fn(Rect) -> (f64, f64),
+) -> Pos2 {
+    let gap = BUBBLE_PAD.1;
+    let room = free.shrink(gap);
+    let around = |own: Rect| {
+        let middle = own.center() - size / 2.0;
+        let (left, right) = (own.left() - gap - size.x, own.right() + gap);
+        let (above, below) = (own.top() - gap - size.y, own.bottom() + gap);
+        [
+            pos2(middle.x, below),
+            pos2(middle.x, above),
+            pos2(right, middle.y),
+            pos2(left, middle.y),
+            pos2(right, below),
+            pos2(left, below),
+            pos2(right, above),
+            pos2(left, above),
+        ]
+    };
+    let hand = Rect::from_center_size(at, Vec2::splat(AWAY));
+    let most = (room.max - size).max(room.min);
+    let places = around(hand);
+    let places = places.into_iter().chain(area.into_iter().flat_map(around));
+    let mut best: Option<(Pos2, (f64, f64))> = None;
+    for corner in places {
+        let corner = corner.clamp(room.min, most);
+        let place = Rect::from_min_size(corner, size);
+        // Ramenée dans la fenêtre, elle ne va pas sous le pointeur.
+        if place.intersects(hand) {
+            continue;
+        }
+        let (drawings, names) = hides(place);
+        if best.is_none_or(|(_, known)| (names, drawings) < known) {
+            best = Some((corner, (names, drawings)));
+        }
+        if names + drawings <= 0.0 {
+            break;
+        }
+    }
+    best.map_or_else(
+        || {
+            let corner = pos2(at.x - size.x / 2.0, at.y + AWAY / 2.0 + gap);
+            corner.clamp(room.min, most)
+        },
+        |(corner, _)| corner,
+    )
 }

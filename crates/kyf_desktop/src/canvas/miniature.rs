@@ -143,7 +143,7 @@ impl Miniatures {
         let ground = crate::theme::color(palette.scene, kyf_scene::Token::Plan);
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         painter.rect_filled(rect, 0, ground);
-        if devices.is_empty() {
+        if devices.is_empty() && session.sheet().areas().is_empty() {
             return;
         }
         let lay = |name: &str| painter.layout_no_wrap(name.to_owned(), strong(NAME), palette.ink);
@@ -156,9 +156,11 @@ impl Miniatures {
             })
             .collect();
         let room = rect.shrink(PAD + 2.0).size();
-        let zoom = fit(&all, room);
+        let frames = session.sheet().areas().iter();
+        let frames: Vec<_> = frames.map(|area| kyf_app::area_frame(area).rect).collect();
+        let zoom = fit((&all, &frames), room);
         let side = side(zoom);
-        let place = bounds(&all, zoom);
+        let place = bounds((&all, &frames), zoom);
         let middle = place.center();
         let view = View {
             zoom,
@@ -235,8 +237,8 @@ fn side(zoom: f64) -> f32 {
     fits.unwrap_or(LARGE[0])
 }
 
-/// La place de tous les dessins et de leurs noms à ce zoom.
-fn bounds(all: &[Placed<'_>], zoom: f64) -> Rect {
+/// La place de tous les dessins, de leurs noms et des zones à ce zoom.
+fn bounds((all, frames): (&[Placed<'_>], &[kyf_scene::Rect]), zoom: f64) -> Rect {
     let half = side(zoom) / 2.0;
     let place = |one: &Placed<'_>| {
         let at = pos2((one.center.x * zoom) as f32, (one.center.y * zoom) as f32);
@@ -244,11 +246,18 @@ fn bounds(all: &[Placed<'_>], zoom: f64) -> Rect {
         let low = half + UNDER + one.name.size().y;
         Rect::from_min_max(at - vec2(wide, half), at + vec2(wide, low))
     };
-    all.iter().map(place).fold(Rect::NOTHING, Rect::union)
+    let pos = |point: Point| pos2((point.x * zoom) as f32, (point.y * zoom) as f32);
+    let frames = frames
+        .iter()
+        .map(|own| Rect::from_min_max(pos(own.min), pos(own.max)));
+    all.iter()
+        .map(place)
+        .chain(frames)
+        .fold(Rect::NOTHING, Rect::union)
 }
 
 /// Le plus grand zoom où tout tient dans cette place, sans dépasser la taille du plan.
-fn fit(all: &[Placed<'_>], room: Vec2) -> f64 {
+fn fit(all: (&[Placed<'_>], &[kyf_scene::Rect]), room: Vec2) -> f64 {
     let (mut low, mut high) = (0.01, 1.0);
     for _ in 0..18 {
         let middle = f64::midpoint(low, high);
@@ -260,4 +269,49 @@ fn fit(all: &[Placed<'_>], room: Vec2) -> f64 {
         }
     }
     low
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kyf_app::model::{Area, Device, Document, Extent, ObjectId, Position};
+
+    /// Les deux aperçus montrent toute la zone, même plus large que ses équipements ou seule sur la page.
+    #[test]
+    fn un_apercu_montre_les_zones_entieres() {
+        let size = Extent {
+            width: 1200.0,
+            height: 600.0,
+        };
+        let area = Area::new(ObjectId::new("z"), Position { x: 500.0, y: 0.0 }, size);
+        let device = Device::new(ObjectId::new("a"), "switch", "SW-1", Position::default());
+        for devices in [vec![device], Vec::new()] {
+            let document = Document::new("Plan", devices, Vec::new()).unwrap();
+            let session = Session::new(document.with_areas(vec![area.clone()]).unwrap());
+            for is_named in [false, true] {
+                let frame = Rect::from_min_size(pos2(20.0, 20.0), vec2(320.0, 200.0));
+                let (mut own, mut has_fonts) = (Miniatures::default(), false);
+                let window = egui_kittest::Harness::new_ui(|ui| {
+                    if !std::mem::replace(&mut has_fonts, true) {
+                        crate::theme::install(ui.ctx());
+                        return;
+                    }
+                    own.begin(ui.ctx());
+                    if is_named {
+                        own.paint_named(ui.painter(), frame, &session);
+                    } else {
+                        own.paint(ui.painter(), frame, &session);
+                    }
+                });
+                let drawn = window.output().shapes.iter().any(|shape| {
+                    let egui::Shape::Rect(own) = &shape.shape else {
+                        return false;
+                    };
+                    let is_same = (own.rect.width() - 2.0 * own.rect.height()).abs() < 5.0;
+                    is_same && own.rect.width() > 100.0 && frame.contains_rect(own.rect)
+                });
+                assert!(drawn, "{is_named}");
+            }
+        }
+    }
 }

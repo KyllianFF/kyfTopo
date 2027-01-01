@@ -23,10 +23,11 @@ impl Drawn {
         }
     }
 
-    /// Les mêmes, valeurs remplacées. Une image peut montrer un nom ou une adresse : elle ne suit pas.
+    /// Les mêmes, valeurs remplacées, numéros compris dans le nom d'une zone et dans une note. Une image peut montrer un nom ou une
+    /// adresse : elle ne suit pas.
     pub fn masked(mut self, mask: &mut Mask) -> Self {
         for area in &mut self.areas {
-            area.name = shorten(&mask.text(&area.name), MAX_AREA_NAME).0;
+            area.name = shorten(&mask.replacing(|own| own.text(&area.name)), MAX_AREA_NAME).0;
         }
         for note in &mut self.notes {
             note.text = mask.replacing(|own| own.lines(&note.text, MAX_NOTE));

@@ -371,7 +371,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                 }
                 let is_whole =
                     is_field && wish.hidden.addresses || place == Place::DeviceName && wish.hidden.names;
-                if !is_whole {
+                if place == Place::AreaName {
+                    mask.replacing(|own| own.text(text));
+                } else if !is_whole {
                     mask.text(text);
                 }
             }
