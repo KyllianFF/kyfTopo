@@ -65,23 +65,32 @@ pub(crate) fn refusal(refusal: &Refusal) -> Option<String> {
     Some(match refusal {
         Refusal::TooFew { least } if *least > Arrange::Row.least() => PAIR.to_owned(),
         Refusal::TooFew { .. } => NONE.to_owned(),
-        Refusal::Touching { devices } => format!("{} se toucheraient.", names(devices)),
+        Refusal::Touching { devices } => still(&format!("{} se toucheraient", names(devices))),
         Refusal::LockedApart { how, devices } => {
             let apart = match how {
                 Arrange::Column => "colonnes",
                 _ => "lignes",
             };
-            format!("{} sont verrouillés sur des {apart} différentes.", names(devices))
-        }
-        Refusal::LockedBetween { devices } => match &**devices {
-            [_] => format!("{} est verrouillé : il ne peut pas s'écarter.", names(devices)),
-            _ => format!(
-                "{} sont verrouillés : ils ne peuvent pas s'écarter.",
+            still(&format!(
+                "{} sont verrouillés sur des {apart} différentes",
                 names(devices)
-            ),
-        },
+            ))
+        }
+        Refusal::LockedBetween { devices } => {
+            let are = if devices.len() > 1 {
+                "sont verrouillés"
+            } else {
+                "est verrouillé"
+            };
+            still(&format!("{} {are} au milieu", names(devices)))
+        }
         _ => return None,
     })
+}
+
+/// La fin de ces phrases : rien n'a changé.
+fn still(why: &str) -> String {
+    format!("{why}\u{a0}: rien n'a bougé.")
 }
 
 /// Des noms d'équipements dans une phrase : « A, B et C », « A, B et 4 autres ».
@@ -154,7 +163,7 @@ mod tests {
         let refused = play(&mut session, all.clone(), Arrange::Row).unwrap_err();
         assert_eq!(
             texts::refused(&refused).to_string(),
-            "SW-1 et SW-0 se toucheraient."
+            "SW-1 et SW-0 se toucheraient\u{a0}: rien n'a bougé."
         );
         session.freeze(true);
         assert_eq!(play(&mut session, all, Arrange::Row), Err(Refused::ReadOnly));
@@ -174,26 +183,26 @@ mod tests {
                     how: Arrange::Row,
                     devices: list(&["A", "B", "C"]),
                 },
-                "A, B et C sont verrouillés sur des lignes différentes.",
+                "A, B et C sont verrouillés sur des lignes différentes\u{a0}: rien n'a bougé.",
             ),
             (
                 Refusal::LockedApart {
                     how: Arrange::Column,
                     devices: list(&["A", " ", "C", "D", "E"]),
                 },
-                "A, Équipement sans nom et 3 autres sont verrouillés sur des colonnes différentes.",
+                "A, Équipement sans nom et 3 autres sont verrouillés sur des colonnes différentes\u{a0}: rien n'a bougé.",
             ),
             (
                 Refusal::LockedBetween {
                     devices: list(&["A"]),
                 },
-                "A est verrouillé : il ne peut pas s'écarter.",
+                "A est verrouillé au milieu\u{a0}: rien n'a bougé.",
             ),
             (
                 Refusal::LockedBetween {
                     devices: list(&["A", "B"]),
                 },
-                "A et B sont verrouillés : ils ne peuvent pas s'écarter.",
+                "A et B sont verrouillés au milieu\u{a0}: rien n'a bougé.",
             ),
         ] {
             let refused = Refused::Command(refusal);

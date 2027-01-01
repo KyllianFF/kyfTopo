@@ -72,7 +72,7 @@ pub fn lines(
 ) -> Option<Arrange> {
     let mut picked = None;
     for (how, name) in LINES {
-        let line = Line::new(Role::MenuItem, name, width);
+        let line = Line::new(Role::MenuItem, name, width).beside();
         if show(ui, palette, line, words::why(how, devices, changes)).clicked() {
             picked = Some(how);
         }

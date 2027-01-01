@@ -180,18 +180,23 @@ fn deja_range_rien_ne_change() {
 fn un_refus_dit_pourquoi_et_rien_ne_bouge() {
     let pair: &[&str] = &["SW-Atelier", "SRV-Web"];
     for (chosen, locked, name, said) in [
-        (pair, &[][..], LINES[0], "SRV-Web et SW-Atelier se toucheraient."),
+        (
+            pair,
+            &[][..],
+            LINES[0],
+            "SRV-Web et SW-Atelier se toucheraient\u{a0}: rien n'a bougé.",
+        ),
         (
             &THREE[..],
             &["SW-Coeur", "SW-Etage"][..],
             LINES[1],
-            "SW-Coeur et SW-Etage sont verrouillés sur des colonnes différentes.",
+            "SW-Coeur et SW-Etage sont verrouillés sur des colonnes différentes\u{a0}: rien n'a bougé.",
         ),
         (
             &THREE[..],
             &["SW-Etage"][..],
             LINES[2],
-            "SW-Etage est verrouillé : il ne peut pas s'écarter.",
+            "SW-Etage est verrouillé au milieu\u{a0}: rien n'a bougé.",
         ),
     ] {
         let mut window = plain(chosen);
@@ -275,6 +280,27 @@ fn le_clic_droit_a_les_memes_lignes_pour_plusieurs_equipements() {
     }
     hover(&mut window, LINES[0]);
     window.get_by_label(LOCKED);
+}
+
+/// Elle se lit à droite du menu, ou dessous s'il n'y a pas la place : jamais sur une autre ligne.
+#[test]
+fn la_bulle_du_clic_droit_ne_couvre_pas_le_menu() {
+    for (size, is_beside) in [
+        ([470.0, 540.0], false),
+        ([900.0, 700.0], true),
+        ([1280.0, 800.0], true),
+    ] {
+        let mut window = open_askew(builder(Theme::Light, size, 1.0), &THREE[..2]);
+        show_context(&mut window, "SW-Coeur");
+        hover(&mut window, LINES[2]);
+        let (menu, bubble) = (area(&window, CONTEXT), window.get_by_label(PAIR).rect());
+        assert!(
+            window.ctx.content_rect().contains_rect(bubble),
+            "{size:?} {bubble:?}"
+        );
+        assert!(!menu.intersects(bubble), "{size:?} {menu:?} {bubble:?}");
+        assert_eq!(bubble.left() > menu.right(), is_beside, "{size:?}");
+    }
 }
 
 #[test]

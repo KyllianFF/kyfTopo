@@ -3,8 +3,8 @@
 use crate::theme::{Palette, RADIUS_PANEL, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, FontId, Frame, Galley,
-    Id, InnerResponse, Key, Margin, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind,
-    SurrenderFocusOn, TextBuffer, Ui, Vec2, WidgetInfo,
+    Id, InnerResponse, Key, Margin, Pos2, Rect, RectAlign, Response, RichText, Sense, Shape, Stroke,
+    StrokeKind, SurrenderFocusOn, TextBuffer, Tooltip, Ui, Vec2, WidgetInfo,
     accesskit::{self, Live, Role},
     pos2,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping},
@@ -31,6 +31,8 @@ const INNER_GAP: f32 = 6.0;
 const FAINT: (f32, f32) = (0.8, 0.55);
 /// Autour du nom d'une touche.
 const KEY_PAD: Vec2 = vec2(4.0, 0.0);
+/// Entre un menu et la bulle d'une de ses lignes.
+const BUBBLE_GAP: f32 = 4.0;
 /// Ce que dit un bouton d'un lot à venir.
 pub const SOON: &str = "Pas encore disponible";
 
@@ -763,6 +765,7 @@ pub struct Line<'a> {
     width: f32,
     indent: f32,
     glyph: Option<Glyph>,
+    beside: bool,
 }
 
 impl<'a> Line<'a> {
@@ -780,6 +783,7 @@ impl<'a> Line<'a> {
             width,
             indent: 0.0,
             glyph: None,
+            beside: false,
         }
     }
 
@@ -824,6 +828,12 @@ impl<'a> Line<'a> {
     pub fn because(mut self, why: &'a str) -> Self {
         self.enabled = false;
         self.why = Some(why);
+        self
+    }
+
+    /// Sa bulle se pose hors du menu, et non sur la ligne suivante.
+    pub fn beside(mut self) -> Self {
+        self.beside = true;
         self
     }
 
@@ -915,11 +925,48 @@ impl<'a> Line<'a> {
             }
             response
         } else if let Some(why) = self.why {
+            if self.beside {
+                bubble_beside(ui, &response, why);
+                return response;
+            }
             response.on_hover_text(why)
         } else {
             response
         }
     }
+}
+
+/// Une bulle à droite du menu de cette ligne si elle y tient, sinon dessous, ou dessus.
+fn bubble_beside(ui: &Ui, line: &Response, text: &str) {
+    let menu = ui.ctx().memory(|memory| memory.area_rect(ui.layer_id().id));
+    let menu = menu.unwrap_or(line.rect);
+    let style = ui.style();
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        egui::TextStyle::Body.resolve(style),
+        Color32::PLACEHOLDER,
+    );
+    let most = galley.size().x.min(style.spacing.tooltip_width);
+    let frame = Frame::popup(style).total_margin().sum().x;
+    let fits = menu.right() + BUBBLE_GAP + most + frame <= ui.ctx().content_rect().right();
+    let (anchor, align) = if fits {
+        (
+            Rect::from_x_y_ranges(menu.x_range(), line.rect.y_range()),
+            RectAlign::RIGHT,
+        )
+    } else {
+        (menu, RectAlign::BOTTOM_START)
+    };
+    let mut bubble = Tooltip::for_enabled(line).gap(BUBBLE_GAP);
+    bubble.popup = bubble
+        .popup
+        .anchor(anchor)
+        .align(align)
+        .align_alternatives(&[RectAlign::TOP_START]);
+    bubble.show(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.label(text);
+    });
 }
 
 /// Un champ d'une ligne.
