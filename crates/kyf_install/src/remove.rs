@@ -14,7 +14,7 @@ use crate::{
 };
 use kyf_storage::{Cause, Disk, Fault, Kind, Step as Act, is_temporary};
 
-/// Le nom des copies du désinstallateur, dans le dossier des programmes de ce compte : `kyfTopo-retrait-0123456789abc.exe`.
+/// Le nom des copies du désinstallateur, dans le dossier des programmes de ce compte : `kyfTopo-retrait-a1b2c3.exe`.
 pub(crate) const RELAY_NAME: [&str; 2] = ["kyfTopo-retrait-", ".exe"];
 
 pub(crate) fn is_relay(name: &str) -> bool {

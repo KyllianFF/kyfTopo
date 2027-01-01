@@ -107,16 +107,18 @@ fn parts(path: &Path) -> Vec<String> {
     parts.map(str::to_owned).collect()
 }
 
-/// Les dossiers où kyfTopo ne s'installe jamais.
-fn forbidden(path: &Path, places: &Places) -> Result<(), Refusal> {
-    if is_within(path, &places.windows) {
+/// Les dossiers où kyfTopo ne s'installe jamais. `path` : un vrai chemin. `real` : celui de chacun, qui peut être un lien.
+fn forbidden(path: &Path, places: &Places, real: impl Fn(&Path) -> PathBuf) -> Result<(), Refusal> {
+    if is_within(path, &real(&places.windows)) {
         return Err(Refusal::Windows);
     }
-    if is_within(path, &places.data()) {
+    if is_within(path, &real(&places.data())) {
         return Err(Refusal::Data);
     }
-    let personal = [Some(&places.profile), places.documents.as_ref()];
-    if personal.into_iter().flatten().any(|folder| same(path, folder)) {
+    let mut personal = [Some(&places.profile), places.documents.as_ref()]
+        .into_iter()
+        .flatten();
+    if personal.any(|folder| same(path, &real(folder))) {
         return Err(Refusal::Personal);
     }
     Ok(())
@@ -161,7 +163,6 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
     /// Regarde un dossier, tel quel.
     pub(crate) fn site(&self, text: &str, places: &Places) -> Result<Site, Stop> {
         let asked = whole(text).map_err(Stop::Refused)?;
-        forbidden(&asked, places).map_err(Stop::Refused)?;
         // Le vrai chemin du premier dossier qui existe : un lien ou un nom court y mènerait ailleurs.
         let mut above = asked.ancestors().filter(|above| !above.as_os_str().is_empty());
         let found = above.find_map(|above| {
@@ -195,7 +196,9 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
             Whereabouts::Unsure => return Err(Stop::Refused(Refusal::Drive)),
             _ => {}
         }
-        forbidden(&folder, places).map_err(Stop::Refused)?;
+        // Un absent, ou hors d'atteinte, n'a que son nom.
+        let real = |place: &Path| self.disk.resolve(place).unwrap_or_else(|_| place.to_owned());
+        forbidden(&folder, places, real).map_err(Stop::Refused)?;
         let mut site = Site {
             folder,
             ground,

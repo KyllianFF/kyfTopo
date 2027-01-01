@@ -278,6 +278,26 @@ fn un_lien_ne_trompe_pas() {
     assert!(matches!(found, Err(Stop::Refused(_))), "{found:?}");
 }
 
+/// Un dossier interdit peut être lui-même un lien : ni son nom ni son vrai dossier ne conviennent, ni ce qui est dedans.
+#[test]
+fn un_dossier_interdit_l_est_aussi_derriere_un_lien() {
+    let real = path(&["Ailleurs"]);
+    for (linked, refusal) in [
+        (home().join("kyfTopo"), Refusal::Data),
+        (path(&["Windows"]), Refusal::Windows),
+    ] {
+        let world = World::new();
+        world.disk.make_folder(&real).unwrap();
+        let check = |folder: &Path| world.engine().check_folder(&folder.to_string_lossy());
+        assert_eq!(check(&real), Ok(real.clone()));
+        world.disk.link(linked.to_str().unwrap(), real.to_str().unwrap());
+        for folder in [&linked, &linked.join("kyfTopo"), &real, &real.join("kyfTopo")] {
+            let found = check(folder);
+            assert_eq!(found, Err(Stop::Refused(refusal)), "{}", folder.display());
+        }
+    }
+}
+
 #[test]
 fn un_dossier_occupe_recoit_un_sous_dossier() {
     let world = World::new();
