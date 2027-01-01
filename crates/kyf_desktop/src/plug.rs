@@ -101,7 +101,7 @@ fn exits(icon: Rect, text: Option<Rect>, to: Pos2) -> [Pos2; 7] {
 }
 
 /// D'où part le câble en main : le premier point d'où il va droit à `to` sans barrer l'icône ni son texte.
-fn leave(icon: Rect, text: Option<Rect>, to: Pos2) -> Pos2 {
+pub fn leave(icon: Rect, text: Option<Rect>, to: Pos2) -> Pos2 {
     let exits = exits(icon, text, to);
     let is_clear = |from: &Pos2| {
         let ends = [*from, to];
@@ -125,7 +125,7 @@ fn leave(icon: Rect, text: Option<Rect>, to: Pos2) -> Pos2 {
 }
 
 /// Où le câble arrive : là où un trait vers le milieu de l'icône la touche, sinon par où il ne barre pas le texte.
-fn reach(icon: Rect, text: Option<Rect>, from: Pos2) -> Pos2 {
+pub fn reach(icon: Rect, text: Option<Rect>, from: Pos2) -> Pos2 {
     let (center, away) = (icon.center(), from - icon.center());
     let half = icon.size() / 2.0 + Vec2::splat(AWAY);
     let share = (half.x / away.x.abs()).min(half.y / away.y.abs());

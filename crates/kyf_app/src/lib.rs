@@ -17,6 +17,7 @@ pub mod plan;
 pub mod review;
 pub mod samples;
 pub mod session;
+pub mod settings;
 pub mod shortcuts;
 pub mod tabs;
 pub mod texts;

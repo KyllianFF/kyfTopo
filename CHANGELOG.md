@@ -12,6 +12,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Survol et choix en relief : l'icône se soulève, ses câbles s'épaississent, ses voisins ont un fin liseré, et le reste du plan pâlit au survol. Un câble et un agrégat se survolent aussi.
 - Choisir et déplacer : un clic choisit un équipement ou un câble, Ctrl ou Maj en ajoute, glisser dans le vide trace un cadre, Ctrl+A prend tout. Les câbles suivent l'équipement déplacé, qui s'aligne sur la grille et sur ses voisins ; Alt l'en empêche.
 - Ajouter un équipement : le catalogue des 52 types (A) se cherche et se range par familles ; on clique une tuile puis le plan, ou on la glisse. Maj pose tout de suite et garde le catalogue ouvert. « / » insère sous le pointeur, S pose un switch et F un pare-feu.
+- Poser et relier d'un seul geste : quand un équipement est choisi, « / » puis Ctrl+Entrée pose le nouveau et le relie à lui, avec les deux ports annoncés avant. Un aperçu en tirets montre où il ira. Le suivant se relie au même équipement, et un seul Ctrl+Z retire tout. Entrée pose toujours seul.
 - Copier, coller et dupliquer (Ctrl+C, Ctrl+V, Ctrl+D), aussi d'un schéma à l'autre, avec les câbles qui relient les équipements copiés. Les copies n'ont pas les adresses de l'original. Une copie double se pose à une place libre, d'abord à droite, et reste à l'écran.
 - Renommer sur place : F2, un double clic, ou la petite barre près de l'équipement choisi. Sur le plan, Tab passe au nom suivant.
 - Tirer un câble : « Connecter » (C) en prend un, automatique ou d'un type choisi, puis un clic sur un équipement ouvre la liste de ses ports. Un port est proposé ; un port pris dit vers qui il va ; un port peut aussi s'ajouter. Cliquer ensuite le second équipement prend ce port et ouvre la liste du second : Entrée suffit. La pastille « + » d'un équipement survolé tire un câble de lui, comme « Connecter » dans sa petite barre et son clic droit. Échap repose tout. Au clavier, C puis Entrée reprennent de l'équipement qui vient d'être branché.
@@ -21,6 +22,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Ouvrir (Ctrl+O) : plusieurs fichiers à la fois, chacun dans son onglet ; ou les déposer sur la fenêtre, ou les donner au lancement. Un fichier qui ne s'ouvre pas dit pourquoi.
 - Une barre de titre à nous, sous Windows : l'accueil, les onglets, la recherche, « ··· » et les trois boutons de la fenêtre sur une seule rangée. Le plan y gagne de la place, surtout dans une petite fenêtre. Le vide de la barre déplace la fenêtre, un double clic l'agrandit, un clic droit ouvre le menu de Windows, et Windows propose ses dispositions sur « Agrandir ». Fermer vite plusieurs onglets n'agrandit pas la fenêtre. Pendant une question, la fenêtre se déplace et se réduit encore. Agrandie, elle laisse remonter une barre des tâches qui se cache.
 - Moteur du futur tiroir des propriétés : taille, verrou, adresses, ports, débit, tracé et VLAN se règlent chacun en un seul pas à annuler. Rien ne se voit encore.
+- Le thème choisi dans « ··· » est gardé d'un lancement à l'autre. « Suivre le thème de Windows » y revient ; c'est le réglage de départ.
 - Chercher un équipement : la loupe de la barre de titre, ou Ctrl+F. Le champ s'ouvre dessous, avec l'adresse de chaque équipement trouvé. Échap ou un clic ailleurs le ferme et le vide.
 - Un écran d'accueil, au lancement et par le signe de kyfTopo, en haut à gauche : les schémas récents, à épingler et à chercher par nom ou par dossier, et les six modèles. Une demi-seconde sur une ligne montre le schéma sans l'ouvrir, d'après une image gardée sur ce poste : ni le fichier ni le partage ne sont lus.
 - L'accueil montre aussi les travaux sans fichier, et ceux que leur fichier n'a pas en entier ou plus du tout. Suppr retire une ligne de la liste sans toucher au fichier, et « Annuler » la rend, où que l'on soit.
@@ -53,7 +55,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Barres d'outils en haut et en bas. Ce qui n'existe pas encore est grisé, à sa place. Dans une petite fenêtre, la vue, la revue, « Présenter » et « Exporter… » passent sous le « ··· » de la barre de titre.
 - Un lecteur d'écran trouve chaque équipement visible, et tout ce qu'il a sous le doigt ou le pointeur.
 - Le contraste élevé de Windows est suivi.
-- Noms posés à côté ou au-dessous des équipements, jamais l'un sur l'autre ; un nom ou une adresse sans place attend qu'on s'approche.
+- Noms posés à côté ou au-dessous des équipements, jamais l'un sur l'autre. Un nom long sans place s'écrit sur deux lignes, sinon coupé au milieu (« Switch du…, étage 2 ») ; il se complète en s'approchant et se lit en entier au survol. De loin, un nom ou une adresse peut encore attendre qu'on s'approche.
 - VLAN écrits sur les câbles, dans la couleur du VLAN : courts de loin, entiers de près. Une seule étiquette pour un agrégat, une par configuration pour des câbles parallèles.
 - Ports et débits au bout de chaque câble à partir de 150 %.
 - Le survol montre les étiquettes qui attendaient leur place, et une bulle donne la liste entière des VLAN quand elle est abrégée.
@@ -74,6 +76,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 ### Corrigé
 
 - En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.
+- Quand la largeur de la fenêtre change la longueur de la barre du bas, celle-ci est au milieu dès la première image, et y reste.
 - Câbles en tirets : les ponts et les coins ne sont plus coupés, et deux câbles superposés ont les mêmes tirets.
 - Un câble en tirets ou en points va jusqu'à l'équipement, comme un câble plein. Il s'arrêtait jusqu'à 24 pixels avant, à 200 %, et ne se voyait parfois plus du tout entre deux équipements très proches. À l'écran, en SVG et en PNG.
 - À l'accueil, une ligne ne change plus de place sous la souris : la liste se range quand elle en sort. Appuyer sur une ligne et relâcher sur une autre n'ouvre rien, un double clic ne traverse plus un menu, un message ou une question (sur « Supprimer pour de bon… », il pouvait y répondre), et le clavier ne passe plus à la ligne voisine quand la sienne s'en va d'elle-même.
@@ -83,3 +86,5 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Ctrl+V colle aussi quand le presse-papiers n'a ni texte ni image.
 - Dans « Exporter… », un lecteur d'écran peut choisir un format placé plus haut dans la liste.
 - Un dessin draw.io ou Visio repris n'a plus de « ? » à la place des ports qu'il ne nomme pas.
+- À l'accueil, garder Entrée ou Espace enfoncée sur « Supprimer pour de bon… » n'ouvre plus le fichier et ne retarde plus la question. Rien n'était supprimé.
+- À l'accueil, l'aperçu d'un schéma fermé juste après un changement a ses câbles à leur place. Ils restaient là où ils étaient avant.

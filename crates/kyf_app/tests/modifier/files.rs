@@ -156,6 +156,11 @@ fn un_schema_plus_recent_ne_change_pas() {
     let objects = session.selection().to_vec();
     let by = Position { x: 20.0, y: 0.0 };
     let commands = [
+        Command::Attach {
+            kind: "pc".to_owned(),
+            at: by,
+            from: session.document().devices()[0].id.clone(),
+        },
         Command::Delete { objects: vec![] },
         Command::Delete {
             objects: objects.clone(),

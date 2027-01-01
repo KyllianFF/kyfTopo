@@ -187,7 +187,8 @@ impl Versions {
                 (56.0, AROUND.1)
             };
             session.fit(Insets {
-                side: around.into(),
+                left: around.into(),
+                right: around.into(),
                 top: (around + banner).into(),
                 bottom: around.into(),
             });

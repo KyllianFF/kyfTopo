@@ -3,7 +3,7 @@ use crate::drawio::Reason;
 use crate::to_drawio::tests::plan::check_plans;
 use crate::to_drawio::tests::random::Random;
 use crate::to_drawio::tests::secrets::{NOTHING, marked};
-use crate::to_drawio::tests::{all_labels, at, check_read, id, samples, written_texts};
+use crate::to_drawio::tests::{all_labels, at, check_read, id, long_names, samples, written_texts};
 use crate::visio;
 use kyf_model::{CableShape, Device, Link, Medium};
 use kyf_scene::Point;
@@ -165,6 +165,18 @@ fn les_exemples_se_relisent() {
             ..Options::default()
         };
         check(&name, &document, &options);
+    }
+}
+
+/// Le plan coupe un nom trop long ; le fichier, jamais.
+#[test]
+fn un_nom_coupe_sur_le_plan_s_ecrit_en_entier() {
+    let document = long_names();
+    let export = check("noms longs", &document, &Options::default());
+    let files = files(&export.bytes);
+    for device in document.devices() {
+        let text = format!("<Text><cp IX=\"0\"/>{}", device.name);
+        assert!(files.values().any(|file| file.contains(&text)), "{}", device.name);
     }
 }
 

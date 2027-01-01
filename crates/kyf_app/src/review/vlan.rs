@@ -10,7 +10,7 @@
 //!
 //! Un agrégat a ses propres VLAN, qui remplacent ceux de ses interfaces : ses câbles ne font qu'un point.
 
-use super::{Finding, Part, Rule, name, part};
+use super::{Finding, Part, Rule, is_aside, name, part};
 use kyf_model::{
     Aggregate, Device, Document, End, Interface, Link, Medium, ObjectId, PortMode, PortNature, PortVlans,
     VlanId, VlanList, one_line,
@@ -102,11 +102,7 @@ impl<'a> Side<'a> {
 
     /// Vrai s'il est fait pour passer tout ce qu'il reçoit. Un répartiteur de charge n'en prend que ce qu'il emploie.
     fn relays(&self) -> bool {
-        let is_end = matches!(
-            &*self.device.kind,
-            "repartiteur" | "controleur-wifi" | "passerelle-vpn"
-        );
-        part(self.device) == Part::Network && !is_end
+        part(self.device) == Part::Network && !is_aside(self.device)
     }
 
     /// Ses VLAN tagués. Ils ne comptent pas en accès.

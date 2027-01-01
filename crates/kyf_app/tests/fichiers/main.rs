@@ -20,5 +20,6 @@ mod onglets;
 mod passe;
 mod protege;
 mod recents;
+mod reglages;
 mod relecture;
 mod reprise;

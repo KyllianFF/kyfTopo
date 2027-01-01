@@ -12,11 +12,12 @@ use crate::canvas::{Around, Canvas};
 use crate::catalog::{Catalog, Pick};
 use crate::dialogs::{Dialogs, Without};
 use crate::display;
+use crate::drawer::Drawer;
 use crate::drawings::Drawings;
 use crate::echo;
 use crate::home::{Home, Key as RowKey};
 use crate::input;
-use crate::insert::Insert;
+use crate::insert::{Insert, Wanted};
 use crate::menu::Menu;
 use crate::meter::{Meter, Outcome, decimal};
 use crate::notice::{Notices, Pressed};
@@ -25,6 +26,7 @@ use crate::plug;
 use crate::ports::{self, Ports};
 use crate::rename::{Named, Rename, Then};
 use crate::search::Search;
+use crate::settings::Settings;
 use crate::start::{self, Start};
 use crate::store::{Nowhere, Store};
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
@@ -145,6 +147,8 @@ pub struct App {
     canvas: Canvas,
     tools: Tools,
     worker: Worker,
+    /// Le même, pour les schémas fermés que l'accueil montre.
+    behind: Worker,
     search: Search,
     /// Ce qui attend l'image suivante, voir [`App::pace`].
     late: Vec<egui::Event>,
@@ -155,6 +159,7 @@ pub struct App {
     rename: Rename,
     cable_bar: CableBar,
     ports: Ports,
+    drawer: Drawer,
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
@@ -166,6 +171,7 @@ pub struct App {
     notices: Notices,
     meter: Meter,
     measures: bool,
+    settings: Settings,
     graphics: String,
     fitted: bool,
     /// Le champ ou le bouton qui avait le clavier à la fin de la dernière image, et vrai si c'est un champ.
@@ -205,6 +211,9 @@ impl App {
             app.draw_window(is_ours);
         }
         app.set_exports(kyf_app::exporting::writer(Folders::local()));
+        if let Some(folders) = Folders::local() {
+            app.set_settings(&folders, &context.egui_ctx);
+        }
         app.open.start = Some(Instant::now());
         app.launch(paths);
         // Derrière tout le reste : une fenêtre qui écoute est prête à ouvrir ce qu'on lui confie.
@@ -256,6 +265,7 @@ impl App {
             canvas: Canvas::default(),
             tools: Tools::default(),
             worker: Worker::default(),
+            behind: Worker::default(),
             search: Search::default(),
             late: Vec::new(),
             given: 0,
@@ -264,6 +274,7 @@ impl App {
             rename: Rename::default(),
             cable_bar: CableBar::default(),
             ports: Ports::default(),
+            drawer: Drawer::default(),
             carries: false,
             menu: Menu::default(),
             start: Start::default(),
@@ -273,6 +284,7 @@ impl App {
             notices: Notices::default(),
             meter: Meter::default(),
             measures: false,
+            settings: Settings::default(),
             graphics,
             fitted: false,
             keyboard: None,
@@ -285,6 +297,7 @@ impl App {
     /// Remplace le calcul du plan, pour les essais.
     pub fn compute_with(&mut self, compute: fn(Draft) -> Plan) {
         self.worker = Worker::with(compute);
+        self.behind = Worker::with(compute);
     }
 
     /// Le schéma ouvert, pour changer sa vue.
@@ -300,6 +313,11 @@ impl App {
     /// Les outils, en lecture.
     pub fn tools(&self) -> &Tools {
         &self.tools
+    }
+
+    /// La place du tiroir des propriétés.
+    pub fn drawer_mut(&mut self) -> &mut Drawer {
+        &mut self.drawer
     }
 
     /// Éléments peints à la dernière image.
@@ -389,18 +407,23 @@ impl App {
         self.give_view_back();
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
-        let bars = Bars::new(ui).with_banner(banner.as_ref().map(|banner| banner.height));
+        let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
+        let bars = whole.with_drawer(ui, self.drawer.width());
         let is_held = self.tools.is_busy() || self.meter.running();
-        // La taille et le bandeau déplacent la vue sans menu, jamais celle qu'il a fait glisser.
-        self.ports.lift(self.open.shown(), self.open.session_mut());
-        self.session_mut().reframe(width, height, bars.insets(), is_held);
+        // La taille et le bandeau déplacent la vue sans menu ni tiroir, jamais celle qu'ils ont fait glisser.
+        let shown = self.open.shown();
+        self.ports.lift(shown, self.open.session_mut());
+        let is_bare = self.drawer.lift(shown, self.open.session_mut());
+        let insets = if is_bare { whole } else { bars }.insets();
+        self.session_mut().reframe(width, height, insets, is_held);
         if !std::mem::replace(&mut self.fitted, true) {
             // Un message annonce parfois ce schéma : il ne doit rien en cacher.
             let room = f64::from(NOTICE + BETWEEN);
             let spare = if self.notices.is_shown() { room } else { 0.0 };
-            self.session_mut().fit_above(bars.insets(), spare);
+            self.session_mut().fit_above(insets, spare);
         }
         let shakes = self.slide(ui, &bars, &bare);
+        let shakes = self.drawer.lay(ui, shown, self.open.session_mut()) || shakes;
         self.ports.lay(self.open.session_mut(), shakes);
         let now = ui.input(|input| input.time);
         self.meter.frame(now, work);
@@ -460,6 +483,7 @@ impl App {
             undoes: compares || !asks && self.ports.is_blank(ui.ctx()),
             redoes: compares,
             veiled: is_asking,
+            previews: self.insert.ghost().is_some(),
         };
         let asked = self.asked().cloned();
         let swapped = self.swapped();
@@ -468,6 +492,7 @@ impl App {
         self.session_mut().set_room(room);
         let before = self.session().version();
         let had_cable = self.tools.cable().is_some();
+        self.insert.calm(ui.ctx());
         let taken = std::mem::take(&mut self.start.places);
         self.canvas.taken = taken;
         let desk = self.open.desk();
@@ -521,7 +546,7 @@ impl App {
             let is_low = low.is_some() || self.asked().is_some() && ports::is_low(ui.max_rect().width());
             let hint = hint.or_else(|| self.tools.cable_hint(self.open.session()).filter(|_| !is_low));
             let bottom = self.clear_of_name(ui, &bars, self.message_bottom(&bars, true));
-            let room = ui.max_rect();
+            let room = ui.max_rect().with_max_x(ui.max_rect().right() - bars.right());
             let bottom = low.map_or(bottom, |top| room.bottom() - top + BETWEEN);
             let room = room.with_max_y(room.bottom() - bottom);
             let (pressed, has_keyboard) = self.notices.show(ui, &palette, version, hint, room);
@@ -623,7 +648,10 @@ impl App {
             return bottom;
         };
         let (all, size) = (ui.max_rect(), said.size());
-        let corner = pos2(all.center().x - size.x / 2.0, all.bottom() - bottom - size.y);
+        let corner = pos2(
+            all.center().x - (bars.right() + size.x) / 2.0,
+            all.bottom() - bottom - size.y,
+        );
         if !Rect::from_min_size(corner, size).intersects(name) {
             return bottom;
         }
@@ -651,7 +679,8 @@ impl App {
     fn room(&self, bars: &Bars, stays: bool) -> Insets {
         let above = NOTICE + BETWEEN / 2.0;
         Insets {
-            side: f64::from(EDGE),
+            left: f64::from(EDGE),
+            right: f64::from(EDGE + bars.right()),
             top: f64::from(bars.top() - EDGE + BETWEEN / 2.0),
             bottom: f64::from(self.message_bottom(bars, stays) + above),
         }
@@ -672,6 +701,10 @@ impl App {
             };
             self.notices.say(notice, version);
             ctx.request_repaint();
+        }
+        // Fermé trop vite, un schéma garde l'ancien plan. Si le calcul échoue, l'accueil montre encore celui-là.
+        if let Some(closed) = self.open.tabs.closed_undrawn() {
+            self.behind.update(ctx, closed);
         }
     }
 
@@ -731,7 +764,8 @@ impl App {
         // Jusqu'aux barres, sans la marge que laisse un plan que l'on déplace.
         let edge = f64::from(EDGE);
         let seen = Insets {
-            side: 0.0,
+            left: 0.0,
+            right: insets.right - 2.0 * edge,
             top: insets.top - edge,
             bottom: insets.bottom - edge,
         };
@@ -774,7 +808,9 @@ impl App {
             Effect::Insert(here) => {
                 self.catalog.close();
                 self.tools.disarm(self.open.session_mut());
-                self.insert.open(here, typed(ctx));
+                let from = self.session().start().map(|device| device.id.clone());
+                self.insert
+                    .open(here, from.or_else(|| self.ringed(ui)), typed(ctx));
                 ctx.request_repaint();
             }
             Effect::Rename(id) => {
@@ -1045,7 +1081,15 @@ impl App {
         let bottom = bars.bottom() - EDGE + BETWEEN;
         let top = bars.top() - EDGE;
         let pick = self.catalog.show(ui, palette, (top, bottom), armed, tiles);
-        let inserted = self.insert.show(ui, palette, ui.max_rect().min, tiles);
+        let had_ghost = self.insert.ghost().is_some();
+        let inserted = self.insert.show(ui, palette, self.open.session(), tiles);
+        if self.insert.ghost().is_some() != had_ghost {
+            // Les poignées s'effacent sous l'aperçu, et reviennent après lui.
+            ui.ctx().request_repaint();
+        }
+        if let Some(ghost) = self.insert.ghost() {
+            ghost.show(ui, palette, self.open.session(), &mut self.drawings);
+        }
         if let Some(kind) = armed.filter(|_| self.carries && self.tools.preview().is_none())
             && let Some(at) = ui.input(|input| input.pointer.latest_pos())
         {
@@ -1071,20 +1115,41 @@ impl App {
             }
             Some(Pick::Pose { kind, stays }) => self.pose(ui, kind, None, stays, bars),
         }
-        if let Some((kind, at)) = inserted {
-            self.pose(ui, kind, at, false, bars);
+        let is_done = pick.is_some() || inserted.is_some();
+        match inserted {
+            Some(Wanted {
+                kind,
+                at,
+                from: Some(from),
+            }) => {
+                let pose = |tools: &mut Tools, session: &mut _| tools.attach(kind, at, &from, session);
+                self.pose_with(ui, pose, false, bars);
+            }
+            Some(Wanted { kind, at, from: None }) => self.pose(ui, kind, at, false, bars),
+            None => {}
         }
-        if pick.is_some() || inserted.is_some() {
+        if is_done {
             ui.ctx().request_repaint();
         }
     }
 
     /// Pose un équipement sans passer par le pointeur. Sauf si le catalogue reste ouvert, le clavier va à l'équipement posé.
     fn pose(&mut self, ui: &Ui, kind: &'static DeviceKind, at: Option<Point>, stays: bool, bars: &Bars) {
+        let pose = |tools: &mut Tools, session: &mut _| tools.pose(kind, at, session);
+        self.pose_with(ui, pose, stays, bars);
+    }
+
+    fn pose_with(
+        &mut self,
+        ui: &Ui,
+        pose: impl FnOnce(&mut Tools, &mut Session) -> Effect,
+        stays: bool,
+        bars: &Bars,
+    ) {
         self.tools.disarm(self.open.session_mut());
         let room = self.room(bars, stays);
         self.session_mut().set_room(room);
-        let effect = self.tools.pose(kind, at, self.open.session_mut());
+        let effect = pose(&mut self.tools, self.open.session_mut());
         let is_done = !matches!(effect, Effect::Failed(_));
         self.obey(effect, bars, false, ui);
         if !is_done || stays {
@@ -1094,6 +1159,14 @@ impl App {
         if let Some(id) = self.session().selected().map(|device| device.id.clone()) {
             self.give_keyboard(ui, &id, bars);
         }
+    }
+
+    /// L'équipement qu'entoure le cadre du clavier, si rien n'est choisi : Tab l'a désigné.
+    fn ringed(&self, ui: &Ui) -> Option<ObjectId> {
+        let session = self.open.session();
+        let id = session.current().filter(|_| self.canvas.rings(ui));
+        let id = id.filter(|id| session.selection().is_empty() && session.document().device(id).is_some());
+        id.cloned()
     }
 
     /// Ce qui se lit sur un schéma vide.
@@ -1291,7 +1364,7 @@ impl App {
 fn between(all: Rect, bars: &Bars) -> Rect {
     Rect::from_min_max(
         pos2(all.left() + EDGE, all.top() + bars.top()),
-        pos2(all.right() - EDGE, all.bottom() - bars.bottom()),
+        pos2(all.right() - EDGE - bars.right(), all.bottom() - bars.bottom()),
     )
 }
 
