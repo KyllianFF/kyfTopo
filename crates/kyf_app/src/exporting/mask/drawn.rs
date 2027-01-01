@@ -29,7 +29,7 @@ impl Drawn {
             area.name = shorten(&mask.text(&area.name), MAX_AREA_NAME).0;
         }
         for note in &mut self.notes {
-            note.text = mask.lines(&note.text, MAX_NOTE);
+            note.text = mask.replacing(|own| own.lines(&note.text, MAX_NOTE));
             note.image = None;
         }
         for relation in &mut self.relations {

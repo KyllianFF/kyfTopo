@@ -174,10 +174,10 @@ impl Told {
         let hidden = wish.hidden;
         let written = Written::of(scene, None);
         // Sur les câbles, ce que disait l'original : un texte déjà remplacé n'apprend plus rien.
-        let following = wish.following.filter(|_| hidden.any());
+        let following = wish.following.filter(|_| wish.hides());
         let following = following.and_then(|vlan| Passing::of(whole, original, vlan));
         let signs = following.as_ref().map(|own| own.signs());
-        let before = hidden.any().then(|| {
+        let before = wish.hides().then(|| {
             let texts = Texts {
                 signs: signs.cloned(),
                 ..Texts::of(original)

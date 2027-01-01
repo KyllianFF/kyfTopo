@@ -17,8 +17,8 @@ use kyf_model::{
     Aggregate, Device, Document, End, Ignored, Interface, Link, MAX_KIND, MAX_LONG_DETAIL, MAX_NAME,
     MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_TITLE, ModelError, ObjectId, Page, PortVlans, Vlan, one_line, shorten,
 };
-pub use serials::Reading;
 use serials::Serials;
+pub use serials::{Reading, numbers};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
@@ -553,7 +553,7 @@ impl Mask {
             return Ok(document.clone());
         }
         let title = shorten(&self.text(document.title()), MAX_TITLE).0;
-        let description = self.lines(document.description(), MAX_LONG_DETAIL);
+        let description = self.replacing(|own| own.lines(document.description(), MAX_LONG_DETAIL));
         let mut ignored = document.ignored().to_vec();
         self.ignored(&mut ignored);
         let mut devices = document.devices().to_vec();

@@ -14,9 +14,13 @@
 
 **La légende** dit ce que sa feuille montre. Trop longue pour la bande, elle va sur une feuille à elle, à la fin. Quand le plan suit un VLAN, chaque feuille le suit aussi, et sa légende ne garde que ce VLAN et le câble pâli : les autres étiquettes n'y sont plus.
 
-**Le tableau.** Une ligne par équipement, toutes pages confondues. UTF-8 avec sa marque, points-virgules et fins de ligne de Windows : ce qu'attend un tableur en français. Une valeur qu'il prendrait pour une formule reçoit une apostrophe devant elle ; un nombre négatif, un numéro de téléphone ou un tiret seul, non. Les numéros de série et d'inventaire ont leur propre masque.
+**Le tableau.** Une ligne par équipement, toutes pages confondues. UTF-8 avec sa marque, points-virgules et fins de ligne de Windows : ce qu'attend un tableur en français. Une valeur qu'il prendrait pour une formule reçoit une apostrophe devant elle ; un nombre négatif, un numéro de téléphone ou un tiret seul, non.
 
-**Le masque des numéros** est celui des noms et des adresses, avec une sorte de plus : des mots entiers, et un seul remplaçant par texte. Un numéro ne se remplace que dans sa colonne et dans les descriptions. Ailleurs, le même texte est un nom, un modèle ou un lieu : il reste, et « À vérifier » le dit. Une date ne change jamais. Les réglages n'ont pas de case pour eux : ils se masquent d'office dès que les noms ou les adresses le sont.
+**Le masque des numéros** de série et d'inventaire, membres de pile compris, vaut pour tous les formats. C'est celui des noms et des adresses, avec une sorte de plus : des mots entiers, et un seul remplaçant par texte. Un numéro se remplace dans son champ, dans les descriptions, dans les notes et dans la valeur d'un champ libre. Ailleurs, le même texte est un nom, un modèle, un rôle ou un lieu : il reste, et « À vérifier » le dit. Une date ne change jamais.
+
+**D'office.** Dès que les noms ou les adresses sont masqués, les numéros le sont aussi : ils désignent un équipement aussi sûrement que son nom. Le fichier de kyfTopo et le tableau, qui en portent le champ, ont une case : la décocher ne vaut que pour cet export. Les autres formats n'ont pas de case, et suivent toujours. Un fichier de kyfTopo masqué, même de ses seuls numéros, part du schéma masqué : ni ce qu'une version plus récente y avait ajouté, ni ses images ne suivent.
+
+**Ce qui reste se nomme.** La phrase sous les cases cite les modèles, les systèmes, leurs versions, les lieux et les numéros seulement si le schéma en a et si ce format les écrit. Un essai met un mot témoin dans chaque champ de texte du modèle, puis le cherche dans chaque format : un champ nouveau ne se compile pas sans le sien.
 
 **Les zéros du début.** Un tableur lit « 00123 » comme 123, et arrondit au-delà de quinze chiffres. Le fichier garde la valeur entière ; la fenêtre nomme les colonnes à importer en texte, seulement s'il y en a. Écrire `="00123"` l'aurait changée pour tous les autres programmes.
 

@@ -2,6 +2,7 @@
 
 use super::mask::Left;
 use super::picture::Told;
+use super::readable::Readable;
 use super::sheets::{PageLine, Paper, Remedy};
 use super::{Done, Format, MAX_SIDE, Unmade, Unwritten};
 use crate::file_texts::{self, Asked, Button, Phrase};
@@ -306,10 +307,6 @@ pub(super) fn stays_printed([has_pages, has_title, has_author]: [bool; 3], told:
     format!("{start}\u{a0}: {}.", listed(&all, names.len() < 2))
 }
 
-/// Pareil pour un tableau.
-pub(super) const STAYS_LISTED: &str =
-    "Restent lisibles\u{a0}: les descriptions, les lieux et le nom du fichier.";
-
 /// Ce qu'il faut savoir d'un fichier de kyfTopo. `hides` : il a des adresses que son plan ne montre pas.
 /// `has_images` : ses notes ont des images.
 pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool, has_images: bool) -> Vec<String> {
@@ -527,11 +524,12 @@ pub fn left_aloud(all: &[Left]) -> String {
 }
 
 /// Sous les cases, dès que l'une est cochée : ce qui n'est pas masqué. `names` : de quoi des noms restent, « de ports ».
-/// `has_notes` et `has_details` : il a des notes ou des détails, dont le texte se lit encore, valeurs masquées à part.
+/// `has_notes` et `readable` : il a des notes, et ces détails, dont le texte se lit encore, valeurs masquées à part.
 pub(super) fn stays(
     title: &str,
     names: &[&str],
-    (has_notes, has_details): (bool, bool),
+    has_notes: bool,
+    readable: &Readable,
     has_numbers: bool,
     has_addresses: bool,
 ) -> String {
@@ -547,10 +545,7 @@ pub(super) fn stays(
     if has_notes {
         all.push("les textes des notes".to_owned());
     }
-    if has_details {
-        let details = ["les descriptions", "les numéros de série", "les autres détails"];
-        all.extend(details.map(str::to_owned));
-    }
+    all.extend(readable.said().map(str::to_owned));
     if has_numbers {
         all.push("les numéros de VLAN".to_owned());
     }

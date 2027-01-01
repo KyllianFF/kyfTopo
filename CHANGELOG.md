@@ -99,6 +99,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - `kyftopo.exe` a son icône, sa version et son manifeste ; la fenêtre et la barre des tâches montrent la même icône.
 - Exporter en PDF : une feuille A4 ou A3 par page du schéma, avec le titre, la date, la légende et, si vous l'écrivez, l'auteur. Le texte s'y cherche et s'y copie.
 - Exporter un tableau (.csv) : une ligne par équipement, à ouvrir dans un tableur. Les numéros de série et d'inventaire peuvent y être masqués.
+- Masquer les noms ou les adresses à l'export masque aussi les numéros de série et d'inventaire, membres de pile compris, dans tous les formats. Le fichier de kyfTopo et le tableau ont une case pour les garder. La phrase sous les cases nomme ce qui se lit encore : modèles, systèmes et leurs versions, lieux.
 - L'export dit ce que le fichier ne contient pas.
 - Un câble choisi s'ouvre dans le tiroir : ses deux bouts, ses VLAN, son support, son débit et son tracé.
 - Deux câbles ou plus entre les deux mêmes équipements se réunissent en agrégat, depuis le plan, le clic droit ou les ports. L'agrégat dit comment il se négocie : LACP actif, LACP passif ou statique. Un port qui change de VLAN en y entrant est annoncé.

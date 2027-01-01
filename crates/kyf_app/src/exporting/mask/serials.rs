@@ -1,6 +1,6 @@
 //! Masquer les numéros de série et d'inventaire.
 //!
-//! Un numéro ne se remplace que dans sa colonne et dans les descriptions, entier : ailleurs, le même texte est un nom, un lieu ou un
+//! Un numéro ne se remplace que dans son champ, dans les descriptions et dans les notes, entier : ailleurs, le même texte est un nom, un lieu ou un
 //! modèle. Il s'y annonce, comme un numéro trop court, ou qui peut être une année. À partir de quatre signes, il s'annonce aussi collé à
 //! un autre mot ou à un autre numéro. Un morceau de date, lui, ne dit rien de personne.
 
@@ -15,7 +15,7 @@ use std::ops::Range;
 /// Ce que l'on fait des numéros dans un texte.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Reading {
-    /// Ils se remplacent : c'est une description.
+    /// Ils se remplacent : c'est une description ou une note.
     Replaced,
     /// Ils s'annoncent.
     #[default]
@@ -157,6 +157,14 @@ impl Mask {
         }
     }
 
+    /// Le temps de lire une description ou une note.
+    pub(super) fn replacing<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        self.reads(Reading::Replaced);
+        let own = read(self);
+        self.reads(Reading::Told);
+        own
+    }
+
     /// Le remplaçant de ce texte s'il est un nom ou une adresse que l'on masque.
     fn stand_of(&mut self, own: &str) -> Option<Stand> {
         if let Some(rank) = self.names.get(own) {
@@ -172,14 +180,15 @@ impl Mask {
 }
 
 /// Tous les numéros, dans l'ordre du schéma.
-fn numbers(document: &Document) -> impl Iterator<Item = &str> {
+pub fn numbers(document: &Document) -> impl Iterator<Item = &str> {
     let details = document
         .devices()
         .iter()
         .filter_map(|device| device.details.as_deref());
     details.flat_map(|own| {
         let members = own.members.iter().map(|one| &*one.serial);
-        [&*own.serial, &*own.asset_tag].into_iter().chain(members)
+        let all = [&*own.serial, &*own.asset_tag].into_iter().chain(members);
+        all.filter(|text| !text.trim().is_empty())
     })
 }
 

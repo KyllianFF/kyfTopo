@@ -6,6 +6,7 @@
 mod lacks;
 pub mod mask;
 mod picture;
+mod readable;
 pub mod sheets;
 pub mod table;
 pub mod texts;
@@ -23,6 +24,7 @@ pub use kyf_storage::{Secrecy, StorageError};
 pub use lacks::Lacks;
 use mask::{Hidden, Left, Mask, Renamed, Sort};
 pub use picture::{LEAST_ZOOM, MAX_SIDE, Shot, Sight};
+use readable::Readable;
 use sheets::{Album, Sheets};
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -119,12 +121,13 @@ pub struct Wish {
     pub following: Option<VlanId>,
     /// Comment un PDF s'imprime. Les autres formats n'en tiennent pas compte.
     pub sheets: Sheets,
-    /// Vrai si les numéros de série et d'inventaire d'un tableau ne doivent pas sortir non plus.
+    /// Vrai si les numéros de série et d'inventaire ne doivent pas sortir non plus, ceux des membres d'une pile compris.
     pub hides_numbers: bool,
 }
 
 impl Wish {
-    /// Ce format, avec ceci de masqué et le reste comme au départ.
+    /// Ce format, avec ceci de masqué et le reste comme au départ. Qui masque les noms ou les adresses masque aussi les numéros : ils disent
+    /// de quel équipement il s'agit aussi sûrement qu'eux.
     pub fn new(format: Format, hidden: Hidden) -> Self {
         Self {
             format,
@@ -132,8 +135,13 @@ impl Wish {
             backdrop: Backdrop::default(),
             following: None,
             sheets: Sheets::default(),
-            hides_numbers: false,
+            hides_numbers: hidden.any(),
         }
+    }
+
+    /// Vrai si quelque chose ne doit pas sortir.
+    pub fn hides(&self) -> bool {
+        self.hidden.any() || self.hides_numbers
     }
 }
 
@@ -191,7 +199,7 @@ pub struct Made {
     pub album: Option<Arc<Album>>,
     /// Le tableau d'un CSV.
     pub table: Option<Arc<Table>>,
-    /// Combien de numéros de série et d'inventaire un tableau montre, ou montrerait sans masque.
+    /// Combien de numéros de série et d'inventaire le fichier montre, ou montrerait sans masque. Zéro pour un format qui n'en a pas le champ.
     pub numbers: usize,
     /// Ce qui ressemble encore à une valeur masquée.
     pub left: Vec<Left>,
@@ -277,9 +285,12 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     // GARDE : un nom d'une page que l'on ne voit pas peut se lire sur celle-ci. Le masque les connaît donc tous.
     let whole = saving.whole.as_ref().unwrap_or(original);
     let mut mask = Mask::new(whole, wish.hidden);
-    if wish.format == Format::Csv && wish.hides_numbers {
+    let all_numbers = mask::numbers(whole).count();
+    if wish.hides_numbers && all_numbers > 0 {
         mask = mask.with_numbers(whole);
     }
+    // Sans numéro dans ce schéma, les masquer seuls ne change rien.
+    let is_masked = wish.hidden.any() || wish.hides_numbers && all_numbers > 0;
     going(stops)?;
     let document = mask.document(original, stops)?;
 
@@ -299,6 +310,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let (mut shot, mut warns) = (None, wish.format != Format::Kyftopo);
     let (mut album, mut table, mut numbers, mut said) = (None, None, 0, None);
     let (mut session, mut closer) = (None, (false, false));
+    let mut readable = Readable::default();
     let has_numbers;
     let (bytes, mut changes) = match wish.format {
         Format::Kyftopo => {
@@ -316,7 +328,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                 places.extend(place);
             }
             has_numbers = mask::has_vlan_numbers(original);
-            let bytes = if wish.hidden.any() {
+            numbers = all_numbers;
+            readable = Readable::in_file(original);
+            let bytes = if is_masked {
                 masked(saving, &document)?
             } else {
                 saving.copied().map_err(unmade)?
@@ -325,7 +339,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let is_newer = saving.kept.is_locked() && saving.not_yet.is_none();
             let has_more = is_newer || saving.kept.has_unknown();
             let has_images = original.notes().iter().any(|note| note.image.is_some());
-            (bytes, texts::kept(wish.hidden.any(), has_more, hides, has_images))
+            (bytes, texts::kept(is_masked, has_more, hides, has_images))
         }
         Format::DrawIo | Format::Visio => {
             let layout = kyf_layout::layout_after(&document, &saving.memory);
@@ -408,7 +422,14 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let bytes = own.bytes();
             let risky = texts::risky(own.risky());
             (table, has_numbers, warns) = (Some(Arc::new(own)), false, false);
-            said = Some(texts::STAYS_LISTED.to_owned());
+            readable = Readable::in_table(whole);
+            has_types = whole
+                .devices()
+                .iter()
+                .any(|own| kyf_catalog::find(&own.kind).is_none());
+            if whole.pages().iter().any(|page| !page.name.trim().is_empty()) {
+                places.insert(Place::PageName);
+            }
             let hides = !original.labels().addresses && addresses > 0 && !wish.hidden.addresses;
             // Une adresse qui sert de nom, elle, se voit sur le plan.
             let hides = hides && whole.devices().iter().any(|own| own.shown_address().is_some());
@@ -420,7 +441,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     };
     // GARDE : sans masque, le fichier de kyfTopo est l'original, entier.
     let has_all = matches!(wish.format, Format::Pdf | Format::Csv);
-    if !has_all && (wish.format != Format::Kyftopo || wish.hidden.any()) {
+    if !has_all && (wish.format != Format::Kyftopo || is_masked) {
         changes.extend(saving.whole.as_deref().map(crate::guard::left_out));
     }
     let lacks = Lacks::of(if has_all { whole } else { original }, wish.format, closer);
@@ -448,19 +469,20 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         .map(|(_, own)| *own)
         .collect();
     let has_addresses = addresses > 0 && !wish.hidden.addresses;
-    // Une image ne porte pas le titre du schéma.
-    let title = if wish.format.is_picture() {
+    // Ni une image ni un tableau ne portent le titre du schéma.
+    let title = if wish.format.is_picture() || wish.format == Format::Csv {
         ""
     } else {
         document.title()
     };
     let has_notes = places.contains(&Place::NoteText);
-    let has_details = places.contains(&Place::Details);
+    readable.hides_numbers = wish.hides_numbers;
     let stays = said.unwrap_or_else(|| {
         texts::stays(
             title,
             &names_left,
-            (has_notes, has_details),
+            has_notes,
+            &readable,
             has_numbers,
             has_addresses,
         )

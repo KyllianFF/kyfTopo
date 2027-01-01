@@ -223,6 +223,8 @@ pub struct Exporting {
     subject: Option<(Subject, Secrecy)>,
     /// Les choix. Ils restent d'un export à l'autre, tant que kyfTopo est ouvert.
     wish: Wish,
+    /// Ce que l'on a dit des numéros. `None` : ils suivent les noms et les adresses.
+    numbers: Option<bool>,
     /// Ce que les réglages masquent d'office : chaque export recommence au moins par là.
     usual: Hidden,
     /// Comment le dernier PDF s'est imprimé.
@@ -262,6 +264,7 @@ impl Default for Exporting {
             step: None,
             subject: None,
             wish: Wish::new(Format::Kyftopo, Hidden::default()),
+            numbers: None,
             usual: Hidden::default(),
             printed: sheets::Sheets::default(),
             today: String::new(),
@@ -293,8 +296,13 @@ impl Exporting {
     pub fn hide_by_default(&mut self, hidden: Hidden) {
         if self.usual != hidden {
             (self.usual, self.wish.hidden) = (hidden, hidden);
-            self.wish.hides_numbers = hidden.any();
+            self.follow();
         }
+    }
+
+    /// Les numéros suivent les noms et les adresses, tant que l'on n'en a rien dit.
+    fn follow(&mut self) {
+        self.wish.hides_numbers = self.numbers.unwrap_or(self.wish.hidden.any());
     }
 
     /// Comment le dernier PDF s'est imprimé, selon les réglages. Le prochain commence ainsi.
@@ -325,8 +333,9 @@ impl Exporting {
         self.subject = Some((subject, secrecy));
         self.wish.hidden.names |= self.usual.names;
         self.wish.hidden.addresses |= self.usual.addresses;
-        // Les réglages ne parlent pas des numéros : qui y masque quelque chose les veut masqués aussi.
-        self.wish.hides_numbers |= self.usual.any();
+        // Décochés, c'était pour cette fois.
+        self.numbers.take_if(|hides| !*hides);
+        self.follow();
         self.forget();
         self.place = Place::default();
         self.wish.following = following;
@@ -440,7 +449,10 @@ impl Exporting {
         if own.format.is_picture() || own.format == Format::Pdf {
             asked.following = own.following;
         }
-        asked.hides_numbers = own.hides_numbers && own.format == Format::Csv;
+        // Les autres n'ont pas ce champ, donc pas de case : un numéro cité dans un texte y suit les noms et les adresses.
+        if matches!(own.format, Format::Kyftopo | Format::Csv) {
+            asked.hides_numbers = own.hides_numbers;
+        }
         asked
     }
 
@@ -673,7 +685,7 @@ impl Exporting {
     /// La place que laisse, au-dessus d'elle, la phrase sur ce qui n'est pas masqué : voir [`Self::stays`].
     fn above_stays(&mut self, ui: &Ui, place: Rect) -> Rect {
         let Some(Ok(made)) = &self.made else { return place };
-        if !hides(&made.wish) && made.addresses + made.names + made.numbers == 0 {
+        if !made.wish.hides() && made.addresses + made.names + made.numbers == 0 {
             return place;
         }
         let height = lines(ui, &made.stays, place.width());
@@ -684,7 +696,7 @@ impl Exporting {
     /// Dès qu'une case est cochée, ce qui n'est pas masqué : juste sous les cases, et toujours en vue. `above` : la place au-dessus.
     fn stays(&self, ui: &mut Ui, palette: &Palette, above: Rect) {
         let Some(Ok(made)) = &self.made else { return };
-        if !hides(&made.wish) {
+        if !made.wish.hides() {
             return;
         }
         let rows = above.top() + self.place.rows.iter().fold(0.0_f32, |one, other| one.max(*other)) + ROW;
@@ -1060,6 +1072,7 @@ impl Exporting {
         let Some(Ok(made)) = &self.made else { return };
         title(ui, palette, texts::shows(made.wish.format), "");
         let mut wish = self.wish.clone();
+        let mut pressed = None;
         let rows = [
             (
                 made.addresses,
@@ -1092,22 +1105,25 @@ impl Exporting {
                 if line.clicked() {
                     *is_hidden = !*is_hidden;
                     self.place.ticked = Some(rank);
+                    pressed = Some(rank);
                 }
             }
         });
         if is_empty {
             say(ui, texts::NOTHING, regular(TEXT), palette.ink);
         }
-        if wish != self.wish {
+        if let Some(rank) = pressed {
+            if rank == 2 {
+                self.numbers = Some(wish.hides_numbers);
+            } else if !self.wish.hidden.any() {
+                // Masquer de nouveau des noms ou des adresses masque de nouveau les numéros.
+                self.numbers.take_if(|hides| !*hides);
+            }
             self.wants(wish);
+            self.follow();
             ui.ctx().request_repaint();
         }
     }
-}
-
-/// Vrai si l'on y masque quelque chose.
-fn hides(wish: &Wish) -> bool {
-    wish.hidden.any() || wish.hides_numbers
 }
 
 /// Ce texte sur une ligne, à la longueur d'un champ.

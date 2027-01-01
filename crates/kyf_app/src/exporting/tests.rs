@@ -14,6 +14,7 @@ mod images;
 /// Le petit lecteur de PDF des essais de `kyf_render`.
 #[path = "../../../kyf_render/src/pdf/reader.rs"]
 pub(super) mod reader;
+mod witness;
 
 const NOTHING: Hidden = Hidden {
     names: false,
@@ -130,13 +131,19 @@ fn made(document: Document, format: Format, hidden: Hidden) -> Made {
 
 /// Tout ce qui se lit dans un fichier : ses octets, et le contenu déplié de chaque entrée d'une archive.
 fn all_of(bytes: &[u8]) -> Vec<String> {
-    let mut all = vec![String::from_utf8_lossy(bytes).into_owned()];
+    let text = |own: Vec<u8>| String::from_utf8_lossy(&own).into_owned();
+    parts_of(bytes).into_iter().map(text).collect()
+}
+
+/// Pareil, en octets.
+fn parts_of(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut all = vec![bytes.to_vec()];
     if bytes.starts_with(b"%PDF") {
         let pdf = reader::Reader::open(bytes);
-        all.push(String::from_utf8_lossy(&pdf.everything()).into_owned());
-        all.extend(pdf.about().into_values());
+        all.push(pdf.everything());
+        all.extend(pdf.about().into_values().map(String::into_bytes));
         for page in pdf.pages() {
-            all.extend(pdf.texts(page).into_iter().map(|said| said.text));
+            all.extend(pdf.texts(page).into_iter().map(|said| said.text.into_bytes()));
         }
         return all;
     }
@@ -160,7 +167,7 @@ fn all_of(bytes: &[u8]) -> Vec<String> {
             }
             other => panic!("méthode {other}"),
         }
-        all.push(String::from_utf8_lossy(&text).into_owned());
+        all.push(text);
     }
     all
 }
@@ -354,12 +361,8 @@ fn les_details_qui_manquent_ou_qui_restent_se_disent() {
         let says = made.changes.iter().any(|line| line == texts::NO_DETAILS);
         let is_ours = format == Format::Kyftopo;
         assert_eq!(says, !is_ours, "{format:?}");
-        assert_eq!(
-            made.stays.contains("les numéros de série"),
-            is_ours,
-            "{}",
-            made.stays
-        );
+        assert!(!made.stays.contains("les numéros de série"), "{}", made.stays);
+        assert_eq!(made.stays.contains("leurs versions"), is_ours, "{}", made.stays);
         // Le plan montre toutes les adresses d'équipement, mais pas une passerelle ni un sous-réseau.
         let made = self::made(whole.clone(), format, NOTHING);
         assert_eq!(

@@ -193,9 +193,9 @@ fn les_numeros_ont_leur_masque() {
         "trop court pour se chercher ailleurs"
     );
     assert_eq!(made.numbers, 5);
-    assert!(
-        made.stays
-            .contains("les descriptions, les lieux et le nom du fichier")
+    assert_eq!(
+        made.stays,
+        "Restent lisibles\u{a0}: le nom du fichier, les noms d'équipements, les descriptions et les adresses IP."
     );
     let shown = listed(devices(), NOTHING, false);
     assert!(

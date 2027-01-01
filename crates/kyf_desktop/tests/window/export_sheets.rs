@@ -271,6 +271,21 @@ pub(in crate::files) fn inventory() -> Document {
     own.with_vlans(siege.vlans().to_vec()).unwrap()
 }
 
+/// Le même, avec de tout dans ses détails.
+fn detailed() -> Document {
+    let own = inventory();
+    let mut devices = own.devices().to_vec();
+    for own in devices.iter_mut().take(3).filter_map(|own| own.details.as_mut()) {
+        let own = Arc::make_mut(own);
+        own.model = "C9300-48P".to_owned();
+        own.system = "IOS XE 17.9.4".to_owned();
+        own.room = "Salle 2".to_owned();
+        own.role = "Cœur".to_owned();
+    }
+    let made = Document::new("Siège", devices, own.links().to_vec()).unwrap();
+    made.with_vlans(own.vlans().to_vec()).unwrap()
+}
+
 /// Le même, avec un numéro qui commence par des zéros.
 fn zeros() -> Document {
     let own = inventory();
@@ -293,6 +308,49 @@ fn les_zeros_du_debut_se_disent() {
     assert!(shows(&bench.window, SAYS));
     hide(&mut bench, "3 numéros de série et d'inventaire");
     assert!(!shows(&bench.window, SAYS));
+}
+
+/// Dans notre format comme dans le tableau : la case des numéros suit les noms et les adresses. Décochée, c'est pour cette fois.
+#[test]
+fn les_numeros_suivent_les_noms_et_les_adresses() {
+    const NUMBERS: &str = "3 numéros de série et d'inventaire";
+    let is_on = |bench: &Bench| {
+        let label = to_hide(&bench.window, NUMBERS);
+        let node = last(&bench.window, &label);
+        node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    let mut bench = bench();
+    bench.start_from(inventory());
+    begin(&mut bench);
+    for format in [None, Some(CSV)] {
+        if let Some(card) = format {
+            choose(&mut bench, card, "Tableau (.csv)");
+        }
+        assert!(!is_on(&bench), "{format:?}");
+        hide(&mut bench, "noms d'équipements");
+        assert!(is_on(&bench), "{format:?}");
+        hide(&mut bench, NUMBERS);
+        assert!(!is_on(&bench), "{format:?}");
+        hide(&mut bench, "noms d'équipements");
+        hide(&mut bench, "adresses IP");
+        assert!(is_on(&bench), "{format:?}");
+        hide(&mut bench, "adresses IP");
+        assert!(!is_on(&bench), "{format:?}");
+    }
+    choose(&mut bench, KYFTOPO, "kyfTopo");
+    hide(&mut bench, "adresses IP");
+    let to = bench.folder.at("Masque.kyftopo");
+    bench.plan(&[&to]);
+    press(&mut bench, CHOOSE);
+    done(
+        &mut bench,
+        "exporté, adresses IP et numéros de série et d'inventaire masqués.",
+    );
+    let bytes = std::fs::read(&to).unwrap();
+    let opened = kyf_app::files::open(&bytes).unwrap_or_else(|_| panic!("illisible"));
+    let devices = opened.session.document().devices();
+    let serial = &devices[0].details.as_ref().unwrap().serial;
+    assert_eq!(serial, "Numéro 1");
 }
 
 #[test]
@@ -335,7 +393,7 @@ fn les_images_s_ecrivent_si_on_les_demande() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     type Act = fn(HarnessBuilder<App>) -> Bench;
-    let scenes: [(&str, Act); 9] = [
+    let scenes: [(&str, Act); 11] = [
         ("f1-pdf", |builder| {
             let mut bench = open(builder, &FOUR, PDF);
             sees(&mut bench, "1 sur 4");
@@ -374,6 +432,21 @@ fn les_images_s_ecrivent_si_on_les_demande() {
             begin(&mut bench);
             choose(&mut bench, CSV, "Tableau (.csv)");
             hide(&mut bench, "3 numéros de série et d'inventaire");
+            bench
+        }),
+        ("g1-notre-format", |builder| {
+            let mut bench = siege(builder);
+            bench.start_from(detailed());
+            begin(&mut bench);
+            hide(&mut bench, "noms d'équipements");
+            bench
+        }),
+        ("g2-tableau-detaille", |builder| {
+            let mut bench = siege(builder);
+            bench.start_from(detailed());
+            begin(&mut bench);
+            choose(&mut bench, CSV, "Tableau (.csv)");
+            hide(&mut bench, "noms d'équipements");
             bench
         }),
         ("f8-zeros", |builder| {
