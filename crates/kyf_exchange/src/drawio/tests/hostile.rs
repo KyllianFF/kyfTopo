@@ -344,7 +344,8 @@ fn vingt_mille_elements_se_lisent_en_temps_borne() {
         })
         .collect();
     let import = within_bounds("chaîne de parents", || read(model(&chain).as_bytes()).unwrap());
-    assert_eq!(import.count(Reason::Zone) + import.count(Reason::Drawing), 60_000);
+    let left = import.count(Reason::Zone) + import.count(Reason::Drawing);
+    assert_eq!((import.taken().areas, left), (20_000, 40_000));
 }
 
 /// Un mot mis partout où un lecteur imprudent irait chercher quelque chose, et une oreille au bout.
@@ -374,7 +375,7 @@ fn rien_ne_part_et_rien_n_est_repete() {
     assert!(!known.contains("temoin"), "{said}");
     assert_eq!(import.count(Reason::Hyperlink), 1);
     assert_eq!(
-        texts(&import.pages[0], Reason::Properties)[0],
+        texts(&import.split()[0], Reason::Properties)[0],
         "tooltip, motdepasse, ip"
     );
     assert_eq!(ear.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);

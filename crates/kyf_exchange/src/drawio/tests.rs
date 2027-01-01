@@ -1,7 +1,7 @@
 mod hostile;
 
 use super::*;
-use kyf_model::{CableShape, DeviceSize, LineStyle, Medium, PortMode, Position};
+use kyf_model::{AreaShape, CableShape, DeviceSize, LineStyle, Medium, PortMode, Position};
 
 const SIEGE: &str = include_str!("../../../../testdata/drawio/siege.drawio");
 const PACKED: &str = include_str!("../../../../testdata/drawio/siege-compresse.drawio");
@@ -52,10 +52,10 @@ fn model(cells: &str) -> String {
     format!(r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>{cells}</root></mxGraphModel>"#)
 }
 
-fn page_of(cells: &[String]) -> Page {
-    let mut import = read(model(&cells.concat()).as_bytes()).unwrap();
+fn page_of(cells: &[String]) -> OnePage {
+    let import = read(model(&cells.concat()).as_bytes()).unwrap();
     assert_eq!(import.pages.len(), 1);
-    import.pages.remove(0)
+    import.split().remove(0)
 }
 
 fn code(text: &str) -> &'static str {
@@ -65,7 +65,7 @@ fn code(text: &str) -> &'static str {
 }
 
 /// Un schéma en quelques lignes, pour le comparer d'un coup d'œil.
-fn summary(page: &Page) -> Vec<String> {
+fn summary(page: &OnePage) -> Vec<String> {
     let document = &page.document;
     let port = |device: &kyf_model::Device, port: &kyf_model::Interface| {
         let vlans = port.vlans.as_ref().map(|vlans| {
@@ -113,12 +113,12 @@ fn summary(page: &Page) -> Vec<String> {
 }
 
 /// Les raisons du compte rendu, et leur compte.
-fn reasons(page: &Page) -> Vec<(Reason, usize)> {
+fn reasons(page: &OnePage) -> Vec<(Reason, usize)> {
     let notes = page.report.notes().iter();
     notes.map(|note| (note.reason, note.count)).collect()
 }
 
-fn texts(page: &Page, reason: Reason) -> Vec<&str> {
+fn texts(page: &OnePage, reason: Reason) -> Vec<&str> {
     let note = page.report.note(reason);
     let items = note.into_iter().flat_map(|note| &note.items);
     items.map(|item| item.text.as_str()).collect()
@@ -129,10 +129,12 @@ fn le_siege_se_lit_en_deux_pages() {
     let import = read(SIEGE.as_bytes()).unwrap();
     let names: Vec<_> = import.pages.iter().map(|page| page.name.as_str()).collect();
     assert_eq!(names, ["Siège", "Étage 1"]);
-    let [siege, floor] = import.pages.as_slice() else {
+    let pages = import.split();
+    let [siege, floor] = pages.as_slice() else {
         unreachable!()
     };
-    assert_eq!(siege.document.title(), "Siège");
+    // Le schéma a plusieurs pages : aucune ne lui donne son nom.
+    assert_eq!(import.document.title(), "");
     assert_eq!(
         summary(siege),
         [
@@ -145,8 +147,12 @@ fn le_siege_se_lit_en_deux_pages() {
             "FW-LYR-1:Gi0/1 Trunk 0 [10,20] -- SW-LYR-1:Gi1/0/48 Trunk 0 [10,20] Copper 0",
             "SW-LYR-1 -- SRV-LYR-1 MultiModeFiber 10000",
             "SW-LYR-1:Gi1/0/12 Access 30 [] -- AP-LYR-1 Copper 0",
+            // Nommés sur l'autre page : les VLAN sont ceux de tout le schéma.
+            "VLAN 10 Bureautique",
+            "VLAN 20 Voix",
         ]
     );
+    assert!(import.pages[0].vlans.is_empty() && import.pages[1].vlans.len() == 2);
     assert_eq!(
         reasons(siege),
         [
@@ -155,13 +161,15 @@ fn le_siege_se_lit_en_deux_pages() {
             (Reason::GuessedFiber, 1),
             (Reason::Arrow, 1),
             (Reason::CableColor, 1),
-            (Reason::Zone, 1),
-            (Reason::FreeText, 1),
         ]
     );
     // Le nom de la donnée, jamais sa valeur.
     assert_eq!(texts(siege, Reason::Properties), ["garantie"]);
-    assert_eq!(texts(siege, Reason::Zone), ["Site de Lyrane"]);
+    let [zone] = siege.document.areas() else {
+        panic!("{:?}", siege.document.areas());
+    };
+    assert_eq!(zone.name, "Site de Lyrane");
+    assert_eq!((siege.document.notes().len(), siege.report.taken.notes), (1, 1));
     // Le serveur est reconnu à un mot de son image, la borne à un mot de son nom.
     let unsure: Vec<_> = siege
         .report
@@ -174,7 +182,7 @@ fn le_siege_se_lit_en_deux_pages() {
         [("server tower", "serveur"), ("rectangle", "point-acces")]
     );
 
-    // Trois câbles à angle sur quatre : c'est la forme du schéma, et le premier garde la sienne.
+    // Trois câbles à angle sur cinq : c'est la forme du schéma, et les autres gardent la leur.
     assert_eq!(siege.document.cabling().shape, CableShape::Angled);
     let shapes: Vec<_> = siege.document.links().iter().map(|link| link.shape).collect();
     assert_eq!(shapes, [Some(CableShape::Straight), None, None, None]);
@@ -197,19 +205,19 @@ fn le_siege_se_lit_en_deux_pages() {
             "VLAN 20 Voix",
         ]
     );
-    assert_eq!(floor.document.cabling().shape, CableShape::Curved);
-    assert_eq!(reasons(floor), [(Reason::FreeText, 1)]);
+    assert_eq!(floor.document.links()[0].shape, Some(CableShape::Curved));
+    assert_eq!(reasons(floor), []);
 
     let taken = import.taken();
     assert_eq!((taken.devices, taken.links, taken.vlans), (7, 5, 2));
     assert_eq!((taken.ports, taken.addresses, taken.port_vlans), (4, 3, 5));
-    assert_eq!(import.count(Reason::FreeText), 2);
+    assert_eq!((taken.areas, taken.notes), (1, 2));
 }
 
 #[test]
 fn une_page_compressee_donne_le_meme_schema() {
     let (clear, packed) = (read(SIEGE.as_bytes()).unwrap(), read(PACKED.as_bytes()).unwrap());
-    for (clear, packed) in clear.pages.iter().zip(&packed.pages) {
+    for (clear, packed) in clear.split().iter().zip(&packed.split()) {
         assert_eq!(clear.name, packed.name);
         assert_eq!(clear.document, packed.document);
         assert_eq!(clear.report, packed.report);
@@ -219,7 +227,7 @@ fn une_page_compressee_donne_le_meme_schema() {
 #[test]
 fn des_rectangles_relies_sont_des_equipements_les_autres_un_dessin() {
     let import = read(BARE.as_bytes()).unwrap();
-    let page = &import.pages[0];
+    let page = &import.split()[0];
     assert_eq!(page.name, "Page 1");
     assert_eq!(
         summary(page),
@@ -316,17 +324,26 @@ fn chaque_bibliotheque_donne_un_type() {
         ),
         ("rhombus;", Reason::Drawing),
         ("line;", Reason::Drawing),
-        ("text;", Reason::FreeText),
-        ("strokeColor=none;fillColor=none;", Reason::FreeText),
-        ("swimlane;", Reason::Zone),
-        (
-            "shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_vpc;",
-            Reason::Zone,
-        ),
+        // Tournés, un texte et un cadre n'ont pas de place sûre.
+        ("text;rotation=90;", Reason::FreeText),
+        ("swimlane;rotation=45;", Reason::Zone),
     ] {
         let page = page_of(&[shape("a", "Un nom", style, 0, 0)]);
         assert!(page.document.devices().is_empty(), "{style}");
         assert_eq!(reasons(&page), [(reason, 1)], "{style}");
+    }
+    for (style, is_zone) in [
+        ("text;", false),
+        ("strokeColor=none;fillColor=none;", false),
+        ("swimlane;rotation=0;", true),
+        ("shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_vpc;", true),
+    ] {
+        let page = page_of(&[shape("a", "Un nom", style, 0, 0)]);
+        assert_eq!(reasons(&page), [], "{style}");
+        let names = page.document.areas().iter().map(|area| &area.name);
+        let texts = page.document.notes().iter().map(|note| &note.text);
+        let own: Vec<&String> = if is_zone { names.collect() } else { texts.collect() };
+        assert_eq!(own, ["Un nom"], "{style}");
     }
 }
 
@@ -348,7 +365,16 @@ fn les_reperes_imbriques_se_cumulent() {
         positions,
         [Position { x: 135.0, y: 145.0 }, Position { x: 500.0, y: 900.0 }]
     );
-    assert_eq!(reasons(&page), [(Reason::Zone, 1), (Reason::Grouping, 1)]);
+    assert_eq!(reasons(&page), [(Reason::Grouping, 1)]);
+    let [room] = page.document.areas() else {
+        panic!("{:?}", page.document.areas());
+    };
+    // Sa place est celle de son centre.
+    assert_eq!(
+        (&*room.name, room.position),
+        ("Salle", Position { x: 500.0, y: 500.0 })
+    );
+    assert_eq!((room.size.width, room.size.height), (800.0, 800.0));
 }
 
 #[test]
@@ -602,9 +628,9 @@ fn ce_qui_est_cache_ou_range_se_compte() {
             (Reason::Hidden, 1),
             (Reason::Grouping, 2),
             (Reason::FoldedGroup, 1),
-            (Reason::Zone, 1),
         ]
     );
+    assert_eq!(page.document.areas()[0].name, "Replié");
     assert_eq!(texts(&page, Reason::Hidden), ["SW-1"]);
 }
 
@@ -646,15 +672,19 @@ fn un_export_de_kyfrev_garde_ses_types_et_ses_ports() {
 fn un_identifiant_ne_sert_qu_une_fois_dans_le_fichier() {
     let import = read(SIEGE.as_bytes()).unwrap();
     let mut ids = std::collections::HashSet::new();
-    for page in &import.pages {
-        let document = &page.document;
-        let devices = document.devices().iter().map(|device| &device.id);
-        let links = document.links().iter().map(|link| &link.id);
-        let vlans = document.vlans().iter().map(|vlan| &vlan.id);
-        for id in devices.chain(links).chain(vlans) {
-            assert!(ids.insert(id.clone()), "{id}");
-        }
+    let document = &import.document;
+    let pages = document.pages().iter().map(|page| &page.id);
+    let devices = document.devices().iter().map(|device| &device.id);
+    let links = document.links().iter().map(|link| &link.id);
+    let vlans = document.vlans().iter().map(|vlan| &vlan.id);
+    let areas = document.areas().iter().map(|area| &area.id);
+    let notes = document.notes().iter().map(|note| &note.id);
+    let all = pages.chain(devices).chain(links).chain(vlans);
+    for id in all.chain(areas).chain(notes) {
+        assert!(ids.insert(id.clone()), "{id}");
     }
+    // Ce qu'un fichier rend : chaque objet dit sa page.
+    assert!(*document.explicit() == **document);
 }
 
 #[test]
@@ -692,13 +722,136 @@ fn ce_qui_n_est_pas_un_dessin_est_refuse_avec_un_code() {
         assert_eq!(code(text), expected, "{text}");
     }
     assert_eq!(read(b"<mxfile>\xff</mxfile>").unwrap_err().code(), "XCH-003");
-    let broken = read(b"<mxfile><diagram/>\n<diagram>&lt;a&gt;</diagram></mxfile>").unwrap_err();
+    let broken = read(b"<mxfile><diagram>&lt;a&gt;</diagram>\n<diagram>%%%</diagram></mxfile>").unwrap_err();
     assert!(
         broken
             .to_string()
-            .starts_with("XCH-002 : fichier illisible, page 2, ligne 1"),
+            .starts_with("XCH-002 : fichier illisible, page 1, ligne 1"),
         "{broken}"
     );
+}
+
+/// Une page illisible est nommée, et les autres sont reprises.
+#[test]
+fn une_page_illisible_n_arrete_pas_les_autres() {
+    let whole = |name: &str| {
+        format!(
+            r#"<diagram name="{name}">{}</diagram>"#,
+            model(&shape("a", name, SWITCH, 0, 0))
+        )
+    };
+    for broken in ["%%%", "AAAA", "&lt;svg/&gt;", "&lt;a&gt;", "<svg/>%%%"] {
+        let file = format!(
+            r#"<mxfile>{}<diagram name="Cave">{broken}</diagram>{}</mxfile>"#,
+            whole("Rez"),
+            whole("Étage")
+        );
+        let import = read(file.as_bytes()).unwrap();
+        let names: Vec<_> = import.pages.iter().map(|page| &*page.name).collect();
+        assert_eq!(names, ["Rez", "Étage"], "{broken}");
+        let devices = import.document.devices().iter();
+        let devices: Vec<_> = devices
+            .map(|one| (&*one.name, one.page.as_ref().unwrap().as_str()))
+            .collect();
+        assert_eq!(devices, [("Rez", "p1"), ("Étage", "p3")], "{broken}");
+        let note = import.apart.note(Reason::UnreadPage).unwrap();
+        assert_eq!((note.count, &*note.items[0].text), (1, "Cave"), "{broken}");
+    }
+    // Un fichier piégé, lui, est refusé en entier.
+    let trapped = format!(
+        "<mxfile>{}<diagram>&lt;!DOCTYPE a&gt;&lt;a/&gt;</diagram></mxfile>",
+        whole("Rez")
+    );
+    assert_eq!(code(&trapped), "XCH-007");
+}
+
+/// Un même numéro sur deux pages est un même VLAN. Un second nom se dit.
+#[test]
+fn les_vlan_des_pages_se_rejoignent() {
+    let page = |text: &str| format!("<diagram>{}</diagram>", model(&shape("t", text, "text;", 0, 0)));
+    let file = format!(
+        "<mxfile>{}{}{}</mxfile>",
+        page("VLAN 10 : Voix"),
+        page("VLAN 10 : Voix"),
+        page("VLAN 10 : Téléphones")
+    );
+    let import = read(file.as_bytes()).unwrap();
+    let [vlan] = import.document.vlans() else {
+        panic!("{:?}", import.document.vlans());
+    };
+    assert_eq!(&*vlan.name, "Voix");
+    // Chaque page garde le sien : réunies autrement, elles en décident autrement.
+    let joined = |pages: &[usize]| {
+        let pages = pages.iter().map(|rank| &*import.pages[*rank].vlans);
+        let Joined { vlans, renamed } = Joined::of(pages);
+        (
+            vlans.into_iter().map(|vlan| vlan.name).collect::<Vec<_>>(),
+            renamed,
+        )
+    };
+    let said = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    assert_eq!(joined(&[0, 1, 2]), (said(&["Voix"]), said(&["10 Téléphones"])));
+    assert_eq!(joined(&[2, 1]), (said(&["Téléphones"]), said(&["10 Voix"])));
+    assert_eq!(joined(&[2]), (said(&["Téléphones"]), Vec::new()));
+    assert_eq!(joined(&[]), (Vec::new(), Vec::new()));
+}
+
+/// Un rectangle n'est une zone que s'il entoure un équipement ; une autre forme reste un dessin.
+#[test]
+fn un_rectangle_autour_d_un_equipement_est_une_zone() {
+    let around = |style: &str| {
+        page_of(&[
+            inside("r", "1", "Baie 3", style, [0, 0, 400, 300]),
+            inside("a", "1", "SW-1", SWITCH, [100, 100, 60, 60]),
+        ])
+    };
+    for (style, shape) in [
+        ("rounded=0;whiteSpace=wrap;html=1;", AreaShape::Rectangle),
+        ("rounded=1;html=1;", AreaShape::Rounded),
+        ("html=1;dashed=1;fillColor=#eeeeee;", AreaShape::Rectangle),
+    ] {
+        let page = around(style);
+        let [area] = page.document.areas() else {
+            panic!("{style} {:?}", page.report);
+        };
+        assert_eq!((&*area.name, area.shape), ("Baie 3", shape), "{style}");
+        assert_eq!(page.report.notes(), [], "{style}");
+    }
+    for style in [
+        "ellipse;",
+        "shape=hexagon;",
+        "rhombus;",
+        "rounded=0;rotation=30;",
+        "triangle;html=1;",
+    ] {
+        let page = around(style);
+        assert!(page.document.areas().is_empty(), "{style}");
+        assert_eq!(reasons(&page), [(Reason::Zone, 1)], "{style}");
+    }
+    let alone = page_of(&[inside("r", "1", "Titre", "rounded=0;", [0, 0, 400, 300])]);
+    assert_eq!(reasons(&alone), [(Reason::Drawing, 1)]);
+}
+
+/// Un titre trop long se coupe, et un texte garde ses lignes.
+#[test]
+fn un_texte_libre_garde_ses_lignes() {
+    let long = "x".repeat(5_000);
+    let page = page_of(&[
+        inside("t", "1", "Accès<br>de nuit", "text;html=1;", [10, 20, 200, 60]),
+        inside("u", "1", &long, "text;", [10, 120, 0, 0]),
+        inside("z", "1", &long, "swimlane;", [500, 0, 200, 200]),
+    ]);
+    let [first, second] = page.document.notes() else {
+        panic!("{:?}", page.report);
+    };
+    assert_eq!(&*first.text, "Accès\nde nuit");
+    assert_eq!(
+        (first.position, first.size.map(|size| size.width)),
+        (Position { x: 10.0, y: 20.0 }, Some(200.0))
+    );
+    assert_eq!((second.text.len(), second.size), (4_000, None));
+    assert_eq!(page.document.areas()[0].name.len(), 120);
+    assert_eq!(reasons(&page), [(Reason::ShortenedText, 2)]);
 }
 
 #[test]
@@ -781,7 +934,7 @@ fn une_page_vide_reste_une_page() {
     let import = read(b"\xef\xbb\xbf<mxfile><diagram name=\"Rien\"/><diagram/></mxfile>").unwrap();
     let names: Vec<_> = import.pages.iter().map(|page| &*page.name).collect();
     assert_eq!(names, ["Rien", "Page 2"]);
-    assert!(import.pages.iter().all(|page| page.document.devices().is_empty()));
+    assert!(import.document.devices().is_empty());
     assert_eq!(import.pages[0].report, Report::default());
 }
 
@@ -793,7 +946,7 @@ fn une_plaque_donne_son_nom_et_un_cadre_reste_une_zone() {
     let switch = |parent: &str, x: i32, y: i32| inside("a", parent, "", SWITCH, [x, y, 60, 60]);
     let title = |parent: &str, area: [i32; 4]| inside("r", parent, "Baie 3", rectangle, area);
     let around = [50, 50, 200, 200];
-    let (grouping, zone) = ((Reason::Grouping, 1), (Reason::Zone, 1));
+    let grouping = (Reason::Grouping, 1);
     for (cells, said) in [
         (
             vec![
@@ -806,22 +959,24 @@ fn une_plaque_donne_son_nom_et_un_cadre_reste_une_zone() {
         // Derrière l'icône, puis la rangeant.
         (
             vec![group.clone(), title("g", around), switch("g", 100, 100)],
-            vec![grouping, zone],
+            vec![grouping],
         ),
         (
             vec![group.clone(), title("g", around), switch("r", 10, 10)],
-            vec![grouping, zone],
+            vec![grouping],
         ),
         // Rangé dans l'équipement, dessous ou autour.
         (vec![switch("1", 100, 100), title("a", [0, 70, 60, 20])], vec![]),
         (
             vec![switch("1", 100, 100), title("a", [-50, -50, 200, 200])],
-            vec![zone],
+            vec![],
         ),
     ] {
         let page = page_of(&cells);
         assert_eq!(summary(&page), ["switch Baie 3 -"]);
         assert_eq!(reasons(&page), said);
+        let is_frame = cells.iter().any(|cell| cell.contains(r#"width="200""#));
+        assert_eq!(page.document.areas().len(), usize::from(is_frame));
     }
 }
 
