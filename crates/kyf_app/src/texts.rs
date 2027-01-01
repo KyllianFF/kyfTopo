@@ -2,7 +2,7 @@
 
 use crate::plan::Version;
 use crate::session::Refused;
-use kyf_edit::{Counted, PortBlock, PortChoice, Refusal, Report, Side};
+use kyf_edit::{Counted, Junction, PortBlock, PortChoice, Refusal, Report, Side};
 use kyf_model::{Device, Document, End, Link, MAX_NAME, Medium, PortKind};
 use std::fmt;
 
@@ -83,6 +83,46 @@ pub fn removed(report: &Report, now: Version) -> Option<Notice> {
 /// Un équipement posé sans pointeur : on dit où. `kind` : le nom de son type.
 pub fn placed(kind: &str, name: &str) -> Notice {
     plain(format!("{kind} posé au centre du plan : {name}."))
+}
+
+/// La dernière ligne de « / » : ce que fait Ctrl+Entrée. `from` : le nom de l'équipement de départ.
+pub fn attach_to(from: &str) -> String {
+    format!("Poser et relier à {}", named(from))
+}
+
+/// Dessous, les ports qu'elle prendrait. `has_ports` : l'équipement de départ en a, libres ou non.
+pub fn junction(junction: &Junction, has_ports: bool) -> String {
+    let [own, far] = junction.ports.each_ref().map(|port| port_name(Some(port)));
+    match (junction.is_added, has_ports) {
+        (false, _) => format!("Port {own}, vers le port {far}"),
+        (true, true) => format!("Plus de port libre : {own} sera ajouté"),
+        (true, false) => format!("Aucun port : {own} sera ajouté"),
+    }
+}
+
+/// Le type n'a pas de port, ou pas de prise : la ligne est grisée, et dit pourquoi.
+pub const NO_PORT: &str = "Aucun port : se pose sans câble";
+/// La même chose, pour un type qui n'a que du Wi-Fi.
+pub const WIRELESS: &str = "Sans fil : se pose sans câble";
+
+/// Le schéma, ou l'équipement de départ, est plein.
+pub fn full(what: Counted, most: usize) -> String {
+    format!("Pas plus de {} {}", count(most), counted(what))
+}
+
+/// Un équipement posé déjà relié, à `now`, l'état du document qui en vient. `port` : celui de l'équipement de départ.
+pub fn attached(name: &str, from: &str, port: Option<&str>, is_added: bool, now: Version) -> Notice {
+    let added = if is_added { " ajouté" } else { "" };
+    Notice {
+        name: Some(named(name).to_owned()),
+        text: format!(
+            " posé et relié à {}, port {}{added}.",
+            named(from),
+            port_name(port)
+        ),
+        undoes: Some(now),
+        removes: false,
+    }
 }
 
 /// Des équipements copiés.
@@ -338,20 +378,24 @@ pub fn refused(refused: &Refused) -> Notice {
         Refused::Command(Refusal::EmptyName) => "Un équipement doit avoir un nom.".to_owned(),
         Refused::Command(Refusal::NameTooLong) => format!("Un nom a {MAX_NAME} caractères au plus."),
         Refused::Command(Refusal::TooMany { what, most }) => {
-            let what = match what {
-                Counted::Devices => "équipements",
-                Counted::Links => "câbles",
-                Counted::Aggregates => "agrégats",
-                Counted::Interfaces => "interfaces",
-                Counted::Waypoints => "points de passage",
-            };
             format!(
-                "Rien n'a été ajouté : un schéma a {} {what} au plus.",
-                count(*most)
+                "Rien n'a été ajouté : un schéma a {} {} au plus.",
+                count(*most),
+                counted(*what)
             )
         }
         _ => format!("Rien n'a changé : cette action a échoué ({}).", refused.code()),
     })
+}
+
+fn counted(what: Counted) -> &'static str {
+    match what {
+        Counted::Devices => "équipements",
+        Counted::Links => "câbles",
+        Counted::Aggregates => "agrégats",
+        Counted::Interfaces => "interfaces",
+        Counted::Waypoints => "points de passage",
+    }
 }
 
 fn plain(text: String) -> Notice {

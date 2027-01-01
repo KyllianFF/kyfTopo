@@ -15,7 +15,7 @@ use crate::drawings::Drawings;
 use crate::echo;
 use crate::home::{Home, Key as RowKey};
 use crate::input;
-use crate::insert::Insert;
+use crate::insert::{Insert, Wanted};
 use crate::menu::Menu;
 use crate::meter::{Meter, Outcome, decimal};
 use crate::notice::{Notices, Pressed};
@@ -456,6 +456,7 @@ impl App {
             ports: shows_ports,
             undoes: !asks && self.ports.is_blank(ui.ctx()),
             veiled: is_asking,
+            previews: self.insert.ghost().is_some(),
         };
         let asked = self.asked().cloned();
         let swapped = self.swapped();
@@ -763,7 +764,9 @@ impl App {
             Effect::Insert(here) => {
                 self.catalog.close();
                 self.tools.disarm(self.open.session_mut());
-                self.insert.open(here, typed(ctx));
+                let from = self.session().start().map(|device| device.id.clone());
+                self.insert
+                    .open(here, from.or_else(|| self.ringed(ui)), typed(ctx));
                 ctx.request_repaint();
             }
             Effect::Rename(id) => {
@@ -1034,7 +1037,15 @@ impl App {
         let bottom = bars.bottom() - EDGE + BETWEEN;
         let top = bars.top() - EDGE;
         let pick = self.catalog.show(ui, palette, (top, bottom), armed, tiles);
-        let inserted = self.insert.show(ui, palette, ui.max_rect().min, tiles);
+        let had_ghost = self.insert.ghost().is_some();
+        let inserted = self.insert.show(ui, palette, self.open.session(), tiles);
+        if self.insert.ghost().is_some() != had_ghost {
+            // Les poignées s'effacent sous l'aperçu, et reviennent après lui.
+            ui.ctx().request_repaint();
+        }
+        if let Some(ghost) = self.insert.ghost() {
+            ghost.show(ui, palette, self.open.session(), &mut self.drawings);
+        }
         if let Some(kind) = armed.filter(|_| self.carries && self.tools.preview().is_none())
             && let Some(at) = ui.input(|input| input.pointer.latest_pos())
         {
@@ -1060,20 +1071,41 @@ impl App {
             }
             Some(Pick::Pose { kind, stays }) => self.pose(ui, kind, None, stays, bars),
         }
-        if let Some((kind, at)) = inserted {
-            self.pose(ui, kind, at, false, bars);
+        let is_done = pick.is_some() || inserted.is_some();
+        match inserted {
+            Some(Wanted {
+                kind,
+                at,
+                from: Some(from),
+            }) => {
+                let pose = |tools: &mut Tools, session: &mut _| tools.attach(kind, at, &from, session);
+                self.pose_with(ui, pose, false, bars);
+            }
+            Some(Wanted { kind, at, from: None }) => self.pose(ui, kind, at, false, bars),
+            None => {}
         }
-        if pick.is_some() || inserted.is_some() {
+        if is_done {
             ui.ctx().request_repaint();
         }
     }
 
     /// Pose un équipement sans passer par le pointeur. Sauf si le catalogue reste ouvert, le clavier va à l'équipement posé.
     fn pose(&mut self, ui: &Ui, kind: &'static DeviceKind, at: Option<Point>, stays: bool, bars: &Bars) {
+        let pose = |tools: &mut Tools, session: &mut _| tools.pose(kind, at, session);
+        self.pose_with(ui, pose, stays, bars);
+    }
+
+    fn pose_with(
+        &mut self,
+        ui: &Ui,
+        pose: impl FnOnce(&mut Tools, &mut Session) -> Effect,
+        stays: bool,
+        bars: &Bars,
+    ) {
         self.tools.disarm(self.open.session_mut());
         let room = self.room(bars, stays);
         self.session_mut().set_room(room);
-        let effect = self.tools.pose(kind, at, self.open.session_mut());
+        let effect = pose(&mut self.tools, self.open.session_mut());
         let is_done = !matches!(effect, Effect::Failed(_));
         self.obey(effect, bars, false, ui);
         if !is_done || stays {
@@ -1083,6 +1115,14 @@ impl App {
         if let Some(id) = self.session().selected().map(|device| device.id.clone()) {
             self.give_keyboard(ui, &id, bars);
         }
+    }
+
+    /// L'équipement qu'entoure le cadre du clavier, si rien n'est choisi : Tab l'a désigné.
+    fn ringed(&self, ui: &Ui) -> Option<ObjectId> {
+        let session = self.open.session();
+        let id = session.current().filter(|_| self.canvas.rings(ui));
+        let id = id.filter(|id| session.selection().is_empty() && session.document().device(id).is_some());
+        id.cloned()
     }
 
     /// Ce qui se lit sur un schéma vide.

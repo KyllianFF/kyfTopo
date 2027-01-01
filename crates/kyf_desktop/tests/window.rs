@@ -25,6 +25,12 @@ mod add;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/attach.rs"]
+mod attach;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/files.rs"]
 mod files;
 #[path = "window/link.rs"]

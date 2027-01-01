@@ -66,7 +66,7 @@ impl Dice {
     }
 
     fn command(&mut self, document: &Document, clips: &[Arc<Clip>]) -> Command {
-        match self.roll(19) {
+        match self.roll(21) {
             13..=16 => {
                 let links = document.links();
                 let link = links.get(self.roll(links.len() + 1));
@@ -74,6 +74,16 @@ impl Dice {
                     link: link.map_or(id("absent"), |link| link.id.clone()),
                     side: [Side::Source, Side::Destination][self.roll(2)],
                     to: self.plug(document),
+                }
+            }
+            19 | 20 => {
+                let kinds = kyf_catalog::all();
+                let devices = document.devices();
+                let from = devices.get(self.roll(devices.len() + 1));
+                Command::Attach {
+                    kind: kinds[self.roll(kinds.len())].key.to_owned(),
+                    at: self.place(),
+                    from: from.map_or(id("absent"), |device| device.id.clone()),
                 }
             }
             17 | 18 => Command::SetLink {
