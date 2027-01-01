@@ -211,7 +211,7 @@ impl Beside {
         let around = session.around(links, free)?;
         let mut found: Option<(usize, (Point, Cost))> = None;
         for (rank, size) in sizes.iter().enumerate() {
-            let Some(one) = room(free, *size).and_then(|room| best(&around, *size, &room)) else {
+            let Some(one) = best_in(&around, *size, free) else {
                 continue;
             };
             if found.is_none_or(|(_, (_, known))| one.1.harm(&known).is_lt()) {
@@ -221,7 +221,19 @@ impl Beside {
                 break;
             }
         }
-        let (rank, best) = found?;
+        let (mut rank, mut best) = found?;
+        let is_same = |kept: &&Kept| (kept.seen.2, &kept.seen.3) == (seen.2, &seen.3);
+        // Elle garde sa forme, même à une autre place, si une autre forme n'y gagne presque rien : elle en changerait d'un cran de zoom à
+        // l'autre. Une fenêtre agrandie lui rend sa première taille.
+        if let Some(kept) = before.as_ref().filter(is_same).filter(|kept| kept.rank != rank)
+            && let Some(own) = sizes
+                .get(kept.rank)
+                .and_then(|size| best_in(&around, *size, free))
+            && own.1.ends <= best.1.ends
+            && own.1.hidden <= best.1.hidden + SLACK.1
+        {
+            (rank, best) = (kept.rank, own);
+        }
         let slides = before.as_ref().is_some_and(|kept| {
             let (version, view, ..) = kept.seen;
             (version, view.zoom) == (seen.0, seen.1.zoom)
@@ -230,8 +242,7 @@ impl Beside {
             let Some((corner, size)) = follow(kept) else {
                 return false;
             };
-            // Une fenêtre agrandie lui rend sa première taille.
-            let is_sized = kept.rank == rank || slides && (kept.seen.2, &kept.seen.3) == (seen.2, &seen.3);
+            let is_sized = kept.rank == rank || slides && is_same(&kept);
             let own = around.cost(&at(corner, size), GRIP.1);
             let (most, slack) = if slides {
                 (STAY.0, SLACK.0)
@@ -256,6 +267,11 @@ impl Beside {
         self.0 = Some(kept);
         found
     }
+}
+
+/// La meilleure place dans `free`. `None` si une barre de cette taille n'y tient pas.
+fn best_in(around: &Around, size: Point, free: &Rect) -> Option<(Point, Cost)> {
+    room(free, size).and_then(|room| best(around, size, &room))
 }
 
 /// La meilleure place : près du câble ; plus loin si elle y cache toujours quelque chose ; partout si c'est l'un de ses bouts.

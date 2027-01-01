@@ -1306,7 +1306,7 @@ fn limit(error: &FormatError) -> Option<String> {
             Counted::Devices => "équipements",
             Counted::Links => "câbles",
             Counted::Aggregates => "agrégats",
-            Counted::Interfaces => "interfaces",
+            Counted::Interfaces => "ports",
             Counted::Waypoints => "points de passage",
         };
         format!(

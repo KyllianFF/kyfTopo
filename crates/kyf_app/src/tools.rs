@@ -346,9 +346,6 @@ impl Tools {
                 self.grips.hide();
                 Effect::None
             }
-            Err(refused @ Refused::Command(Refusal::PortBlocked { .. })) => {
-                Effect::Say(texts::refused(&refused))
-            }
             Err(refused) => Effect::Failed(refused),
         }
     }
@@ -1014,7 +1011,7 @@ impl Tools {
                     Tool::Select
                 };
             }
-            Action::Add => return Ok(Effect::Window(action)),
+            Action::Add | Action::Properties => return Ok(Effect::Window(action)),
             Action::Insert => return Ok(Effect::Insert(self.here(session))),
             Action::AddSwitch | Action::AddFirewall if session.selection().is_empty() => {
                 let is_switch = action == Action::AddSwitch;

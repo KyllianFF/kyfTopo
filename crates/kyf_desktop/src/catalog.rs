@@ -145,19 +145,19 @@ impl Catalog {
         self.is_open && (self.asks.is_some() || focused.is_some_and(|id| self.ids.contains(&id)))
     }
 
-    /// Pose le catalogue, `bottom` pixels au-dessus du bord. `top` : ce que les barres du haut prennent. `armed` : la tuile en main. Rend ce qui est demandé.
+    /// Pose le catalogue, `bottom` pixels au-dessus du bord. `top` : ce que les barres du haut prennent ; `right` : ce que prend le tiroir. `armed` : la tuile en main. Rend ce qui est demandé.
     pub fn show(
         &mut self,
         ui: &Ui,
         palette: &Palette,
-        (top, bottom): (f32, f32),
+        (top, bottom, right): (f32, f32, f32),
         armed: Option<&'static DeviceKind>,
         drawings: &mut Drawings,
     ) -> Option<Pick> {
         if !self.is_open {
             return None;
         }
-        let whole = ui.max_rect().width();
+        let whole = ui.max_rect().width() - right;
         let is_narrow = whole < NARROW;
         let width = (whole - 2.0 * EDGE).min(WIDTH);
         let help = if is_narrow { HELP_TALL.1 } else { HELP_TALL.0 };
@@ -174,7 +174,7 @@ impl Catalog {
         let area = egui::Area::new(Id::unique("Catalogue"))
             .accessible_name("Ajouter un équipement")
             .role(Role::Group)
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -bottom))
+            .anchor(Align2::CENTER_BOTTOM, vec2(-right / 2.0, -bottom))
             .fade_in(false)
             .show(ui.ctx(), |ui| {
                 let inner = frame.show(ui, |ui| {
