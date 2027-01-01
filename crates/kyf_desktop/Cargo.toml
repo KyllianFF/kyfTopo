@@ -23,6 +23,8 @@ resvg.workspace = true
 
 # Un seul moteur de dessin par système : Direct3D 12 sous Windows. Ailleurs, juste de quoi compiler et essayer.
 [target.'cfg(windows)'.dependencies]
+# Le lecteur d'écran. À remettre ailleurs avant d'y livrer kyfTopo : sous Linux, il amène zbus 5, que RUSTSEC-2026-0752 signale.
+eframe = { workspace = true, features = ["accesskit"] }
 wgpu = { workspace = true, features = ["dx12"] }
 kyf_windows.workspace = true
 rfd.workspace = true
