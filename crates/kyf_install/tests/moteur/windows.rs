@@ -18,6 +18,10 @@ impl Folder {
         // Avec les barres de Windows : `mklink` prend les autres pour des options.
         let place: PathBuf = place.components().collect();
         std::fs::create_dir_all(&place).unwrap();
+        // Son nom entier : chez GitHub, il arrive en court (« RUNNER~1 »), et deux chemins d'un même dossier ne se comparent plus.
+        let whole = place.canonicalize().unwrap();
+        let whole = whole.to_string_lossy();
+        let place = PathBuf::from(whole.strip_prefix(r"\\?\").unwrap_or(&whole));
         let folder = place.join(format!("kyftopo-{name}-{}", std::process::id()));
         SystemMachine.make_private_folder(&folder).unwrap();
         Self(folder)
