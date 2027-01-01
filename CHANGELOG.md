@@ -96,6 +96,11 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Le format `.kyftopo` garde les détails des équipements, des ports, des câbles et des VLAN, la description du schéma et les points de la Revue ignorés. Rien ne les montre encore.
 - Masquer les noms ou les adresses à l'export vaut aussi pour ces détails.
 - `kyftopo.exe` a son icône, sa version et son manifeste ; la fenêtre et la barre des tâches montrent la même icône.
+- Un équipement a une description, un statut et une criticité, dans l'onglet « Général ». Le statut se voit sur le plan et dans la légende : prévu, en maintenance, hors service.
+- L'onglet « Inventaire » : fabricant, modèle, numéros de série et d'inventaire, emplacement, fin de garantie. Il propose les valeurs déjà écrites, et signale un numéro en double ou une garantie terminée.
+- Plusieurs équipements se règlent ensemble, en un seul pas d'annulation.
+- Une copie ne reprend ni les numéros, ni le nom d'hôte, ni les adresses MAC de l'original.
+- L'export nomme les détails qui restent lisibles, et dit quand le VLAN voix ou la négociation d'un agrégat manquent dans draw.io et Visio.
 
 ### Corrigé
 
