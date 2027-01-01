@@ -9,6 +9,7 @@ use eframe::egui::{
     Color32, CursorIcon, Painter, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2,
     vec2,
 };
+use kyf_app::focus::Target;
 use kyf_app::model::{Document, ObjectId, one_line};
 use kyf_app::plan::Plan;
 use kyf_app::review::{Finding, Review, texts};
@@ -59,6 +60,8 @@ struct Mark {
     object: ObjectId,
     /// Par où passe un câble, dans le plan. `None` : c'est un équipement.
     way: Option<Vec<Point>>,
+    /// Le renvoi d'un câble qui quitte la page : son trait dépend du zoom.
+    exit: Option<usize>,
     /// Le premier de ses points.
     rank: usize,
     /// Il en a d'autres.
@@ -299,12 +302,22 @@ fn gather(findings: &[Finding], chosen: Option<usize>, session: &Session) -> Vec
             }
         }
     }
+    let plan = session.plan();
+    // Le renvoi d'un câble, et le premier de ses câbles : tous n'y ont qu'un numéro.
+    let exit = |link: &ObjectId| {
+        let Some(Target::Exit(rank)) = plan.target(link.as_str()) else {
+            return None;
+        };
+        let beyond = plan.document().beyond()?;
+        let first = beyond.leads.get(rank)?.links.first()?;
+        Some((rank, &beyond.document.links().get(*first)?.id))
+    };
     let (mut all, mut known): (Vec<Mark>, HashMap<&ObjectId, usize>) = Default::default();
     for (rank, finding) in findings.iter().enumerate() {
         let mut lines = finding
             .links
             .iter()
-            .filter(|id| links.contains(id) && ways.contains_key(id.as_str()));
+            .filter(|id| links.contains(id) && (ways.contains_key(id.as_str()) || exit(id).is_some()));
         let objects: Vec<&ObjectId> = if finding.links.is_empty() {
             finding
                 .devices
@@ -316,6 +329,7 @@ fn gather(findings: &[Finding], chosen: Option<usize>, session: &Session) -> Vec
         };
         let is_chosen = chosen == Some(rank);
         for object in objects {
+            let (exit, object) = exit(object).map_or((None, object), |(rank, first)| (Some(rank), first));
             if let Some(own) = known.get(object).and_then(|own| all.get_mut(*own)) {
                 own.has_more = true;
                 own.is_chosen |= is_chosen;
@@ -325,6 +339,7 @@ fn gather(findings: &[Finding], chosen: Option<usize>, session: &Session) -> Vec
             all.push(Mark {
                 object: object.clone(),
                 way: ways.get(object.as_str()).cloned(),
+                exit,
                 rank,
                 has_more: false,
                 is_chosen,
@@ -373,7 +388,10 @@ fn icon(id: &ObjectId, session: &Session, whole: Rect) -> Option<Rect> {
 
 /// Les places possibles, de la meilleure à la dernière.
 fn seats(mark: &Mark, size: Vec2, session: &Session, whole: Rect) -> Vec<Rect> {
-    let Some(way) = &mark.way else {
+    let view = session.view();
+    let exit = mark.exit.and_then(|rank| session.plan().exit(rank));
+    let exit: Option<Vec<Point>> = exit.map(|exit| view.exit(exit, true).path.points().collect());
+    let Some(way) = exit.as_ref().or(mark.way.as_ref()) else {
         let Some(icon) = icon(&mark.object, session, whole) else {
             return Vec::new();
         };
@@ -397,7 +415,6 @@ fn seats(mark: &Mark, size: Vec2, session: &Session, whole: Rect) -> Vec<Rect> {
             .map(|(x, y)| Rect::from_min_size(pos2(x, y), size))
             .to_vec();
     };
-    let view = session.view();
     let way: Vec<Pos2> = way
         .iter()
         .map(|point| view.to_screen(*point))

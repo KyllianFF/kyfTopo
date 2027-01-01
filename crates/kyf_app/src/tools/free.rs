@@ -4,6 +4,7 @@ use super::magnet::GRID;
 use crate::focus::Target;
 use crate::session::Session;
 use kyf_model::ObjectId;
+use kyf_scene::exit::Form;
 use kyf_scene::{NAMES_FROM, Point, Rect, Shape};
 use std::collections::HashMap;
 
@@ -55,7 +56,7 @@ pub(crate) struct Taken {
 }
 
 impl Taken {
-    /// Les équipements du document, et leurs textes à ce zoom. Un texte trop petit pour s'écrire compte comme au premier zoom où il
+    /// Les équipements de la page, et leurs textes à ce zoom. Un texte trop petit pour s'écrire compte comme au premier zoom où il
     /// s'écrit. `from` : l'équipement à qui l'arrivant se relie.
     pub fn new(session: &Session, from: Option<&ObjectId>) -> Self {
         let mut taken = Self {
@@ -64,7 +65,7 @@ impl Taken {
             cells: HashMap::new(),
             crossings: HashMap::new(),
         };
-        let document = session.document();
+        let document = session.sheet();
         for device in document.devices() {
             let center = Point::new(device.position.x, device.position.y);
             let icon = Rect::square(center, kyf_layout::side(device.size));
@@ -91,6 +92,17 @@ impl Taken {
                     let area = label.area(zoom.max(label.from).max(NAMES_FROM));
                     taken.add(Rect::from_points(moved(area.min), moved(area.max)), EASE_TEXT);
                 }
+            }
+            // Un renvoi se lit comme un texte : rien ne se pose dessus.
+            for exit in plan
+                .ties
+                .exits_of(rank)
+                .iter()
+                .filter_map(|exit| plan.exit(*exit))
+            {
+                let near = zoom.max(NAMES_FROM);
+                let area = exit.area(exit.form(near).unwrap_or(Form::Arrow), near);
+                taken.add(Rect::from_points(moved(area.min), moved(area.max)), EASE_TEXT);
             }
         }
         taken.cross(session);

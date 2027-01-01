@@ -9,7 +9,7 @@
 //! 4. Un bouton qui ne peut pas réussir n'est pas montré.
 
 use crate::files::{
-    Doomed, Failure, Foreign, FormatError, Leftover, Lock, NotOpened, Past, State, Trouble, Unopened,
+    Doomed, Failure, Foreign, FormatError, Leftover, Lock, NotOpened, NotYet, Past, State, Trouble, Unopened,
     shown_name,
 };
 use crate::tabs::{Choice, Notice, Tab};
@@ -473,8 +473,7 @@ pub fn banner(tab: &Tab, now: Duration, clock: Clock<'_>) -> Option<Banner> {
             });
         }
         State::ReadOnly(lock) => {
-            let session = tab.session();
-            let text = locked(lock, session.whole.as_deref().unwrap_or(session.document()));
+            let text = locked(lock, tab.session().document());
             (Tone::Warning, "Lecture seule.", text, &[COPY])
         }
         State::Unkept => {
@@ -520,20 +519,20 @@ fn exceeds(tab: &Tab) -> bool {
     failures.into_iter().flatten().any(is_too_large)
 }
 
-/// `whole` : le schéma entier, même si l'on n'en voit qu'une page.
-fn locked(lock: Lock, whole: &Document) -> String {
+fn locked(lock: Lock, document: &Document) -> String {
     let text = match lock {
         Lock::Attribute => "Ce fichier est protégé contre les modifications.",
         Lock::Right => "Windows ne vous laisse pas écrire dans ce fichier.",
         Lock::Newer => {
             "Ce fichier vient d'une version plus récente de kyfTopo. L'ouvrir ici ne le change pas."
         }
-        Lock::NotYet(why) => crate::guard::banner(why),
+        Lock::NotYet(NotYet::Relations) => {
+            "Cette version de kyfTopo ne sait pas encore modifier un tel schéma."
+        }
     };
-    // GARDE.
-    let unseen = [crate::guard::unseen(whole), crate::relations::unseen(whole)];
-    let all = unseen.into_iter().flatten().chain([text.to_owned()]);
-    all.collect::<Vec<_>>().join(" ")
+    // GARDE : rien à l'écran ne montre les relations.
+    let unseen = crate::relations::unseen(document);
+    unseen.map_or_else(|| text.to_owned(), |unseen| format!("{unseen} {text}"))
 }
 
 /// « de 14 h 10 », « d'hier à 17 h 05 », « du 18 déc. à 9 h 40 ».
@@ -1546,8 +1545,8 @@ mod tests {
             Trouble::Refused,
         ];
         let others = [State::NoFile, State::Modified, State::Writing, State::Unkept];
-        let pages = Lock::NotYet(crate::files::NotYet::Pages);
-        let locks = [Lock::Attribute, Lock::Right, Lock::Newer, pages].map(State::ReadOnly);
+        let relations = Lock::NotYet(NotYet::Relations);
+        let locks = [Lock::Attribute, Lock::Right, Lock::Newer, relations].map(State::ReadOnly);
         assert_eq!(state(State::Saved), "enregistré");
         for one in troubles
             .map(State::Trouble)

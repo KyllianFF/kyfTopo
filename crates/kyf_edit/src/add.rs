@@ -1,13 +1,15 @@
 //! Poser un équipement.
 
 use crate::{Added, Counted, Ids, Refusal, Report, Transaction, shift};
-use kyf_model::{Aggregate, Change, Device, Document, Link, Patch, Position, one_line};
+use kyf_model::{Aggregate, Change, Device, Document, Link, MAX_COORDINATE, Patch, Position, one_line};
 use std::collections::HashSet;
 
 /// Deux équipements plus proches que cela, en largeur et en hauteur, se gênent.
 pub(crate) const ROOM: Position = Position { x: 100.0, y: 90.0 };
-/// Pas de la recherche d'une place pour une copie double : un nombre entier de cases, pour rester sur la grille.
+/// Pas de la recherche d'une place pour une copie double, ou sur une autre page : un nombre entier de cases, pour rester sur la grille.
 pub(crate) const STEP: f64 = 120.0;
+/// Tours de la seconde, au plus.
+const TURNS: i32 = 6;
 
 pub fn plan(document: &Document, kind: &str, at: Position, ids: &mut Ids) -> Result<Transaction, Refusal> {
     let device = device(document, kind, at, ids)?;
@@ -121,4 +123,21 @@ pub fn after<T>(count: usize, objects: Vec<T>) -> Vec<Change<T>> {
 /// Vrai si deux équipements à ces places se gênent.
 pub fn is_near(one: Position, other: Position) -> bool {
     (one.x - other.x).abs() < ROOM.x && (one.y - other.y).abs() < ROOM.y
+}
+
+/// Vrai si cette place est dans le plan.
+pub fn is_inside(place: Position) -> bool {
+    place.x.abs() <= MAX_COORDINATE && place.y.abs() <= MAX_COORDINATE
+}
+
+/// Les places autour de `near`, en spirale, de case en case : elle d'abord.
+pub fn around(near: Position) -> impl Iterator<Item = Position> {
+    (0..=TURNS).flat_map(move |turn| {
+        let ring = move |(x, y): &(i32, i32)| x.abs().max(y.abs()) == turn;
+        let all = (-turn..=turn).flat_map(move |x| (-turn..=turn).map(move |y| (x, y)));
+        all.filter(ring).map(move |(x, y)| Position {
+            x: near.x + f64::from(x) * STEP,
+            y: near.y + f64::from(y) * STEP,
+        })
+    })
 }

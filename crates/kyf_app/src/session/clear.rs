@@ -18,9 +18,10 @@ impl Session {
         let items = items.filter_map(|rank| self.scene().items.get(rank));
         let all = items.chain(self.revealed.items.iter().map(|(item, _)| item));
         all.filter_map(move |item| {
-            let is_text = match item.shape {
+            let is_text = match &item.shape {
                 Shape::Label(_) => true,
                 Shape::Icon { .. } => false,
+                Shape::Exit(exit) => return Some((view.exit(exit, true).frame?, true)),
                 Shape::Path { .. } | Shape::Ring { .. } => return None,
             };
             Some((item.on_screen(&view)?, is_text))

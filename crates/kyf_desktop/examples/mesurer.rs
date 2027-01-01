@@ -9,7 +9,7 @@
 use eframe::egui::{self, Pos2, Rect, vec2};
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
 use kyf_app::Texts;
-use kyf_app::model::{Cabling, Document, Link, Medium, ObjectId};
+use kyf_app::model::{Cabling, Document, Link, Medium, ObjectId, Position};
 use kyf_app::samples;
 use kyf_app::session::Session;
 use kyf_app::trial::{self, Summary};
@@ -258,18 +258,21 @@ impl<'a> Bench<'a> {
 }
 
 impl Bench<'_> {
-    /// Déplace des équipements à la souris, au milieu de la fenêtre, puis les lâche. Le premier est celui que l'on tient.
+    /// Déplace des équipements à la souris, puis les lâche. Le premier est celui que l'on tient.
     fn gesture(&mut self, name: &str, zoom: f64, objects: &[ObjectId]) -> Result<(), Box<dyn Error>> {
         let (width, height) = self.size();
         let session = self.app.session_mut();
         session.reveal(&objects[0]);
         session.zoom_to(zoom, Point::new(width / 2.0, height / 2.0));
         session.select_only(objects.iter().cloned());
-        let middle = Pos2::new(width as f32 / 2.0, height as f32 / 2.0);
-        self.pointer = Some(middle);
-        // Le temps des dessins exacts et du relief.
+        // Le temps des dessins exacts et du relief. La place se relit à chaque image : rien ne dit qu'elle reste au milieu.
+        let mut from = Pos2::ZERO;
         for _ in 0..40 {
             self.draw()?;
+            let held = self.app.session().sheet().device(&objects[0]);
+            let held = on_window(&self.app, held.ok_or("équipement absent")?.position);
+            from = Pos2::new(held.x as f32, held.y as f32);
+            self.pointer = Some(from);
         }
         self.button = Some(true);
         let first = self.draw()?.full;
@@ -278,7 +281,7 @@ impl Bench<'_> {
             // Un aller et retour, trois pixels par image.
             let along = (rank as f32 * 3.0 + 20.0) % 400.0;
             let along = along.min(400.0 - along);
-            self.pointer = Some(middle + vec2(along, along / 2.0));
+            self.pointer = Some(from + vec2(along, along / 2.0));
             times.push(self.draw()?);
         }
         assert!(self.app.session().dragged().is_some(), "rien ne se déplace");
@@ -352,6 +355,12 @@ fn dense(devices: usize, links: usize) -> Result<Document, Box<dyn Error>> {
         .with_cabling(base.cabling()))
 }
 
+/// Une place du plan, dans la fenêtre.
+fn on_window(app: &App, place: Position) -> Point {
+    let view = app.session().view();
+    view.to_screen(Point::new(place.x, place.y))
+}
+
 /// Un pointeur qui change d'équipement toutes les dix images : le relief et le plan pâli changent sans arrêt.
 impl Bench<'_> {
     /// Le survol sans VLAN suivi, puis avec, et ce que prend le passage d'un VLAN à l'autre.
@@ -386,11 +395,8 @@ impl Bench<'_> {
 
 fn over(app: &App, rank: usize, width: f64, height: f64) -> Option<Pos2> {
     let session = app.session();
-    let devices = session.document().devices().iter();
-    let places = devices.map(|device| {
-        let place = Point::new(device.position.x, device.position.y);
-        session.view().to_screen(place)
-    });
+    let devices = session.sheet().devices().iter();
+    let places = devices.map(|device| on_window(app, device.position));
     // Loin des barres.
     let seen: Vec<Point> = places
         .filter(|place| {
@@ -469,7 +475,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 continue;
             }
             if gesture {
-                bench.draw()?;
+                // Le schéma se cadre en entier dans ses premières images : sans elles, il le ferait pendant le geste.
+                for _ in 0..10 {
+                    bench.draw()?;
+                }
                 for zoom in [0.35, 1.0] {
                     for (name, objects) in chosen(&bench.app.session().document().clone()) {
                         let name = format!("{name}, {:.0} %", zoom * 100.0);

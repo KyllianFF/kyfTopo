@@ -3,7 +3,8 @@
 use super::cable::Chosen;
 use super::pieces::{Note, Tone, choice, label, steps};
 use super::{Active, Ask, Enter, Entry, Properties, Tab, Typed, entry_id};
-use crate::bar::drop_down;
+use crate::also;
+use crate::bar::drop_down_until;
 use crate::drawings::Drawings;
 use crate::theme::{Palette, RADIUS_PANEL, SMALL, TEXT, regular, strong};
 use crate::widgets::{
@@ -17,6 +18,7 @@ use eframe::egui::{
 use kyf_app::details::{self, DeviceDetails, FieldError};
 use kyf_app::files::Work;
 use kyf_app::model::ObjectId;
+use kyf_app::page_texts;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
 
@@ -136,7 +138,10 @@ impl Properties {
                             match own_ui.tab {
                                 Tab::Network => own_ui.network(ui, see, (device, own), &mut asks),
                                 Tab::Ports => own_ui.ports(ui, see, device, &mut asks),
-                                _ => own_ui.general(ui, see, (device, own), &mut asks),
+                                Tab::Inventory => own_ui.inventory(ui, see, device, &mut asks),
+                                Tab::General | Tab::Configuration => {
+                                    own_ui.general(ui, see, (device, own), &mut asks);
+                                }
                             }
                         });
                     }
@@ -146,6 +151,13 @@ impl Properties {
                         self.body(ui, see, body, (Role::Group, &title), |own_ui, ui| match chosen {
                             Chosen::One(link, own) => own_ui.cable(ui, see, (link, own), &mut asks),
                             Chosen::Several(seen) => own_ui.several(ui, see, seen, &mut asks),
+                        });
+                    }
+                    (None, None) if target.cables == 0 => {
+                        self.head(ui, see, head, (title.as_str(), None, None), &mut asks);
+                        let body = rect.with_min_y(head.bottom());
+                        self.body(ui, see, body, (Role::Group, &title), |own_ui, ui| {
+                            own_ui.together(ui, see, &target.devices, &mut asks);
                         });
                     }
                     (None, None) => {
@@ -262,8 +274,15 @@ impl Properties {
         let button = Button::glyph(name, Glyph::More).height(SQUARE).width(SQUARE);
         let button = button.show(&mut child, palette);
         self.own.push(button.id);
-        drop_down(&button, palette, name, |ui| {
+        let target = see.session.selection();
+        drop_down_until(&button, palette, name, also::closes(ui), |ui| {
             let is_ready = see.session.changes();
+            if single.is_some()
+                && let Some(page) = also::inside(ui, palette, see.session, target, MENU)
+            {
+                asks.extend(page.map(Ask::Also));
+                return;
+            }
             if let Some(own) = single {
                 let text = if own.locked {
                     "Déverrouiller sa place"
@@ -275,6 +294,11 @@ impl Properties {
                     asks.push(Ask::Lock(!own.locked));
                 }
                 menu_rule(ui, palette, MENU);
+                if is_ready {
+                    let page = also::line(ui, palette, see.session, target, MENU);
+                    asks.extend(page.map(Ask::Also));
+                    menu_rule(ui, palette, MENU);
+                }
             }
             // Un câble seul ne se copie pas.
             let copies: &[Action] = if single.is_some() {
@@ -295,9 +319,21 @@ impl Properties {
                 menu_rule(ui, palette, MENU);
             }
             let key = crate::bar::key(Action::Delete);
-            let line = Line::new(Role::MenuItem, "Retirer", MENU).key(&key).alert();
+            let is_elsewhere = also::is_elsewhere(see.session, target);
+            let name = if is_elsewhere {
+                page_texts::LEAVE
+            } else {
+                "Retirer"
+            };
+            let line = Line::new(Role::MenuItem, name, MENU).key(&key).alert();
             if line.enabled(is_ready).show(ui, palette).clicked() {
                 asks.push(Ask::Do(Action::Delete));
+            }
+            if is_elsewhere {
+                let line = Line::new(Role::MenuItem, page_texts::ERASE, MENU).alert();
+                if line.enabled(is_ready).show(ui, palette).clicked() {
+                    asks.push(Ask::Erase);
+                }
             }
         });
     }
@@ -422,6 +458,7 @@ impl Properties {
         }
     }
 
+    /// Ce qui est sous l'en-tête, et qui défile. `role` et `name` : ce que dit le lecteur d'écran.
     fn body(
         &mut self,
         ui: &mut Ui,
@@ -454,11 +491,48 @@ impl Properties {
                     Note::new(Tone::Locked, details::READ_ONLY.to_owned()).show(ui, see.palette);
                     ui.add_space(ROWS);
                 }
+                let first = self.own.len();
+                self.ports.banded = 0..0;
                 content(self, ui);
+                self.reveal(ui, first);
             });
         });
         self.offset = out.state.clamped_offset().y;
         scroll_edge(&child, see.palette, &out);
+    }
+
+    /// Ce qui vient de prendre le clavier vient à la vue, avec son libellé : un champ, un bouton ou un lien de n'importe quel onglet, ou
+    /// d'un câble. `first` : le rang du premier objet du corps dans [`Self::own`]. À la souris, rien ne bouge sous le pointeur.
+    fn reveal(&mut self, ui: &Ui, first: usize) {
+        if ui.is_sizing_pass() {
+            return;
+        }
+        let focused = ui.memory(|memory| memory.focused());
+        if std::mem::replace(&mut self.focused, focused) == focused
+            || ui.input(|input| input.pointer.any_down())
+        {
+            return;
+        }
+        let Some(id) = focused else { return };
+        let rank = self.own.iter().position(|own| *own == id);
+        let Some(covered) = rank
+            .filter(|rank| *rank >= first)
+            .and_then(|rank| self.covered_over(rank))
+        else {
+            return;
+        };
+        // Sa place seulement : relire sa réponse d'egui lui reprendrait le clavier, à l'image du clic qui vient de le lui donner.
+        let place = ui
+            .ctx()
+            .viewport(|own| own.this_pass.widgets.get(id).map(|one| one.rect));
+        let Some(place) = place else { return };
+        let view = ui.clip_rect();
+        let top = place.top() - SMALL_HEIGHT - covered;
+        // Plus haut que le tiroir, c'est son début qui compte.
+        let bottom = (place.bottom() + ROWS).min(top + view.height());
+        if top < view.top() || bottom > view.bottom() {
+            ui.scroll_to_rect(Rect::from_x_y_ranges(place.x_range(), top..=bottom), None);
+        }
     }
 
     fn general(
@@ -482,6 +556,8 @@ impl Properties {
             font: regular(TEXT),
         };
         self.entry(ui, see, row, Vec::new(), asks);
+        ui.add_space(ROWS);
+        self.noted(ui, see, device, asks);
         ui.add_space(ROWS);
         label(ui, see.palette, details::SIZE);
         ui.add_space(UNDER_LABEL);
@@ -532,6 +608,7 @@ impl Properties {
             Some(Enter::Add | Enter::Press(_) | Enter::At(_) | Enter::Union) | None => false,
         };
         let enters = enters && !ui.is_sizing_pass();
+        let field = field.long(row.field.is_long());
         if enters {
             self.enters = None;
         }
@@ -676,7 +753,9 @@ impl Properties {
                 _ => None,
             })
         });
-        let response = field.arrives(enters).show(ui, see.palette, rect, &mut text);
+        // Cliquer ce qu'il propose ne lui retire pas le clavier.
+        let stays = enters || self.inventory.is_under(ui);
+        let response = field.arrives(stays).show(ui, see.palette, rect, &mut text);
         if response.changed() {
             let active = active.get_or_insert_with(fresh);
             active.is_cut = pasted.is_some_and(|pasted| !text.contains(&pasted));

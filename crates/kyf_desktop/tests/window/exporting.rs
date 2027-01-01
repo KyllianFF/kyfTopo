@@ -13,10 +13,15 @@ const CANCEL: &str = "Annuler";
 const TITLE: &str = "Exporter le schéma";
 const DRAWIO: &str = "draw.io. À retoucher dans draw.io.";
 const VISIO: &str = "Visio (.vsdx). Expérimental. À retoucher dans Visio.";
-const SVG: &str = "Image SVG. Nette à toute taille.";
+pub(super) const SVG: &str = "Image SVG. Nette à toute taille.";
 const PNG: &str = "Image PNG. Pour un message ou un document.";
+const PDF: &str = "PDF. Une page par feuille. À imprimer, à archiver.";
+pub(super) const CSV: &str = "Tableau (.csv). Les équipements, pour un tableur.";
 const KYFTOPO: &str = "kyfTopo (.kyftopo). Tout, pour le rouvrir ici.";
 const REVEAL: &str = "Ouvrir le dossier";
+
+mod export_sheets;
+pub(super) use export_sheets::inventory;
 
 /// Le schéma du siège, dans une fenêtre de cette taille.
 pub(super) fn siege(builder: HarnessBuilder<App>) -> Bench {
@@ -71,7 +76,7 @@ fn press(bench: &mut Bench, label: &str) {
 }
 
 /// Choisit un format : sa carte, ou `line` dans la liste d'une fenêtre étroite.
-fn choose(bench: &mut Bench, card: &str, line: &str) {
+pub(super) fn choose(bench: &mut Bench, card: &str, line: &str) {
     if has(&bench.window, card) {
         press(bench, card);
     } else {
@@ -122,13 +127,13 @@ fn exporter_au_clavier_sans_rien_changer_au_schema() {
     bench.key(Modifiers::NONE, Key::Enter);
     ready(&mut bench);
     assert_eq!(focused(&bench.window).as_deref(), Some(KYFTOPO));
-    // Bas passe au format suivant, et s'arrête au dernier qui marche.
-    for wanted in [DRAWIO, VISIO, SVG, PNG, PNG] {
+    // Bas passe au format suivant, et s'arrête au dernier.
+    for wanted in [DRAWIO, VISIO, SVG, PNG, PDF, CSV, CSV] {
         bench.key(Modifiers::NONE, Key::ArrowDown);
         bench.window.run();
         assert_eq!(focused(&bench.window).as_deref(), Some(wanted));
     }
-    for _ in 0..3 {
+    for _ in 0..5 {
         bench.key(Modifiers::NONE, Key::ArrowUp);
         bench.window.run();
     }
@@ -337,10 +342,8 @@ fn la_fenetre_ne_dit_que_ce_qui_est_vrai() {
     begin(&mut bench);
     hide(&mut bench, "nom d'équipement");
     assert!(said(&bench, "Ni adresse, ni nom d'équipement."));
-    let pdf = bench.window.get_by_label("PDF. Une page par feuille.");
-    assert!(pdf.accesskit_node().is_disabled());
     // D'un schéma vide, il n'y a pas d'image : le bouton se grise, et la fenêtre dit pourquoi.
-    for card in [SVG, PNG] {
+    for card in [SVG, PNG, PDF] {
         press(&mut bench, card);
         bench.until("la raison", |window| {
             shows(window, "Rien à exporter\u{a0}: le schéma est vide.")
@@ -459,6 +462,54 @@ fn ce_qui_n_est_pas_masque_se_dit_sous_les_cases() {
             hide(&mut bench, end);
         }
         assert_eq!(line(&bench.window), None);
+    }
+}
+
+/// Un schéma plein de détails : la phrase reste courte à l'écran, et se lit entière au survol et par le lecteur d'écran.
+#[test]
+fn les_details_qui_restent_lisibles_se_nomment() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut bench = siege(builder(Theme::Light, size, 1.0));
+        let own = bench.window.state().session().document().clone();
+        let mut devices = own.devices().to_vec();
+        let mut details = kyf_app::model::DeviceDetails::default();
+        for (_, _, text) in details.texts_mut() {
+            *text = "zorille".to_owned();
+        }
+        devices[0].details = kyf_app::model::noted(details);
+        bench.start_from(Document::new("", devices, own.links().to_vec()).unwrap());
+        begin(&mut bench);
+        // Les numéros se masquent avec les noms : elle ne les cite pas.
+        hide(&mut bench, "noms d'équipements");
+        let said = |node: &egui_kittest::Node<'_>| {
+            let node = node.accesskit_node();
+            node.value().or_else(|| node.label()).unwrap_or_default()
+        };
+        let whole = |window: &Window| -> Vec<eframe::egui::Rect> {
+            let nodes = window.root().children_recursive();
+            let ends = |text: &str| {
+                text.starts_with("Restent lisibles") && text.contains("systèmes et leurs versions")
+            };
+            nodes
+                .filter(|node| ends(&said(node)))
+                .map(|node| node.rect())
+                .collect()
+        };
+        let [place] = whole(&bench.window)[..] else {
+            panic!("{size:?}");
+        };
+        // Trois lignes au plus, là où la phrase entière en prendrait cinq.
+        assert!(place.height() < 60.0, "{size:?} {place:?}");
+        bench.window.hover_at(place.center());
+        wait(&mut bench.window, 1.0);
+        let places = whole(&bench.window);
+        assert_eq!(places.len(), 2, "{size:?}");
+        let is_in = |place: &eframe::egui::Rect| place.min.x >= 0.0 && place.max.x <= size[0];
+        assert!(places.iter().all(is_in), "{size:?} {places:?}");
+        if let Some(folder) = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from) {
+            let name = format!("10-export-{}x{}.png", size[0], size[1]);
+            bench.window.render().unwrap().save(folder.join(name)).unwrap();
+        }
     }
 }
 
@@ -837,6 +888,8 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
         (VISIO, "Plan.vsdx"),
         (SVG, "Plan.svg"),
         (PNG, "Plan.png"),
+        (PDF, "Plan.pdf"),
+        (CSV, "Plan.csv"),
     ] {
         for is_masked in [false, true] {
             for by_mouse in [true, false] {
@@ -868,7 +921,14 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
                 let to = bench.folder.at(name);
                 bench.plan(&[&to]);
                 reach(&mut bench, CHOOSE, Role::Button);
-                done(&mut bench, "exporté");
+                done(
+                    &mut bench,
+                    if card == PDF {
+                        "écrit, 1 feuille"
+                    } else {
+                        "exporté"
+                    },
+                );
                 let bytes = std::fs::read(&to).unwrap();
                 let masked = message(&bench.window).contains("adresses IP et noms d'équipements masqués");
                 assert_eq!(masked, is_masked, "{what}");
@@ -884,7 +944,8 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
                     }
                     KYFTOPO => assert_eq!(read(&to), document),
                     PNG => assert!(bytes.starts_with(b"\x89PNG") && bytes.len() > 5000, "{what}"),
-                    DRAWIO | SVG => {
+                    PDF => assert!(bytes.starts_with(b"%PDF-1.7") && bytes.len() > 5000, "{what}"),
+                    DRAWIO | SVG | CSV => {
                         let text = String::from_utf8(bytes).unwrap();
                         assert_eq!(text.contains("SW-Core"), !is_masked, "{what}");
                         assert_eq!(text.contains("10.0.99.1"), !is_masked, "{what}");
@@ -1073,13 +1134,15 @@ fn la_fenetre_tient_a_toutes_les_tailles() {
         [3440.0, 1440.0],
     ]
     .into_iter()
-    .flat_map(|size| [(size, VISIO), (size, SVG), (size, PNG)])
+    .flat_map(|size| [VISIO, SVG, PNG, PDF, CSV].map(|card| (size, card)))
     {
         let mut bench = siege(builder(Theme::Dark, size, 1.0));
         begin(&mut bench);
         let (name, title) = match card {
             VISIO => ("Visio (.vsdx)", "Dans Visio, ceci change\u{a0}:"),
             SVG => ("Image SVG", "Dans cette image\u{a0}:"),
+            PDF => ("PDF", "Ce fichier montre"),
+            CSV => ("Tableau (.csv)", "Dans ce tableau\u{a0}:"),
             _ => ("Image PNG", "Dans cette image\u{a0}:"),
         };
         if size[0] < 560.0 {
@@ -1372,11 +1435,15 @@ mod images {
     }
 }
 
-/// Une image sort comme la vue, et la fenêtre le dit. « Vue physique » n'agit que sur cet export : le plan garde sa vue.
+/// Une image ou un PDF sort comme la vue, et la fenêtre le dit. « Vue physique » n'agit que sur cet export : le plan garde sa vue.
 #[test]
 fn une_image_suit_le_vlan_du_plan_et_le_dit() {
     const SAYS: &str = "Vue VLAN 30\u{a0}: le reste est pâli.";
-    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+    let cards = [(SVG, "Image SVG"), (PDF, "PDF")];
+    for (size, (card, name)) in [[470.0, 540.0], [1280.0, 800.0]]
+        .into_iter()
+        .flat_map(|size| cards.map(|card| (size, card)))
+    {
         let mut bench = siege(builder(Theme::Light, size, 1.0));
         let vlan = kyf_app::model::VlanId::new(30);
         bench.window.state_mut().session_mut().follow(vlan);
@@ -1384,8 +1451,8 @@ fn une_image_suit_le_vlan_du_plan_et_le_dit() {
         begin(&mut bench);
         // Un fichier à retoucher reste entier : rien à en dire.
         assert!(!has(&bench.window, SAYS), "{size:?}");
-        choose(&mut bench, SVG, "Image SVG");
-        assert!(has(&bench.window, SAYS), "{size:?}");
+        choose(&mut bench, card, name);
+        assert!(has(&bench.window, SAYS), "{size:?} {name}");
         press(&mut bench, "Vue physique");
         ready(&mut bench);
         assert!(!has(&bench.window, SAYS));

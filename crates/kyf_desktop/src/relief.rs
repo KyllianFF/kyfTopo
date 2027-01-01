@@ -142,6 +142,8 @@ pub struct Relief {
     now: f64,
     devices: HashMap<usize, [Fade; MARKS]>,
     cables: HashMap<usize, Fade>,
+    /// Les traits des renvois.
+    exits: HashMap<usize, Fade>,
     /// Le pâlissement de ce qui n'a pas le sien.
     rest: Fade,
     /// Celui de ce qui ressort, ou qui ressortait il y a un instant.
@@ -167,11 +169,15 @@ impl Relief {
         let since = plan.since(&before);
         let device = |rank| match since(Target::Device(rank))? {
             Target::Device(rank) => Some(rank),
-            Target::Cable(_) | Target::Cables(_) => None,
+            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => None,
         };
         let cable = |rank| match since(Target::Cable(rank))? {
             Target::Cable(rank) => Some(rank),
-            Target::Device(_) | Target::Cables(_) => None,
+            Target::Device(_) | Target::Cables(_) | Target::Exit(_) => None,
+        };
+        let exit = |rank| match since(Target::Exit(rank))? {
+            Target::Exit(rank) => Some(rank),
+            Target::Device(_) | Target::Cable(_) | Target::Cables(_) => None,
         };
         self.devices = moved(&mut self.devices, device);
         let is_new = |rank: usize| {
@@ -192,6 +198,7 @@ impl Relief {
             }
         }
         self.cables = moved(&mut self.cables, cable);
+        self.exits = moved(&mut self.exits, exit);
         self.own = moved(&mut self.own, &since);
         self.revealed = moved(&mut self.revealed, &since);
         if !self.hidden.is_empty() {
@@ -225,6 +232,15 @@ impl Relief {
         }
         for (rank, fade) in &mut self.cables {
             fade.aim(goal(focus.keeps(Target::Cable(*rank))), now, 0.0, length);
+        }
+
+        for target in focus.kept() {
+            if let Target::Exit(rank) = target {
+                self.exits.entry(rank).or_default();
+            }
+        }
+        for (rank, fade) in &mut self.exits {
+            fade.aim(goal(focus.keeps(Target::Exit(*rank))), now, 0.0, length);
         }
 
         let rest = goal(focus.fades());
@@ -311,6 +327,7 @@ impl Relief {
         let idle = |fade: &Fade| fade.next(now).is_none() && fade.to == 0.0;
         self.devices.retain(|_, fades| !fades.iter().all(idle));
         self.cables.retain(|_, fade| !idle(fade));
+        self.exits.retain(|_, fade| !idle(fade));
         let rest = self.rest;
         self.own.retain(|_, fade| {
             let same = fade.to == rest.to && fade.next(now).is_none() && rest.next(now).is_none();
@@ -323,6 +340,7 @@ impl Relief {
         let devices = self.devices.values().flatten();
         devices
             .chain(self.cables.values())
+            .chain(self.exits.values())
             .chain(self.own.values())
             .chain(self.revealed.values())
             .chain(self.bubble.iter().map(|(_, fade)| fade))
@@ -346,13 +364,12 @@ impl Relief {
 
     /// Ce qu'un câble gagne en épaisseur, en pixels.
     pub fn extra(&self, target: Option<Target>) -> f64 {
-        match target {
-            Some(Target::Cable(rank)) => self
-                .cables
-                .get(&rank)
-                .map_or(0.0, |fade| CABLE * f64::from(fade.value(self.now))),
-            _ => 0.0,
-        }
+        let fade = match target {
+            Some(Target::Cable(rank)) => self.cables.get(&rank),
+            Some(Target::Exit(rank)) => self.exits.get(&rank),
+            _ => None,
+        };
+        fade.map_or(0.0, |fade| CABLE * f64::from(fade.value(self.now)))
     }
 
     /// À quel point un élément est pâle : 0 pour sa couleur, 1 au plus pâle.

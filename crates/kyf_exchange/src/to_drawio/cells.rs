@@ -217,7 +217,7 @@ pub fn draw<I: Ink>(
     if let Some(bounds) = drawing.scene.on_screen(&writer.view) {
         writer.legend(&bounds);
     } else {
-        writer.report.add(Loss::Vlan, document.vlans().len());
+        writer.report.add(Loss::VlanOff, document.vlans().len());
     }
     (!writer.is_full()).then_some((writer.ink, writer.report))
 }
@@ -491,7 +491,10 @@ impl<'a, I: Ink> Writer<'a, I> {
         let mut twins = 0;
         for (place, port) in ports.all.iter().enumerate() {
             let is_wired = told.wired.contains(&place);
-            self.report.add(Loss::SparePort, usize::from(!is_wired));
+            // Son câble mène à une autre page : c'est son renvoi qui se dit.
+            let leaves = port.wired_elsewhere && self.document.beyond().is_some();
+            self.report
+                .add(Loss::SparePort, usize::from(!is_wired && !leaves));
             self.report
                 .add(Loss::PortAddress, usize::from(port.address.is_some()));
             if told.named.contains(&place) {
@@ -630,7 +633,9 @@ impl<'a, I: Ink> Writer<'a, I> {
         }
         self.report.shown.vlans = seen.len();
         self.report.shown.numbers += seen.len();
-        self.report.add(Loss::Vlan, vlans.len() - seen.len());
+        // Sans légende, c'est le plan qui les tait : aucun n'a le numéro d'un autre.
+        let loss = if is_wanted { Loss::Vlan } else { Loss::VlanOff };
+        self.report.add(loss, vlans.len() - seen.len());
     }
 }
 

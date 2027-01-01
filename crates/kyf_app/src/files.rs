@@ -33,7 +33,7 @@ pub(crate) use unfinished::Unfinished;
 
 pub use crate::plan::Version;
 use crate::plan::routes_after;
-use crate::session::Session;
+use crate::session::{Memory, Session};
 pub use kyf_format::{Access, FormatError, Newer, NotYet};
 use kyf_format::{Kept, Route, RouteShape, Routes};
 use kyf_layout::Hints;
@@ -60,13 +60,11 @@ pub fn open(bytes: &[u8]) -> Result<Opened, FormatError> {
 
 /// Ce que montre ce fichier, une fois lu.
 pub(crate) fn shown(bytes: &[u8], opened: kyf_format::Opened) -> Opened {
-    let (opened, whole) = crate::guard::only_shown(crate::relations::only_shown(opened));
-    let hints = Hints::from_routes(&opened.document, |id| opened.routes.get(0, id).map(drawn));
-    let mut session = Session::reopened(opened.document, &hints, opened.kept, opened.access);
+    let opened = crate::relations::only_shown(opened);
+    let mut session = Session::from_file(opened.document, opened.routes, opened.kept, opened.access);
     if session.saving().is_locked() {
         session.keep_original(bytes);
     }
-    session.whole = whole;
     Opened {
         session,
         recovery: opened.recovery,
@@ -78,24 +76,67 @@ pub(crate) fn shown(bytes: &[u8], opened: kyf_format::Opened) -> Opened {
 pub struct Saving {
     pub(crate) version: Version,
     pub(crate) document: Arc<Document>,
+    /// Ce que montre la page que l'on regarde, et son rang.
+    pub(crate) sheet: Arc<Document>,
+    pub(crate) page: usize,
     pub(crate) kept: Arc<Kept>,
-    /// Ce que le dessin d'avant a laissé.
+    /// Ce que le dessin d'avant a laissé, sur cette page.
     pub(crate) memory: Arc<Hints>,
-    /// Les routes de cette version. Vide tant que son plan n'est pas arrivé : elles se calculent alors en écrivant, les mêmes que les
+    /// Les dessins des autres pages.
+    pub(crate) others: Arc<Others>,
+    /// Les routes de cette version, sur cette page. Vide tant que son plan n'est pas arrivé : elles se calculent alors en écrivant, les mêmes que les
     /// siennes. Partagées : la copie de reprise et le fichier ne les calculent qu'une fois à eux deux.
     pub(crate) routes: Arc<OnceLock<Arc<Hints>>>,
     /// Les octets de son fichier, si nous ne savons pas les réécrire.
     pub(crate) original: Option<Arc<[u8]>>,
     /// GARDE : ce qu'il a, et que cette version ne modifie pas encore.
     pub(crate) not_yet: Option<NotYet>,
-    /// GARDE : le schéma entier, si l'on n'en voit que la première page.
-    pub(crate) whole: Option<Arc<Document>>,
+}
+
+/// Les routes des pages que l'on ne regarde pas. Elles se calculent en écrivant, et une fois seulement, comme celles de l'autre.
+pub(crate) struct Others {
+    pages: Vec<(usize, Memory)>,
+    routes: OnceLock<Routes>,
+}
+
+impl Others {
+    pub fn new(pages: Vec<(usize, Memory)>) -> Self {
+        Self {
+            pages,
+            routes: OnceLock::new(),
+        }
+    }
+
+    fn routes(&self, document: &Arc<Document>) -> &Routes {
+        self.routes.get_or_init(|| {
+            let mut routes = Routes::new();
+            for (page, memory) in &self.pages {
+                memory.write(document, *page, &mut routes);
+            }
+            routes
+        })
+    }
 }
 
 impl Saving {
+    /// Le dessin de cette page : celui de l'écran, ou celui qu'elle avait quand on l'a quittée. Une page encore jamais vue a celui de
+    /// son fichier. À appeler hors du fil de la fenêtre.
+    pub(crate) fn drawing(&self, page: usize) -> Arc<Hints> {
+        if page == self.page {
+            return Arc::clone(&self.memory);
+        }
+        let own = self.others.pages.iter().find(|(rank, _)| *rank == page);
+        own.map_or_else(Arc::default, |(_, memory)| memory.hints())
+    }
+
     /// Le schéma.
     pub fn document(&self) -> &Arc<Document> {
         &self.document
+    }
+
+    /// Le rang de la page que l'on regardait.
+    pub fn page(&self) -> usize {
+        self.page
     }
 
     /// Ce que dit son fichier : le schéma, et ce que cette version n'y connaît pas.
@@ -156,19 +197,22 @@ impl Saving {
     /// Les routes de cette version, telles qu'elles s'écrivent.
     pub(crate) fn drawn_routes(&self) -> Routes {
         let drawn = self.routes.get_or_init(|| self.draw());
-        let routes = drawn.routes(&self.document);
-        routes.map(|(id, route)| (id.clone(), written(&route))).collect()
+        let mut routes = self.others.routes(&self.document).clone();
+        for (id, route) in drawn.routes(&self.sheet) {
+            routes.set(self.page, id.clone(), written(&route));
+        }
+        routes
     }
 
     /// Les routes que montrera le plan de cette version. S'il échoue, celles d'avant : le schéma compte plus que son dessin.
     fn draw(&self) -> Arc<Hints> {
-        let drawn = catch_unwind(AssertUnwindSafe(|| routes_after(&self.document, &self.memory)));
+        let drawn = catch_unwind(AssertUnwindSafe(|| routes_after(&self.sheet, &self.memory)));
         drawn.map_or_else(|_| Arc::clone(&self.memory), Arc::new)
     }
 }
 
 /// La route du dessin.
-fn drawn(route: &Route) -> kyf_layout::Route {
+pub(crate) fn drawn(route: &Route) -> kyf_layout::Route {
     use kyf_layout::RouteShape as Shape;
     kyf_layout::Route {
         shape: match route.shape {
@@ -185,7 +229,7 @@ fn drawn(route: &Route) -> kyf_layout::Route {
 }
 
 /// La route du fichier.
-fn written(route: &kyf_layout::Route) -> Route {
+pub(crate) fn written(route: &kyf_layout::Route) -> Route {
     use kyf_layout::RouteShape as Shape;
     Route {
         shape: match route.shape {

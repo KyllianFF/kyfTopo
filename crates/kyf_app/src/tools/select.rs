@@ -216,7 +216,7 @@ impl Grab {
     /// `None` si rien ne peut bouger.
     fn start(&self, session: &mut Session) -> Result<Option<Course>, Refused> {
         let place = |device: &Device| Point::new(device.position.x, device.position.y);
-        let document = session.document();
+        let document = session.sheet();
         let moving = session.selection().iter().filter_map(|id| document.device(id));
         let moving: Vec<&Device> = moving.filter(|device| !device.locked).collect();
         let away = |device: &Device| {

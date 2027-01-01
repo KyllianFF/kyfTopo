@@ -21,7 +21,8 @@ pub use place::{Offer, landing, offer};
 pub use select::START;
 
 use crate::clipboard::{self, Clipboard};
-use crate::session::{Insets, Refused, Session};
+use crate::focus::Target;
+use crate::session::{Insets, Refused, Session, Way};
 use crate::shortcuts::{self, Action, Arrow, Chord, Key, Mods};
 use crate::texts::{self, Notice};
 use connect::Grips;
@@ -164,6 +165,8 @@ pub enum Effect {
     Insert(Option<Here>),
     /// Ouvrir le nom de cet équipement.
     Rename(ObjectId),
+    /// Aller à cette page, et y choisir ces objets : un renvoi vient d'être suivi.
+    Go(Way),
     /// Donner ce texte au presse-papiers, et montrer ce message.
     Copied {
         /// Les noms, un par ligne.
@@ -200,6 +203,8 @@ pub enum Cursor {
     Move,
     /// Un clic branche un câble, ou en prend un bout.
     Plug,
+    /// Un clic mène à une autre page.
+    Point,
 }
 
 /// Ce que fait un bouton tenu.
@@ -208,6 +213,8 @@ enum Hand {
     Select(Hold),
     /// Le bouton droit : le menu s'ouvre quand il se relâche.
     Menu(Point),
+    /// Le cadre d'un renvoi, par l'un de ses câbles : s'y relâcher mène à l'autre page.
+    Exit(ObjectId),
     /// La tuile en main se pose quand il se relâche.
     Place,
     /// Un câble est en main. Relâché sur place, le bouton vise un équipement ; plus loin, le plan a glissé.
@@ -573,8 +580,17 @@ impl Tools {
             None if self.is_hand() => Cursor::Open,
             Some((_, Hand::Pull(..) | Hand::Aim { .. })) => Cursor::Plug,
             None if self.cable.is_some() || self.grips.at(self.at, session).is_some() => Cursor::Plug,
+            Some((_, Hand::Exit(_))) => Cursor::Point,
+            None if self.exit(session).is_some() => Cursor::Point,
             _ => Cursor::Arrow,
         }
+    }
+
+    /// Le renvoi qu'un clic suivrait là où est le pointeur.
+    pub fn exit(&self, session: &Session) -> Option<usize> {
+        let is_free = self.placing.is_none() && self.cable.is_none() && self.swap.is_none();
+        let is_free = is_free && self.is_over && !self.is_hand();
+        session.exit_at(self.at).filter(|_| is_free)
     }
 
     /// Le cadre de sélection, dans l'unité du plan.
@@ -709,6 +725,11 @@ impl Tools {
                 }
             }
             Button::Primary if !mods.adds() && self.grips.at(at, session).is_some() => self.grab(at, session),
+            Button::Primary if !mods.adds() && session.exit_at(at).is_some() => {
+                let exit = session.exit_at(at).map(Target::Exit);
+                let links = exit.map(|exit| session.objects(exit)).unwrap_or_default();
+                links.into_iter().next().map_or(Hand::Nothing, Hand::Exit)
+            }
             Button::Primary => select::press(at, mods, session).map_or(Hand::Nothing, Hand::Select),
             Button::Secondary if self.cable.is_some() => Hand::Nothing,
             Button::Secondary => {
@@ -781,7 +802,7 @@ impl Tools {
             Some((_, Hand::Pull(pressed, has_moved))) => *has_moved |= is_far(pressed),
             Some((_, Hand::Pan(pan))) => pan.follow(self.at, session),
             Some((_, Hand::Select(hold))) => hold.follow(self.at, mods, session)?,
-            Some((_, Hand::Menu(_) | Hand::Place | Hand::Nothing)) | None => {}
+            Some((_, Hand::Menu(_) | Hand::Exit(_) | Hand::Place | Hand::Nothing)) | None => {}
         }
         if let Some(placing) = &mut self.placing {
             placing.follow(self.is_over.then_some(self.at), mods, session);
@@ -796,6 +817,15 @@ impl Tools {
         match self.hand.take() {
             Some((_, Hand::Select(hold))) => hold.release(session)?,
             Some((_, Hand::Menu(at))) => return Ok(Effect::Menu { at }),
+            Some((_, Hand::Exit(link))) => {
+                let under = session.exit_at(self.at).filter(|_| self.is_over);
+                let is_same = under.is_some_and(|exit| session.objects(Target::Exit(exit)).contains(&link));
+                if let Some(way) = session.way(&link).filter(|_| is_same) {
+                    // Un clic de trop n'ouvre pas le nom de ce qui arrive sous le pointeur.
+                    self.has_placed[0] = true;
+                    return Ok(Effect::Go(way));
+                }
+            }
             Some((_, Hand::Place)) => {
                 if let Some(placing) = self.placing.take() {
                     self.has_placed[0] |= placing.pose(session)?;
@@ -961,9 +991,13 @@ impl Tools {
         Ok(Effect::None)
     }
 
-    /// Entrée ou Espace, sur l'objet qui a le clavier : le choisit, ou y branche le câble en main.
+    /// Entrée ou Espace, sur l'objet qui a le clavier : le choisit, suit un renvoi, ou y branche le câble en main.
     fn choose(&mut self, also: bool, session: &mut Session) -> Effect {
         if self.cable.is_none() {
+            let way = session.current().and_then(|id| session.way(id));
+            if let Some(way) = way.filter(|_| !also) {
+                return Effect::Go(way);
+            }
             session.choose_current(also);
             return Effect::None;
         }
@@ -1030,13 +1064,15 @@ impl Tools {
         if !session.allows(action) {
             return Err(Refused::ReadOnly);
         }
-        if action != Action::Copy {
+        if !matches!(action, Action::Copy | Action::PreviousPage | Action::NextPage) {
             self.swap = None;
         }
         match action {
             Action::Connect | Action::Choose | Action::Copy => {}
             // Le câble est d'abord reposé : il ne partira jamais d'un équipement disparu.
             Action::Undo | Action::Redo => _ = self.drop_cable(session),
+            // Au bout des pages, elles ne font rien : la fenêtre range tout si l'on en change.
+            Action::PreviousPage | Action::NextPage => return Ok(Effect::Window(action)),
             // Le câble dont un bout était en main n'est pas choisi : une autre action ne vise pas ce qui ne se voyait plus.
             _ => self.cable = None,
         }
@@ -1057,7 +1093,9 @@ impl Tools {
                     Tool::Select
                 };
             }
-            Action::Add | Action::Properties | Action::Bundle => return Ok(Effect::Window(action)),
+            Action::Add | Action::Properties | Action::Bundle | Action::Present => {
+                return Ok(Effect::Window(action));
+            }
             Action::Insert => return Ok(Effect::Insert(self.here(session))),
             Action::AddSwitch | Action::AddFirewall if session.selection().is_empty() => {
                 let is_switch = action == Action::AddSwitch;
@@ -1075,12 +1113,12 @@ impl Tools {
             }
             Action::Paste => {
                 if clipboard.paste(session)? {
-                    return Ok(Effect::Say(texts::pasted()));
+                    return Ok(Effect::Say(texts::pasted(clipboard.left())));
                 }
             }
             Action::Duplicate => {
-                if clipboard::duplicate(session)? {
-                    return Ok(Effect::Say(texts::duplicated()));
+                if let Some(left) = clipboard::duplicate(session)? {
+                    return Ok(Effect::Say(texts::duplicated(left)));
                 }
             }
             Action::Rename => {
@@ -1107,6 +1145,8 @@ impl Tools {
             | Action::ZoomOut
             | Action::ZoomReset
             | Action::Fit
+            | Action::PreviousPage
+            | Action::NextPage
             | Action::Measures
             | Action::Find
             | Action::Cancel

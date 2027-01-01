@@ -1,5 +1,6 @@
 //! Le menu de ce qui est choisi : clic droit, touche Menu ou Maj+F10 (planche 3D).
 
+use crate::also;
 use crate::arrange;
 use crate::bar::{key, menu_frame};
 use crate::sheet::said;
@@ -10,6 +11,7 @@ use kyf_app::Arrange;
 use kyf_app::arrange::devices;
 use kyf_app::details::{self, READ_ONLY};
 use kyf_app::model::ObjectId;
+use kyf_app::page_texts;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::texts;
@@ -31,6 +33,10 @@ pub enum Choice {
     Do(Action),
     /// Ranger les équipements choisis.
     Arrange(Arrange),
+    /// Montrer aussi les équipements choisis sur cette page.
+    Also(also::Page),
+    /// Les retirer de toutes les pages.
+    Erase,
 }
 
 /// Ferme le menu, s'il est ouvert : on vient de toucher au plan.
@@ -66,15 +72,21 @@ impl Menu {
     pub fn show(&mut self, ui: &Ui, palette: &Palette, session: &Session) -> Option<Choice> {
         let opens = std::mem::take(&mut self.opens);
         let mut asked = None;
-        let popup = Popup::new(id(), ui.ctx().clone(), self.at, ui.layer_id())
+        let at = also::held(ui.ctx(), id(), self.at);
+        let popup = Popup::new(id(), ui.ctx().clone(), at, ui.layer_id())
             .kind(PopupKind::Menu)
             .open_memory(opens.then_some(SetOpenCommand::Bool(true)))
             .accessible_name("Menu de ce qui est choisi")
+            .close_behavior(also::closes(ui))
             .gap(0.0)
             .frame(menu_frame(palette));
         let width = if session.changes() { WIDTH } else { READS };
         popup.show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            if let Some(page) = also::inside(ui, palette, session, &self.target, width) {
+                asked = page.map(Choice::Also);
+                return;
+            }
             menu_title(ui, palette, &title(session, &self.target), width);
             let devices = devices(session, &self.target);
             if devices == 0 {
@@ -100,6 +112,11 @@ impl Menu {
                 }
                 menu_rule(ui, palette, width);
             }
+            if devices > 0 && session.changes() {
+                let page = also::line(ui, palette, session, &self.target, width);
+                asked = page.map(Choice::Also).or(asked);
+                menu_rule(ui, palette, width);
+            }
             // Des câbles seuls ne se copient pas.
             let copies: &[Action] = if devices > 0 {
                 &[Action::Copy, Action::Duplicate]
@@ -122,12 +139,27 @@ impl Menu {
                 menu_rule(ui, palette, width);
             }
             let key = key(Action::Delete);
-            let remove = Line::new(Role::MenuItem, "Retirer", width).key(&key).alert();
+            let is_elsewhere = also::is_elsewhere(session, &self.target);
+            let name = if is_elsewhere {
+                page_texts::LEAVE
+            } else {
+                "Retirer"
+            };
+            let remove = Line::new(Role::MenuItem, name, width).key(&key).alert();
             if allowed(remove, Action::Delete, session)
                 .show(ui, palette)
                 .clicked()
             {
                 asked = Some(Choice::Do(Action::Delete));
+            }
+            if is_elsewhere {
+                let erase = Line::new(Role::MenuItem, page_texts::ERASE, width).alert();
+                if allowed(erase, Action::Delete, session)
+                    .show(ui, palette)
+                    .clicked()
+                {
+                    asked = Some(Choice::Erase);
+                }
             }
             if !session.changes() {
                 said(ui, palette, READ_ONLY, width, Some(Glyph::Lock));

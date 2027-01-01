@@ -5,6 +5,7 @@ use crate::arrange;
 use crate::band;
 use crate::cables;
 use crate::display;
+use crate::pages::{self, Tag};
 use crate::strip::HEIGHT as TABS;
 use crate::theme::Palette;
 use crate::views;
@@ -13,7 +14,8 @@ use crate::widgets::{
     strip_width,
 };
 use eframe::egui::{
-    self, Align2, PointerButton, Popup, Response, Stroke, Theme, ThemePreference, Ui, accesskit::Role, vec2,
+    self, Align2, PointerButton, Popup, PopupCloseBehavior, Response, Stroke, Theme, ThemePreference, Ui,
+    accesskit::Role, vec2,
 };
 use kyf_app::arrange::NAME as ARRANGE;
 use kyf_app::details::READ_ONLY;
@@ -81,6 +83,8 @@ pub enum Ask {
     Cable(Option<Medium>),
     /// La liste des câbles s'ouvre : le menu des ports d'un câble branché lui laisse la place.
     Cables,
+    /// Ouvrir la liste des pages, ou la fermer.
+    Pages,
     /// Régler ce que montre le plan.
     View(ViewSetting),
     /// Ouvrir la revue, ou la fermer.
@@ -109,6 +113,8 @@ enum Does {
     Views,
     /// Prendre un câble, dans le menu des câbles.
     Cables,
+    /// Les pages.
+    Pages,
     /// Ce que montre le plan.
     View,
     /// Ranger les équipements choisis.
@@ -151,6 +157,10 @@ pub struct State<'a> {
     pub types: bool,
     /// La légende se montre.
     pub legend: bool,
+    /// La liste des pages est ouverte.
+    pub pages: bool,
+    /// Elle vient de se fermer au clavier : il revient à son bouton.
+    pub leaves_pages: bool,
 }
 
 /// La disposition des barres dans cette fenêtre.
@@ -158,6 +168,10 @@ pub struct State<'a> {
 pub struct Bars {
     /// Largeur de la liste des vues. `None` : les commandes n'ont pas la place, et passent sous « ··· ».
     view: Option<f32>,
+    /// Largeur du nom de la page, au plus.
+    page: f32,
+    /// La largeur de l'îlot du haut, à gauche.
+    steps: f32,
     bottom: Tier,
     /// Hauteur du bandeau, s'il y en a un.
     banner: Option<f32>,
@@ -204,13 +218,13 @@ fn width(ui: &Ui, slots: &[Slot<'_>]) -> f32 {
 }
 
 /// L'îlot du haut, à gauche.
-fn steps(can_undo: bool, can_redo: bool) -> Vec<Slot<'static>> {
+fn steps(can_undo: bool, can_redo: bool, page: &Tag) -> Vec<Slot<'_>> {
     let step = |action, glyph, on| Some((tool(action, glyph).enabled(on), Does::Do(action)));
     vec![
         step(Action::Undo, Glyph::Undo, can_undo),
         step(Action::Redo, Glyph::Redo, can_redo),
         None,
-        soon(soon_list("Page 1 sur 1").shows("Page 1  1/1")),
+        Some((page.button(), Does::Pages)),
     ]
 }
 
@@ -220,7 +234,10 @@ fn commands<'a>(view: f32, reviews: bool, (name, shown): (&'a str, &'a str)) -> 
     vec![
         Some((soon_list(name).shows(shown).width(view), Does::Views)),
         Some((review, Does::Review)),
-        soon(Button::text("Présenter", Look::Bare)),
+        Some((
+            Button::text("Présenter", Look::Bare).tip("Présenter (P)"),
+            Does::Do(Action::Present),
+        )),
         Some((Button::text(EXPORT, Look::Bare), Does::Export)),
     ]
 }
@@ -307,8 +324,9 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
 }
 
 impl Bars {
-    /// Choisit la disposition pour cette largeur.
-    pub fn new(ui: &Ui) -> Self {
+    /// Choisit la disposition pour cette largeur. Trop étroite, elle raccourcit d'abord le nom de la page ; les commandes du haut ne passent
+    /// sous « ··· » qu'ensuite.
+    pub fn new(ui: &Ui, session: &Session) -> Self {
         let whole = ui.max_rect().width();
         let room = whole - 2.0 * EDGE;
         let widest = match whole {
@@ -320,13 +338,23 @@ impl Bars {
             let all = [Tier::Large, Tier::Medium, Tier::Narrow];
             all.into_iter().filter(move |tier| *tier <= widest)
         };
-        let left = width(ui, &steps(true, true));
-        let fits_beside = |view: &f32| left + BETWEEN + width(ui, &commands(*view, false, ("", ""))) <= room;
+        let name = pages::natural(ui, session);
+        let left = width(ui, &steps(true, true, &Tag::new(ui, session, name)));
+        let over = |view: f32| left + BETWEEN + width(ui, &commands(view, false, ("", ""))) - room;
         let views = [(VIEW.1, Tier::Large), (VIEW.0, Tier::Narrow)];
         let views = views.into_iter().filter(|(_, least)| widest >= *least);
-        let view = views.map(|(view, _)| view).find(fits_beside);
+        let view = views.map(|(view, _)| view).find(|view| over(*view) <= 0.0);
+        let short = (name - over(VIEW.0).max(0.0)).floor();
+        let view = view.or_else(|| (short >= pages::NAME.1).then_some(VIEW.0));
+        let page = if view.is_some() {
+            short
+        } else {
+            (name - (left - room).max(0.0)).floor()
+        };
         Self {
             view,
+            page,
+            steps: width(ui, &steps(true, true, &Tag::new(ui, session, page))),
             bottom: tiers()
                 .find(|tier| tier.needs(ui) <= room)
                 .unwrap_or(Tier::Narrow),
@@ -394,8 +422,7 @@ impl Bars {
     /// Le bord droit de l'îlot de gauche et le bord gauche de celui de droite. `None` : il n'y a rien à droite.
     pub fn between(&self, ui: &Ui) -> Option<(f32, f32)> {
         let right = width(ui, &commands(self.view?, false, ("", "")));
-        let left = EDGE + width(ui, &steps(true, true));
-        Some((left, ui.max_rect().width() - EDGE - right))
+        Some((EDGE + self.steps, ui.max_rect().width() - EDGE - right))
     }
 
     /// Vrai si la barre du bas a la place d'aller à côté du tiroir.
@@ -456,7 +483,8 @@ impl Bars {
     pub fn show(&self, ui: &Ui, palette: &Palette, state: &State<'_>) -> Vec<Ask> {
         let mut asks = Vec::new();
         let session = state.session;
-        let left = steps(session.can_undo() || state.types, session.can_redo());
+        let page = Tag::new(ui, session, self.page);
+        let left = steps(session.can_undo() || state.types, session.can_redo(), &page);
         let anchor = Align2::LEFT_TOP;
         self.island(
             ui,
@@ -521,6 +549,10 @@ impl Bars {
                         Does::Arrange => Some(arrange::is_open(ui.ctx())),
                         _ => None,
                     };
+                    let button = match does {
+                        Does::Pages => button.held(state.pages).expands(state.pages),
+                        _ => button,
+                    };
                     let button = match is_open {
                         Some(true) => button.open(true).expands(true).framed(),
                         Some(false) => button.open(false).expands(false),
@@ -552,6 +584,14 @@ impl Bars {
                                 asks.push(Ask::Review);
                             }
                             if state.leaves_review {
+                                response.request_focus();
+                            }
+                        }
+                        Does::Pages => {
+                            if response.clicked() {
+                                asks.push(Ask::Pages);
+                            }
+                            if state.leaves_pages {
                                 response.request_focus();
                             }
                         }
@@ -608,9 +648,7 @@ pub fn top_menu(
         if Line::new(Role::MenuItem, name, MENU).show(ui, palette).clicked() {
             asks.push(Ask::Review);
         }
-        Line::new(Role::MenuItem, "Présenter", MENU)
-            .soon()
-            .show(ui, palette);
+        entry(ui, palette, Action::Present, asks);
         let export = Line::new(Role::MenuItem, EXPORT, MENU);
         if export.show(ui, palette).clicked() {
             asks.push(Ask::Export);
@@ -700,7 +738,19 @@ fn bottom_menu(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) -> Option<(L
 }
 
 pub fn drop_down(button: &Response, palette: &Palette, name: &str, content: impl FnOnce(&mut Ui)) {
+    drop_down_until(button, palette, name, PopupCloseBehavior::CloseOnClick, content);
+}
+
+/// La même chose, en disant quel clic le ferme.
+pub fn drop_down_until(
+    button: &Response,
+    palette: &Palette,
+    name: &str,
+    closes: PopupCloseBehavior,
+    content: impl FnOnce(&mut Ui),
+) {
     Popup::menu(button)
+        .close_behavior(closes)
         .anchor(button.rect.expand(ISLAND_PAD))
         .accessible_name(name)
         .gap(3.0)

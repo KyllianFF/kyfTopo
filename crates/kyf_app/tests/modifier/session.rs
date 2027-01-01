@@ -40,7 +40,7 @@ pub fn settle(session: &mut Session) {
         assert!(session.receive(draft.compute()));
     }
     assert!(session.draft().is_none() && session.live().is_none());
-    assert_eq!(session.document(), &**session.plan().document());
+    assert_eq!(session.sheet(), session.plan().document());
 }
 
 /// Tout ce qui se dessine, et ce que chaque élément représente.
@@ -57,6 +57,10 @@ fn name(session: &Session, target: Target) -> ObjectId {
     let document = session.plan().document();
     match target {
         Target::Device(rank) => document.devices()[rank].id.clone(),
+        Target::Exit(rank) => {
+            let beyond = document.beyond().unwrap();
+            beyond.document.links()[beyond.leads[rank].links[0]].id.clone()
+        }
         Target::Cable(rank) => document.links()[rank].id.clone(),
         Target::Cables(_) => ObjectId::new(SEVERAL),
     }

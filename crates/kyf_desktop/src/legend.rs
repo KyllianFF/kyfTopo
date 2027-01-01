@@ -3,6 +3,7 @@
 
 use crate::bar::EDGE;
 use crate::cables::sample;
+use crate::canvas::signs;
 use crate::ports::is_low;
 use crate::theme::{self, Palette, RADIUS_TOUCH, TEXT, regular, strong};
 use crate::widgets::{Button, Look, clip_node, faint, focus_ring, island, menu_rule, scroll_style, written};
@@ -10,6 +11,7 @@ use eframe::egui::{
     self, Align2, CornerRadius, EventFilter, Key, Modifiers, PointerButton, Rect, Response, ScrollArea,
     Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
+use kyf_app::details;
 use kyf_app::legend::{self as words, Carried, Legend};
 use kyf_app::plan::Version;
 use kyf_app::session::Session;
@@ -102,9 +104,9 @@ impl Panel {
         if !self.is_on {
             return;
         }
-        let version = session.version();
+        let version = session.seen();
         if self.known.as_ref().map(|(known, _)| *known) != Some(version) {
-            self.known = Some((version, Legend::of(session.document())));
+            self.known = Some((version, Legend::of(session.sheet())));
         }
         let Some((_, legend)) = self.known.take() else {
             return;
@@ -201,7 +203,7 @@ impl Panel {
 
     fn content(&mut self, ui: &mut Ui, palette: &Palette, legend: &Legend) {
         let width = ui.available_width();
-        if legend.media.is_empty() {
+        if legend.media.is_empty() && legend.statuses.is_empty() {
             row(ui, palette, words::EMPTY, (width, SIGN.0), |_, _| {});
         }
         let shown: Vec<&Carried> = if self.is_whole {
@@ -242,6 +244,21 @@ impl Panel {
             row(ui, palette, name, (width, left), |ui, rect| {
                 tag(ui, palette, rect, letter, None)
             });
+        }
+        if !legend.statuses.is_empty() && !legend.media.is_empty() {
+            menu_rule(ui, palette, width);
+        }
+        for status in &legend.statuses {
+            row(
+                ui,
+                palette,
+                details::status_name(*status),
+                (width, left),
+                |ui, rect| {
+                    let at = pos2(rect.left() + SIGN.0 + SIGN.1 / 2.0, rect.center().y);
+                    signs::paint(ui.painter(), palette, palette.ink, at, *status);
+                },
+            );
         }
     }
 

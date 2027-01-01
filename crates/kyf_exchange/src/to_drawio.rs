@@ -56,7 +56,8 @@ pub enum Loss {
     AddressOff,
     /// Bouts de câble dont le schéma ne montre pas le port.
     PortOff,
-    /// Bouts de câble dont le schéma ne montre pas les VLAN, ou pas tous : une étiquette trop longue est coupée.
+    /// Bouts de câble dont le schéma ne montre pas les VLAN, ou pas tous : une étiquette trop longue est coupée. Et VLAN d'une légende que
+    /// le fichier n'a pas.
     VlanOff,
     /// Bouts de câble dont le schéma montre les VLAN, mais pas le mode.
     ModeOff,
@@ -92,7 +93,7 @@ pub enum Loss {
     Dash,
     /// Titre coupé : une page de Visio n'a que 31 caractères pour son nom.
     Title,
-    /// VLAN absents de la légende : un autre a le même numéro, ou elle n'est pas demandée.
+    /// VLAN absents de la légende : un autre a le même numéro.
     Vlan,
 }
 
