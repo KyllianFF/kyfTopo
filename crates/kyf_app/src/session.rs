@@ -8,6 +8,7 @@ mod change;
 mod clear;
 mod follow;
 mod keyboard;
+mod onlooker;
 mod selection;
 
 pub use beside::Beside;
@@ -219,13 +220,18 @@ impl Session {
 
     /// Une session qui commence par ce plan.
     fn showing(plan: Plan) -> Self {
+        Self::with_plan(Arc::new(plan))
+    }
+
+    /// La même, avec un plan qu'une autre montre peut-être aussi.
+    fn with_plan(plan: Arc<Plan>) -> Self {
         let (version, document) = (plan.version(), Arc::clone(plan.document()));
         Self {
             kept_as: Some(Arc::clone(&document)),
             document,
             version,
             memory: Arc::clone(&plan.memory),
-            plan: Arc::new(plan),
+            plan,
             kept: Arc::default(),
             original: None,
             whole: None,

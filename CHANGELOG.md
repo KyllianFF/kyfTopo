@@ -102,6 +102,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - L'onglet « Ports » montre les agrégats : leur nom et leurs ports se changent, et ils se défont.
 - « VLAN du schéma… » : déclarer, nommer, colorer et retirer les VLAN, depuis un câble ou un port. Ceux qu'un câble porte sans être déclarés y sont listés, et se déclarent d'un geste.
 - « Voir où il passe », dans « VLAN du schéma… », montre un VLAN sur le plan ; le menu des vues ouvre cette liste. Le VLAN voix y compte.
+- « Présenter » (touche P) montre le plan seul, en plein écran, page après page. Échap rend la fenêtre comme avant. Pendant ce temps rien ne se modifie, et l'enregistrement continue.
+- En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
 
 ### Corrigé
 

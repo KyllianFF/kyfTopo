@@ -125,7 +125,8 @@ impl Mask {
 
     fn address_field(&mut self, text: &mut String, max: usize) {
         if self.hidden.addresses && !plain(text).is_empty() {
-            *text = Stand::Address(self.address(text)).text();
+            let rank = self.address(text);
+            *text = self.written(Stand::Address(rank));
         } else {
             self.free(text, max);
         }
