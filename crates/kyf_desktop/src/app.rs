@@ -1,5 +1,6 @@
 //! L'application : les schémas ouverts, le plan, ses barres, et le panneau « Mesures ».
 
+mod cable;
 mod files;
 mod home;
 mod past;
@@ -909,6 +910,9 @@ impl App {
     fn leave_swap(&mut self, ui: &Ui, link: &ObjectId, side: Side) {
         let rings = self.ports.rings();
         self.ports.close();
+        if self.properties.back_to_port(link, side) {
+            return;
+        }
         if !self.cable_bar.take_keyboard(ui, (link, side), rings) && self.session().link(link).is_some() {
             self.session_mut().hold(link);
             self.canvas.take_keyboard(ui, link);
@@ -961,6 +965,7 @@ impl App {
                 ctx.request_repaint();
             }
             Effect::Window(Action::Properties) => self.open_properties(ui, bars),
+            Effect::Window(Action::Bundle) => self.ask_to_unite(ui, bars),
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
             Effect::Window(Action::Find) => self.find(ctx, ""),
             Effect::Window(Action::Measures) if self.asks() => {}

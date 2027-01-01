@@ -1,8 +1,12 @@
 //! Des suites de réglages au hasard, à graine fixe, mêlés à des suppressions et des copies.
 
 use crate::{id, list, office, speed, vlan};
-use kyf_edit::{Command, DeviceSetting, History, Ids, LinkSetting, PortSetting, VlanSetting, plan};
-use kyf_model::{CableShape, DeviceSize, Document, ObjectId, PortMode};
+use kyf_edit::{
+    BundleEnd, Command, DeviceSetting, History, Ids, LinkSetting, PortSetting, VlanSetting, bundle_ends,
+    plan, vlan_owner,
+};
+use kyf_model::{CableShape, DeviceSize, Document, Interface, ObjectId, PortMode, PortVlans};
+use std::collections::HashSet;
 
 /// Un tirage simple, toujours le même pour une même graine.
 pub(crate) struct Dice(pub(crate) u64);
@@ -51,7 +55,50 @@ impl Dice {
         }
     }
 
+    /// Un agrégat, parfois absent.
+    fn bundle(&mut self, document: &Document) -> ObjectId {
+        let all = document.aggregates();
+        let one = all.get(self.roll(all.len() * 8 + 1) / 8);
+        one.map_or(id("absent"), |one| one.id.clone())
+    }
+
+    fn ports(&mut self) -> Vec<ObjectId> {
+        (0..self.roll(5)).map(|_| self.port()).collect()
+    }
+
+    /// Réunir, renommer, changer les ports, défaire.
+    fn bundling(&mut self, document: &Document) -> Command {
+        let bundle = self.bundle(document);
+        let name = self.one(&["Po1", "po1", "Po2", "", "LAG"]).to_owned();
+        match self.roll(5) {
+            0 => {
+                let chosen = self.objects(document);
+                match bundle_ends(document, &chosen.iter().collect()) {
+                    Ok(ends) => Command::Bundle { ends: ends.into() },
+                    Err(_) => Command::Unbundle { bundle },
+                }
+            }
+            1 | 2 => Command::Bundle {
+                ends: (0..=self.roll(2))
+                    .map(|_| BundleEnd {
+                        device: self.device(document),
+                        ports: self.ports(),
+                        name: name.clone(),
+                    })
+                    .collect(),
+            },
+            3 => Command::SetMembers {
+                bundle,
+                ports: self.ports(),
+            },
+            _ => Command::RenameBundle { bundle, name },
+        }
+    }
+
     fn command(&mut self, document: &Document) -> Command {
+        if self.roll(4) == 0 {
+            return self.bundling(document);
+        }
         let device = self.device(document);
         let objects = self.objects(document);
         let texts = ["", "10.0.0.1/24", " DHCP ", "\u{202e}", "é", &"n".repeat(81)];
@@ -182,4 +229,79 @@ fn des_reglages_au_hasard_s_annulent_et_se_retablissent() {
         steps > 1_500 && refusals > 500 && idle > 500,
         "{steps} {refusals} {idle}"
     );
+}
+
+/// Les VLAN que le plan montre sur un port : ceux de son agrégat, s'il en suit un.
+fn shown(document: &Document, device: &ObjectId, port: &Interface) -> Option<PortVlans> {
+    let owner = vlan_owner(document, device, &port.id);
+    owner.map_or_else(|| port.vlans.clone(), |owner| owner.vlans.clone())
+}
+
+/// Un agrégat fait par l'application a au moins deux ports, tous à lui seul, et un nom qui n'est qu'à lui. Le défaire ne change pas un
+/// VLAN du plan.
+#[test]
+fn des_agregats_au_hasard_restent_justes() {
+    let mut dice = Dice(0xa66);
+    let (mut made, mut undone, mut moved, mut refusals) = (0, 0, 0, 0);
+    for round in 0..60 {
+        // Aucun agrégat au départ : ceux d'un vieux fichier peuvent être faux.
+        let mut document = office().with_aggregates(Vec::new()).unwrap();
+        let mut draw = Ids::seeded(round);
+        for _ in 0..150 {
+            let command = match dice.roll(3) {
+                0 => {
+                    let objects = dice.objects(&document);
+                    let setting = dice.vlans();
+                    Command::SetLinkVlans { objects, setting }
+                }
+                1 if !document.aggregates().is_empty() && dice.roll(3) == 0 => {
+                    let bundle = dice.bundle(&document);
+                    Command::Unbundle { bundle }
+                }
+                _ => dice.bundling(&document),
+            };
+            let Ok(planned) = plan(&document, &command, &mut draw) else {
+                refusals += 1;
+                continue;
+            };
+            let next = document.apply(&planned.patch).unwrap();
+            assert_eq!(next.apply(&planned.patch.reversed()).unwrap(), document);
+            let mut seen = HashSet::new();
+            let mut names = HashSet::new();
+            for one in next.aggregates() {
+                let ports = &next.device(&one.device).unwrap().interfaces;
+                assert!(one.members.len() >= 2, "{command:?}");
+                assert!(
+                    names.insert((&one.device, one.name.to_lowercase())),
+                    "{command:?}"
+                );
+                for member in &one.members {
+                    let port = ports.iter().find(|port| port.id == *member).unwrap();
+                    assert_eq!(port.vlans, None, "{command:?}");
+                    assert!(seen.insert((&one.device, member)), "{command:?}");
+                }
+            }
+            // Ce qui sort d'un agrégat garde ce que le plan montrait ; le reste n'a pas bougé.
+            let pairs = document.devices().iter().zip(next.devices());
+            for (before, after) in pairs {
+                for (old, new) in before.interfaces.iter().zip(&after.interfaces) {
+                    let is_in = vlan_owner(&next, &after.id, &new.id).is_some();
+                    let is_set = matches!(command, Command::SetLinkVlans { .. });
+                    if !is_set && !is_in {
+                        let (old, new) = (shown(&document, &before.id, old), shown(&next, &after.id, new));
+                        assert_eq!(old, new, "{command:?}");
+                    }
+                }
+            }
+            match command {
+                Command::Bundle { .. } => made += 1,
+                Command::Unbundle { .. } => undone += 1,
+                Command::SetMembers { .. } => moved += usize::from(!planned.patch.is_empty()),
+                _ => {}
+            }
+            document = next;
+        }
+    }
+    let counts = [made, undone, moved, refusals];
+    assert!(counts.iter().all(|count| *count > 25), "{counts:?}");
 }

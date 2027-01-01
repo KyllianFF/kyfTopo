@@ -160,6 +160,20 @@ fn bring(window: &mut Window, name: &str) {
 }
 
 /// Coche ce port dans la liste.
+/// Remonte en haut du tiroir, où est la façade.
+fn to_top(window: &mut Window) {
+    let drawer = area(window, DRAWER);
+    window.event(Event::PointerMoved(drawer.center()));
+    window.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 4000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    });
+    settle(window);
+}
+
 fn check(window: &mut Window, name: &str) {
     bring(window, name);
     let place = row(window, name).left_center() + vec2(8.0, 0.0);
@@ -619,6 +633,7 @@ fn les_ports_choisis_se_reglent_ensemble() {
     ports(&mut window, "SW-Core");
     check(&mut window, "1/6");
     // Une case de la façade choisit aussi.
+    to_top(&mut window);
     let place = cell(&window, "1/7").center();
     press_at(&mut window, place);
     assert!(shown(&window, "2 ports choisis"));
@@ -754,6 +769,7 @@ fn le_filtre_garde_les_ports_choisis_et_le_dit() {
     letters(&mut window, "fw");
     settle(&mut window);
     assert!(shown(&window, "1 port choisi, 1 hors du filtre"));
+    to_top(&mut window);
     let rows = || ["1/1", "1/2", "1/3", "1/6"].map(|name| options(&window, name).len());
     assert_eq!(rows(), [2, 2, 1, 1], "la façade, elle, montre tout");
     let all = window

@@ -6,6 +6,7 @@
 mod add;
 mod arrange;
 mod attach;
+mod bundle;
 mod connect;
 mod delete;
 mod device;
@@ -22,6 +23,10 @@ mod view;
 pub use add::{free_place, free_place_in};
 pub use arrange::{Arrange, side};
 pub use attach::{Junction, junction};
+pub use bundle::{
+    BundleEnd, MIN_MEMBERS, MemberChoice, bundle_ends, bundle_ports, far_end, free_bundle_name,
+    member_choices,
+};
 pub use connect::{Plug, PlugPort, free_name};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
@@ -29,14 +34,14 @@ pub use kyf_model::Counted;
 pub use paste::Clip;
 pub use port::{port_use, vlan_owner};
 pub use ports::{
-    PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, ports,
+    PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, port_of, ports,
     reconnect_ports,
 };
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Color, Device, DeviceSize, Document, LabelSettings, MAX_NAME, MAX_SHORT_TEXT, Medium,
-    ObjectId, Patch, PortMode, Position, Speed, VlanId, VlanList,
+    CableShape, Color, Device, DeviceSize, Document, LabelSettings, MAX_MEMBERS, MAX_NAME, MAX_SHORT_TEXT,
+    Medium, ObjectId, Patch, PortMode, Position, Speed, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -208,6 +213,31 @@ pub enum Command {
         objects: Vec<ObjectId>,
         /// Le réglage.
         setting: VlanSetting,
+    },
+    /// Réunit des ports en agrégat, à un bout ou à plusieurs, d'un seul pas. Leurs câbles restent. L'agrégat prend les VLAN du premier
+    /// de ses ports qui en a, et ils n'en gardent aucun.
+    Bundle {
+        /// Les agrégats à faire : voir [`bundle_ends`], [`bundle_ports`] et [`far_end`].
+        ends: Vec<BundleEnd>,
+    },
+    /// Change le nom d'un agrégat. Deux agrégats d'un équipement n'ont pas le même.
+    RenameBundle {
+        /// L'agrégat.
+        bundle: ObjectId,
+        /// Le nom voulu. Il est mis sur une ligne, sans signe invisible.
+        name: String,
+    },
+    /// Change les ports d'un agrégat. Un port qui entre perd ses VLAN, un port qui sort prend ceux de l'agrégat.
+    SetMembers {
+        /// L'agrégat.
+        bundle: ObjectId,
+        /// Tous ses ports.
+        ports: Vec<ObjectId>,
+    },
+    /// Défait un agrégat : ses VLAN s'écrivent sur ses ports, qui gardent leurs câbles.
+    Unbundle {
+        /// L'agrégat.
+        bundle: ObjectId,
     },
     /// Règle le plan entier, d'un seul pas.
     SetView(ViewSetting),
@@ -413,6 +443,37 @@ pub enum Refusal {
         /// À quel bout.
         side: Side,
     },
+    /// Le port est déjà dans un agrégat.
+    InBundle {
+        /// Son nom.
+        port: String,
+        /// Le nom de l'agrégat.
+        bundle: String,
+    },
+    /// Un agrégat a [`MIN_MEMBERS`] ports au moins.
+    TooFewMembers,
+    /// Un agrégat a [`kyf_model::MAX_MEMBERS`] ports au plus.
+    TooManyMembers,
+    /// Un agrégat doit avoir un nom.
+    EmptyBundleName,
+    /// Le nom d'un agrégat dépasse [`MAX_SHORT_TEXT`] caractères.
+    BundleNameTooLong,
+    /// L'équipement a déjà un agrégat de ce nom.
+    BundleNameTaken {
+        /// Le nom de l'équipement.
+        device: String,
+        /// Le nom voulu.
+        name: String,
+    },
+    /// Ce port n'entre dans aucun agrégat.
+    NotBundled {
+        /// Son nom.
+        port: String,
+        /// Pourquoi.
+        block: PortBlock,
+    },
+    /// Des câbles à réunir ne relient pas les deux mêmes équipements.
+    LinksApart,
     /// Trop peu d'équipements choisis pour les ranger.
     TooFew {
         /// Combien il en faut, au moins.
@@ -471,6 +532,14 @@ impl Refusal {
             Self::LockedBetween { .. } => "EDT-028",
             Self::PortInUse { .. } => "EDT-029",
             Self::VlanNameTooLong => "EDT-030",
+            Self::InBundle { .. } => "EDT-031",
+            Self::TooFewMembers => "EDT-032",
+            Self::TooManyMembers => "EDT-033",
+            Self::EmptyBundleName => "EDT-034",
+            Self::BundleNameTooLong => "EDT-035",
+            Self::BundleNameTaken { .. } => "EDT-036",
+            Self::NotBundled { .. } => "EDT-037",
+            Self::LinksApart => "EDT-038",
         }
     }
 }
@@ -534,6 +603,28 @@ impl fmt::Display for Refusal {
                 };
                 write!(f, "{} : port {port}, retenu par {why}", self.code())
             }
+            Self::InBundle { port, bundle } => {
+                write!(f, "{} : port {port}, déjà dans l'agrégat {bundle}", self.code())
+            }
+            Self::TooFewMembers => write!(f, "{} : agrégat de moins de {MIN_MEMBERS} ports", self.code()),
+            Self::TooManyMembers => {
+                write!(f, "{} : agrégat de plus de {MAX_MEMBERS} ports", self.code())
+            }
+            Self::EmptyBundleName => write!(f, "{} : nom d'agrégat vide", self.code()),
+            Self::BundleNameTooLong => {
+                write!(
+                    f,
+                    "{} : nom d'agrégat de plus de {MAX_SHORT_TEXT} caractères",
+                    self.code()
+                )
+            }
+            Self::BundleNameTaken { device, name } => {
+                write!(f, "{} : {device} a déjà un agrégat {name}", self.code())
+            }
+            Self::NotBundled { port, .. } => {
+                write!(f, "{} : port {port}, hors de tout agrégat", self.code())
+            }
+            Self::LinksApart => write!(f, "{} : câbles entre des équipements différents", self.code()),
             Self::VlanNameTooLong => {
                 write!(
                     f,
@@ -597,6 +688,10 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::AddPort { device } => port::add(document, device, ids),
         Command::RemovePort { device, port } => port::remove(document, device, port),
         Command::DeclareVlan { number, name, color } => view::declare(document, *number, name, *color, ids),
+        Command::Bundle { ends } => bundle::create(document, ends, ids),
+        Command::RenameBundle { bundle, name } => bundle::rename(document, bundle, name),
+        Command::SetMembers { bundle, ports } => bundle::set_members(document, bundle, ports),
+        Command::Unbundle { bundle } => bundle::undo(document, bundle),
         Command::SetLinkVlans { objects, setting } => {
             port::set_link_vlans(document, &chosen(document, objects)?, setting)
         }

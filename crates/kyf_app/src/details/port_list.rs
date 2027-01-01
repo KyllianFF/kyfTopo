@@ -310,6 +310,15 @@ fn written(vlans: &PortVlans) -> String {
     }
 }
 
+/// La même chose, chaque VLAN avec sa lettre comme sur le plan : « U 10 », « T 10,20 ».
+pub(super) fn signed(vlans: &PortVlans) -> String {
+    match (vlans.untagged, tagged(vlans)) {
+        (Some(untagged), None) => format!("U {untagged}"),
+        (None, Some(tagged)) => format!("T {tagged}"),
+        _ => written(vlans),
+    }
+}
+
 /// Le premier et le dernier numéro de chaque morceau de ce qui compte.
 fn ranges(vlans: &PortVlans) -> Vec<(u16, u16)> {
     let own = vlans.untagged.map(|own| (own.number(), own.number()));
@@ -441,6 +450,18 @@ pub(super) fn stays(by: &PortUse) -> String {
             name => format!("Il est dans l'agrégat {name} : il ne se retire pas."),
         },
     }
+}
+
+/// Les morceaux d'une liste, sans ceux qui disent « tous ».
+pub(super) fn named_ranges(list: &VlanList) -> Vec<(u16, u16)> {
+    let vlans = PortVlans {
+        mode: PortMode::Trunk,
+        untagged: None,
+        tagged: Some(list.clone()),
+    };
+    let mut ranges = ranges(&vlans);
+    ranges.retain(|(first, last)| !(*first <= 2 && *last >= 1_001));
+    ranges
 }
 
 /// Une liste qui dit « tous » ne nomme aucun VLAN : rien n'est à déclarer.

@@ -4,6 +4,7 @@
 //! [`crate::session::Session::version`] ne changent pas.
 
 mod aggregate;
+mod bundle;
 mod cable;
 mod device;
 mod port_list;
@@ -11,7 +12,14 @@ mod ports;
 mod typed;
 
 pub use aggregate::port_notes;
-pub use cable::{CableDetails, CableEnd, CableVlans, PortSpeed, Shared, cable};
+pub use bundle::{
+    BUNDLE_NAME, BUNDLES, BundleLine, CableLine, Cables, MEMBERS, Member, NOT_NOW, UNBUNDLE, UNITE,
+    UNITE_NOW, Union, UnionEnd, United, already, bundles, cables, entry_notice, members, turn_member,
+    unbundled, unite_cables, unite_ports, united,
+};
+pub use cable::{
+    CableDetails, CableEnd, CableVlans, NamedVlan, PortSpeed, Shared, WRITES_BOTH, cable, more_vlans,
+};
 pub use device::{DeviceDetails, PortAddress, address_doubt, device};
 pub use port_list::{
     ABSENT, ACCESS_EXAMPLE, ACCESS_FOR, ADD_PORT, ALL_PORTS, COLOR, COLORS, COLUMNS, DECLARE, DISABLE,
@@ -52,6 +60,14 @@ pub const MODES: [(Option<PortMode>, &str); 4] = [
     (Some(PortMode::Hybrid), "Hybride"),
 ];
 
+/// Le titre du tiroir d'un câble.
+pub const CABLE: &str = "Câble";
+/// Le bouton « ··· » de ce tiroir.
+pub const CABLE_ACTIONS: &str = "Actions sur le câble";
+/// À la place d'un port, à un bout qui n'en a pas.
+pub const CHOOSE_PORT: &str = "Choisir…";
+/// La rubrique des VLAN d'un câble.
+pub const VLANS: &str = "VLAN";
 /// Le choix de la taille.
 pub const SIZE: &str = "Taille sur le plan";
 /// Le choix de la forme.
@@ -162,7 +178,7 @@ pub fn refusal(refusal: &Refusal) -> Option<String> {
         Refusal::NoPort { .. } => NO_PORT.to_owned(),
         Refusal::PortInUse { by, .. } => port_list::stays(by),
         Refusal::VlanNameTooLong => format!("Un nom de VLAN a {MAX_SHORT_TEXT} caractères au plus."),
-        _ => return None,
+        other => return bundle::refusal(other),
     })
 }
 

@@ -123,6 +123,10 @@ pub enum Glyph {
     Both,
     /// Sur une même ligne.
     AlignRow,
+    /// Réunir plusieurs objets.
+    Group,
+    /// Un agrégat : deux câbles dans un anneau.
+    Bundle,
     /// Sur une même colonne.
     AlignColumn,
     /// À écarts égaux.
@@ -398,6 +402,20 @@ impl Glyph {
             }
             Self::Next => line(&[(9.5, 6.0), (15.5, 12.0), (9.5, 18.0)]),
             Self::Back => line(&[(14.5, 6.0), (8.5, 12.0), (14.5, 18.0)]),
+            Self::Group => {
+                line(&[(3.0, 7.0), (3.0, 3.0), (7.0, 3.0)]);
+                line(&[(17.0, 3.0), (21.0, 3.0), (21.0, 7.0)]);
+                line(&[(21.0, 17.0), (21.0, 21.0), (17.0, 21.0)]);
+                line(&[(7.0, 21.0), (3.0, 21.0), (3.0, 17.0)]);
+                boxes(&[(7.0, 7.0, 7.0, 5.0), (10.0, 12.0, 7.0, 5.0)]);
+            }
+            Self::Bundle => {
+                line(&[(0.0, 8.5), (7.5, 8.5)]);
+                line(&[(0.0, 15.5), (7.5, 15.5)]);
+                line(&[(16.5, 8.5), (24.0, 8.5)]);
+                line(&[(16.5, 15.5), (24.0, 15.5)]);
+                trace(&mut arc(0.0, 0.0, 1.0, 0.0, 360.0).map(|(x, y)| (12.0 + 4.5 * x, 12.0 + 9.0 * y)));
+            }
             Self::Angle => {
                 ring(5.0, 18.5, 2.5);
                 ring(19.0, 5.5, 2.5);
@@ -460,6 +478,7 @@ pub struct Button<'a> {
     rings: bool,
     strong: bool,
     is_open: bool,
+    indent: f32,
 }
 
 impl<'a> Button<'a> {
@@ -482,6 +501,7 @@ impl<'a> Button<'a> {
             rings: true,
             strong: false,
             is_open: false,
+            indent: 0.0,
         }
     }
 
@@ -580,6 +600,12 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Laisse cette place devant son texte, pour un dessin à lui.
+    pub fn indent(mut self, indent: f32) -> Self {
+        self.indent = indent;
+        self
+    }
+
     /// Écrit son texte en gras.
     pub fn strong(mut self) -> Self {
         self.strong = true;
@@ -630,7 +656,7 @@ impl<'a> Button<'a> {
             self.opens_list.then_some(CHEVRON),
         ];
         let count = parts.iter().flatten().count().max(1) as f32;
-        parts.iter().flatten().sum::<f32>() + (count - 1.0) * INNER_GAP
+        self.indent + parts.iter().flatten().sum::<f32>() + (count - 1.0) * INNER_GAP
     }
 
     /// La largeur que prendra le bouton.
@@ -718,6 +744,7 @@ impl<'a> Button<'a> {
         } else {
             rect.center().x - content / 2.0
         };
+        left += self.indent;
         if let Some(glyph) = self.glyph {
             glyph.paint(painter, pos2(left + GLYPH / 2.0, rect.center().y), drawn);
             left += GLYPH + INNER_GAP;

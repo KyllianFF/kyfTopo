@@ -103,6 +103,7 @@ impl Ports {
                 let name = match self.bulk.take()? {
                     Bulk::Access => details::ACCESS_FOR,
                     Bulk::Trunk => details::TRUNK_FOR,
+                    Bulk::Unite => details::UNITE,
                 };
                 Some(Enter::Press(name))
             }
@@ -348,7 +349,8 @@ impl Properties {
         let mut lit = *see.palette;
         // Ses libellés et ses phrases sont sur le fond de la bande.
         (lit.second, lit.surface, lit.ink) = (lit.on_active, lit.active, lit.on_active);
-        lit.warning = lit.on_active;
+        (lit.warning, lit.on_ink) = (lit.on_active, lit.active);
+        self.ports.is_offering = false;
         if self.ports.offers {
             let first = self.ports.chosen().into_iter().next();
             let own = first.and_then(|port| details::port_details(see.session.document(), &key.1, &port));
@@ -359,7 +361,17 @@ impl Properties {
                     session: see.session,
                 };
                 self.offer(ui, &see, key, Some(unknown), asks);
+                self.ports.is_offering = true;
             }
+        }
+        if self.ports.bulk == Some(Bulk::Unite) {
+            let see = See {
+                palette: &lit,
+                work: see.work,
+                session: see.session,
+            };
+            self.unite_ports(ui, &see, key, asks);
+            return;
         }
         let Some(field) = self.bulk_field() else { return };
         let hint = match field {

@@ -103,7 +103,7 @@ pub fn room(document: &Document, new: &[(Counted, usize)]) -> Result<(), Refusal
 }
 
 /// Des objets ajoutés après les `count` premiers.
-fn after<T>(count: usize, objects: Vec<T>) -> Vec<Change<T>> {
+pub fn after<T>(count: usize, objects: Vec<T>) -> Vec<Change<T>> {
     let ranks = count..;
     ranks
         .zip(objects)

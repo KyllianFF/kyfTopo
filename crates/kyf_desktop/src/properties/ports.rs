@@ -63,6 +63,8 @@ const WIDE: f32 = 400.0;
 const BAND: Vec2 = vec2(8.0, 5.0);
 /// La part du tiroir que la bande peut couvrir en restant en haut.
 const MOST_PINNED: f32 = 0.55;
+/// Ce que prend sous elle le champ « En accès » ou « En trunk », ou un VLAN à déclarer.
+const BULK_FIELD: f32 = 61.0;
 
 /// Ce que l'onglet garde d'une image à l'autre, pour un équipement.
 #[derive(Default)]
@@ -89,6 +91,8 @@ pub(super) struct Ports {
     pub(super) is_done: bool,
     /// Les derniers VLAN écrits l'ont été pour les ports choisis : ce qui n'est pas déclaré se dit chez eux.
     pub(super) offers: bool,
+    /// Cette proposition se voit sous la bande.
+    pub(super) is_offering: bool,
     /// La déclaration d'un VLAN.
     pub(super) form: Option<Form>,
     /// L'état du schéma juste après les derniers VLAN écrits : une déclaration s'y joint.
@@ -115,6 +119,8 @@ pub(super) enum Holder {
 pub(super) enum Bulk {
     Access,
     Trunk,
+    /// Les réunir en agrégat : ses champs à lui.
+    Unite,
 }
 
 /// La liste, relue quand le schéma change.
@@ -143,6 +149,8 @@ impl Seen {
 struct Measure {
     text: String,
     fits: bool,
+    /// Vrai si « Réunir en agrégat… » a sa rangée.
+    unites: bool,
     height: f32,
 }
 
@@ -185,6 +193,12 @@ impl Ports {
     pub(super) fn unfold(&mut self, port: ObjectId) {
         self.row = Some(port.clone());
         (self.open, self.reveals) = (Some(port), true);
+    }
+
+    /// Plus aucun port n'est choisi, et la bande se ferme.
+    pub(super) fn uncheck(&mut self) {
+        self.checked.clear();
+        (self.bulk, self.offers) = (None, false);
     }
 
     /// Les ports choisis, dans l'ordre de la liste.
@@ -302,6 +316,7 @@ impl Properties {
         self.ports.holder = Holder::None;
         let count = seen.list.lines.len();
         self.summary(ui, see, &key, &seen.list, asks);
+        self.bundles(ui, see, &key, asks);
         if count == 0 {
             Note::new(Tone::Plain, details::NO_PORTS.to_owned()).show(ui, see.palette);
         } else {
@@ -636,16 +651,32 @@ impl Properties {
         let words = breadth(ui, &text, strong(SMALL));
         let needs = words + needs.iter().sum::<f32>() + 4.0 * BETWEEN + SMALL_HEIGHT + 2.0 * BAND.x;
         let fits = needs <= ui.available_width();
-        let lines = if fits { 1.0 } else { 2.0 };
-        let height = lines * SMALL_HEIGHT + (lines - 1.0) * BETWEEN + 2.0 * BAND.y;
-        Measure { text, fits, height }
+        // La réunion en agrégat a sa rangée : ses raisons s'y lisent, et cocher un port de plus ne bouge pas la liste.
+        let tall = |lines: f32| lines * SMALL_HEIGHT + (lines - 1.0) * BETWEEN + 2.0 * BAND.y;
+        let own = if fits { 1.0 } else { 2.0 };
+        // Dans un tiroir bas, ce qui s'ouvre dessous prend sa place : sinon la bande ne resterait plus sous les yeux.
+        let is_low = tall(own + 1.0) + BULK_FIELD > ui.clip_rect().height() * MOST_PINNED;
+        let has_more = self.ports.is_offering || matches!(self.ports.bulk, Some(Bulk::Access | Bulk::Trunk));
+        let unites = !(is_low && has_more);
+        let height = tall(if unites { own + 1.0 } else { own });
+        Measure {
+            text,
+            fits,
+            unites,
+            height,
+        }
     }
 
     /// Les ports choisis, et ce que l'on peut leur faire.
     fn band(&mut self, ui: &mut Ui, see: &See<'_>, key: &(Work, ObjectId), seen: &Seen, asks: &mut Vec<Ask>) {
         let palette = see.palette;
         let chosen = self.ports.lines_chosen(seen);
-        let Measure { text, fits, height } = self.measure(ui, seen);
+        let Measure {
+            text,
+            fits,
+            unites,
+            height,
+        } = self.measure(ui, seen);
         announce(ui, "ports choisis", ui.cursor().min, &text);
 
         let all_off = chosen.iter().all(|line| line.is_disabled);
@@ -703,7 +734,7 @@ impl Properties {
         let top = if fits {
             inner.top()
         } else {
-            inner.bottom() - SMALL_HEIGHT
+            inner.top() + SMALL_HEIGHT + BETWEEN
         };
         for (rank, ((name, button), width)) in buttons.into_iter().zip(widths).enumerate() {
             let place = Rect::from_min_size(pos2(left, top), vec2(width, SMALL_HEIGHT));
@@ -728,6 +759,11 @@ impl Properties {
                 }));
             }
         }
+        if unites {
+            let line = inner.with_min_y(inner.bottom() - SMALL_HEIGHT);
+            let ports: Vec<ObjectId> = chosen.iter().map(|line| line.id.clone()).collect();
+            self.unite_button(ui, see, key, (ports, line), asks);
+        }
         let more = Rect::from_min_size(
             pos2(inner.left(), head.bottom()),
             vec2(inner.width(), f32::INFINITY),
@@ -749,6 +785,7 @@ impl Properties {
         Some(match self.ports.bulk? {
             Bulk::Access => Entry::PortsAccess(ports()),
             Bulk::Trunk => Entry::PortsTrunk(ports()),
+            Bulk::Unite => return None,
         })
     }
 
@@ -1056,7 +1093,7 @@ impl Properties {
 }
 
 /// Une ligne ou une case qui se touche. Un seul arrêt du clavier pour toute la liste ; un clic n'en fait pas un de plus.
-fn option(ui: &Ui, rect: Rect, id: Id, is_stop: bool) -> Response {
+pub(super) fn option(ui: &Ui, rect: Rect, id: Id, is_stop: bool) -> Response {
     let is_stop = is_stop || ui.memory(|memory| memory.has_focus(id));
     let sense = if is_stop { Sense::click() } else { Sense::CLICK };
     ui.interact(rect, id, sense)
@@ -1076,14 +1113,14 @@ fn named(ui: &Ui, response: &Response, line: &PortLine, is_on: bool, (rank, coun
 }
 
 /// Où mène une touche, depuis une ligne.
-enum Step {
+pub(super) enum Step {
     By(isize),
     First,
     Last,
 }
 
 impl Step {
-    fn from(&self, rank: usize, count: usize) -> usize {
+    pub(super) fn from(&self, rank: usize, count: usize) -> usize {
         let last = count.saturating_sub(1);
         match self {
             Self::By(by) => rank.saturating_add_signed(*by).min(last),
@@ -1094,7 +1131,7 @@ impl Step {
 }
 
 /// Les flèches, Début et Fin, prises à l'objet qui a le clavier. `across` : combien en saute une flèche verticale.
-fn arrows(ui: &Ui, id: Id, across: usize, is_grid: bool) -> Option<Step> {
+pub(super) fn arrows(ui: &Ui, id: Id, across: usize, is_grid: bool) -> Option<Step> {
     if !ui.memory(|memory| memory.has_focus(id)) {
         return None;
     }
@@ -1122,7 +1159,7 @@ fn arrows(ui: &Ui, id: Id, across: usize, is_grid: bool) -> Option<Step> {
 }
 
 /// Une case à cocher au milieu de cette place : cochée, ou un trait si seule une partie l'est. Rend son carré.
-fn check(
+pub(super) fn check(
     ui: &Ui,
     palette: &Palette,
     place: Rect,

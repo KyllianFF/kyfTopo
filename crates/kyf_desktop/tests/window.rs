@@ -37,6 +37,12 @@ mod attach;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/cable.rs"]
+mod cable;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/display.rs"]
 mod display;
 #[allow(

@@ -114,6 +114,9 @@ impl App {
         }
         if let Some(id) = self.session().selected().map(|device| device.id.clone()) {
             self.bring_back(ui, bars, &id);
+        } else if let Some(id) = self.session().only_cables().first().cloned() {
+            // Perdu de vue, le câble revient aussi. En voir une partie suffit.
+            self.session_mut().go_to(Some(&id), bars.insets());
         }
         self.catalog.close();
         self.insert.close();
@@ -183,6 +186,8 @@ impl App {
             work,
             session: self.open.session(),
         };
+        self.properties
+            .set_swap(self.tools.swaps().map(|(link, side)| (link.clone(), side)));
         let asks = self.properties.show(ui, &see);
         for ask in asks {
             ui.ctx().request_repaint();
@@ -194,6 +199,7 @@ impl App {
                 Ask::Write(typed) => _ = self.write(typed, false, ui.ctx()),
                 Ask::Clear(port) => self.clear_address(port, ui.ctx()),
                 Ask::Play(command) => self.play_ports(&command, ui.ctx()),
+                Ask::Deed(deed) => self.do_deed(ui, deed, bars),
                 Ask::Go(id) => {
                     self.keep_field(ui.ctx());
                     self.session_mut().reveal(&id);
@@ -288,8 +294,10 @@ impl App {
     /// Écrit une saisie là où elle a commencé, ou nulle part. `stays` : refusée, elle reste dans son champ. Vrai si elle est écrite.
     pub(super) fn write(&mut self, typed: Typed, stays: bool, ctx: &Context) -> bool {
         ctx.request_repaint();
-        let is_there = self.open.shown() == Some(typed.work)
-            && self.session().document().device(&typed.device).is_some();
+        let session = self.session();
+        let is_known =
+            session.document().device(&typed.device).is_some() || session.link(&typed.device).is_some();
+        let is_there = self.open.shown() == Some(typed.work) && is_known;
         if !is_there {
             self.lose(details::not_kept(&typed.text), typed);
             return false;
@@ -303,6 +311,7 @@ impl App {
             Err(why) => return self.hand_back(typed, why.to_string(), stays),
         };
         let before = self.port_of(&typed);
+        let turns = self.turns_to_trunk(&typed);
         let since = self.properties.since();
         // Un VLAN déclaré part et revient avec ce qui l'a fait déclarer.
         let played = match since.filter(|_| matches!(typed.field, details::Field::NewVlan(..))) {
@@ -313,6 +322,9 @@ impl App {
             Ok(report) => {
                 if report.is_some() {
                     self.after_vlans(&typed, before);
+                    if let Some(text) = turns {
+                        self.properties.tell(typed.work, text.to_owned());
+                    }
                 }
                 let device = self.session().document().device(&typed.device);
                 let renamed = device.filter(|_| report.is_some() && typed.field == details::Field::Name);
@@ -328,6 +340,15 @@ impl App {
             }
             Err(refused) => self.hand_back(typed, texts::refused(&refused).to_string(), stays),
         }
+    }
+
+    /// Ce qu'il faut dire d'un câble dont on écrit les VLAN tagués : ses ports en accès passent en trunk.
+    fn turns_to_trunk(&self, typed: &Typed) -> Option<&'static str> {
+        if typed.field != details::Field::Tagged || one_line(&typed.text).is_empty() {
+            return None;
+        }
+        let own = details::cable(self.session().document(), &typed.device)?;
+        own.vlans?.trunk_notice()
     }
 
     /// Le port dont ce champ écrit une valeur.
@@ -374,6 +395,17 @@ impl App {
                 details::Field::PortSpeed(_) => self.port_of(&typed).map(|port| port.speed),
                 details::Field::PortUntagged(_) => self.port_of(&typed).map(|port| port.untagged),
                 details::Field::PortTagged(_) => self.port_of(&typed).map(|port| port.tagged),
+                details::Field::BundleName(bundle) => {
+                    let mut all = document.aggregates().iter();
+                    all.find(|one| one.id == *bundle).map(|one| one_line(&one.name))
+                }
+                details::Field::Speed | details::Field::Untagged | details::Field::Tagged => {
+                    details::cable(document, &typed.device).and_then(|own| match typed.field {
+                        details::Field::Speed => own.speed.map(|speed| speed.mbits().to_string()),
+                        details::Field::Untagged => own.vlans.map(|vlans| vlans.untagged.text()),
+                        _ => own.vlans.map(|vlans| vlans.tagged.text()),
+                    })
+                }
                 _ => None,
             };
             self.properties.refuse(typed, value.unwrap_or_default(), why);

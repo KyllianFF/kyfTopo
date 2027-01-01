@@ -2,6 +2,7 @@
 #![cfg(test)]
 
 mod arrange;
+mod bundles;
 mod cables;
 mod devices;
 mod port_list;

@@ -35,6 +35,8 @@ pub enum Field {
     PortsAccess(Arc<[ObjectId]>),
     /// Les VLAN tagués à donner à tous ces ports.
     PortsTrunk(Arc<[ObjectId]>),
+    /// Le nom de cet agrégat.
+    BundleName(ObjectId),
     /// Le nom d'un VLAN que l'on déclare, et sa couleur.
     NewVlan(VlanId, Option<Color>),
 }
@@ -55,20 +57,25 @@ impl Field {
             Self::PortTagged(_) => "VLAN tagués",
             Self::PortsAccess(_) => "En accès, dans le VLAN",
             Self::PortsTrunk(_) => "En trunk, avec les VLAN",
+            Self::BundleName(_) => super::BUNDLE_NAME,
             Self::NewVlan(..) => "Nom du VLAN",
         }
     }
 
     /// Vrai si, vidé, il reprend l'ancien nom quand on le quitte : ce qu'il nomme en a toujours un.
     pub fn is_needed(&self) -> bool {
-        matches!(self, Self::Name | Self::PortName(_))
+        matches!(self, Self::Name | Self::PortName(_) | Self::BundleName(_))
     }
 
     /// Ce que le champ accepte de caractères. Un texte collé passe par [`kyf_model::shorten`], avec cette limite.
     pub fn most(&self) -> usize {
         match self {
             Self::Name => MAX_NAME,
-            Self::Address | Self::PortAddress(_) | Self::PortName(_) | Self::NewVlan(..) => MAX_SHORT_TEXT,
+            Self::Address
+            | Self::PortAddress(_)
+            | Self::PortName(_)
+            | Self::BundleName(_)
+            | Self::NewVlan(..) => MAX_SHORT_TEXT,
             Self::Speed
             | Self::Untagged
             | Self::PortSpeed(_)
@@ -119,6 +126,10 @@ impl Field {
             }
             Self::PortsAccess(own) => port_vlans(own, VlanSetting::Access(untagged(text)?)),
             Self::PortsTrunk(own) => port_vlans(own, VlanSetting::Trunk(tagged(text)?)),
+            Self::BundleName(bundle) => Command::RenameBundle {
+                bundle: bundle.clone(),
+                name: text.to_owned(),
+            },
             Self::NewVlan(number, color) => Command::DeclareVlan {
                 number: *number,
                 name: text.to_owned(),
