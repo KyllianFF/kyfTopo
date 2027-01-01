@@ -72,7 +72,7 @@ fn remade(document: &Document, change: impl FnOnce(&mut Vec<Device>, &mut Vec<Li
 }
 
 /// Le remplace par celui-là, le même câble choisi.
-fn replace(window: &mut Window, change: impl FnOnce(&mut Vec<Device>, &mut Vec<Link>)) {
+pub(crate) fn replace(window: &mut Window, change: impl FnOnce(&mut Vec<Device>, &mut Vec<Link>)) {
     let session = window.state_mut().session_mut();
     let (chosen, view) = (session.selection().to_vec(), session.view());
     *session = Session::new(remade(session.document(), change));
@@ -84,7 +84,7 @@ fn replace(window: &mut Window, change: impl FnOnce(&mut Vec<Device>, &mut Vec<L
 }
 
 /// Des noms bien trop longs pour la barre.
-fn long_names(devices: &mut Vec<Device>, _: &mut Vec<Link>) {
+pub(crate) fn long_names(devices: &mut Vec<Device>, _: &mut Vec<Link>) {
     for device in devices {
         device.name = format!("{} du bâtiment des archives, au fond", device.name);
         for port in &mut device.interfaces {
@@ -881,7 +881,7 @@ fn zoomer_ne_change_pas_la_forme_de_la_barre_pour_rien() {
 }
 
 /// Met d'autres câbles à côté du câble choisi, en agrégat aux deux bouts, et les choisit tous. Le deuxième va dans l'autre sens.
-fn bundled(window: &mut Window, cables: usize) {
+pub(crate) fn bundled(window: &mut Window, cables: usize) {
     let own = link(window);
     let document = window.state().session().document().clone();
     let free = |device: &ObjectId| {
@@ -1156,20 +1156,103 @@ fn la_liste_s_en_va_avec_son_faisceau() {
     }
 }
 
-/// En lecture seule, la liste se ferme avec la petite barre, et aucun port n'a changé.
+/// En lecture seule, la liste ouverte le reste : ses ports se lisent, et rien ne s'y presse. Le clavier qui y était va au bouton.
 #[test]
-fn en_lecture_seule_la_liste_se_ferme() {
+fn en_lecture_seule_la_liste_se_lit() {
     let mut window = chosen(Theme::Light, [1280.0, 800.0]);
     bundled(&mut window, 2);
     let start = window.state().session().document().clone();
-    press(&mut window, "2 câbles");
+    window.get_by_label("2 câbles").focus();
+    window.run();
+    key(&mut window, Key::Enter);
+    assert!(list_is_open(&window) && focused(&window).unwrap().starts_with("Port de SW-Core"));
+    let ports: Vec<String> = rows(&window).into_iter().map(|(name, _)| name).collect();
     window.state_mut().session_mut().freeze(true);
     settle(&mut window);
-    assert!(!list_is_open(&window) && !is_shown(&window, BAR));
+    assert!(list_is_open(&window) && rows(&window).is_empty());
+    assert_eq!(focused(&window).as_deref(), Some("2 câbles"));
+    for port in &ports {
+        let place = window.get_by_role_and_label(Role::Label, port).rect();
+        click(&mut window, place.center(), Modifiers::NONE);
+        settle(&mut window);
+        assert!(list_is_open(&window) && !is_open(&window), "{port}");
+    }
     assert_eq!(*window.state().session().document(), start);
-    window.state_mut().session_mut().freeze(false);
+}
+
+/// Au clavier : un seul arrêt de Tab, « 2 câbles ». Entrée ouvre et ferme la liste, Échap aussi, et le clavier reste au bouton.
+#[test]
+fn en_lecture_seule_un_seul_bouton_dans_la_barre_d_un_faisceau() {
+    let mut window = chosen(Theme::Light, [1280.0, 800.0]);
+    bundled(&mut window, 2);
+    window.state_mut().session_mut().freeze(true);
     settle(&mut window);
-    assert!(!list_is_open(&window) && is_shown(&window, BAR));
+    assert_eq!(super::locked::buttons_in(&window, BAR), ["2 câbles"]);
+    window.get_by_label("2 câbles").focus();
+    window.run();
+    for closes in [Key::Enter, Key::Escape] {
+        key(&mut window, Key::Enter);
+        assert!(list_is_open(&window), "{closes:?}");
+        assert_eq!(focused(&window).as_deref(), Some("2 câbles"));
+        key(&mut window, closes);
+        assert!(!list_is_open(&window), "{closes:?}");
+        assert_eq!(focused(&window).as_deref(), Some("2 câbles"));
+    }
+}
+
+/// Trop longue pour la fenêtre, la liste défile aux flèches depuis son bouton : le dernier port se lit.
+#[test]
+fn en_lecture_seule_une_longue_liste_defile_au_clavier() {
+    let mut window = chosen(Theme::Light, [470.0, 540.0]);
+    bundled(&mut window, 16);
+    press(&mut window, "16 câbles");
+    let (port, _) = rows(&window).pop().unwrap();
+    window.state_mut().session_mut().freeze(true);
+    settle(&mut window);
+    let is_read = |window: &Window| seen(&window.get_by_role_and_label(Role::Label, &port)).is_some();
+    assert!(!is_read(&window), "{port}");
+    window.get_by_label("16 câbles").focus();
+    window.run();
+    for _ in 0..16 {
+        key(&mut window, Key::ArrowDown);
+    }
+    settle(&mut window);
+    assert!(is_read(&window), "{port}");
+    assert_eq!(focused(&window).as_deref(), Some("16 câbles"));
+}
+
+/// En lecture, la barre est entière entre les bords à toutes les tailles, avec des noms ordinaires ou très longs.
+#[test]
+fn en_lecture_seule_la_barre_tient_a_toutes_les_tailles() {
+    for size in [
+        [470.0, 540.0],
+        [620.0, 540.0],
+        [900.0, 700.0],
+        [1280.0, 800.0],
+        [3440.0, 1440.0],
+    ] {
+        for is_long in [false, true] {
+            let mut window = chosen(Theme::Light, size);
+            if is_long {
+                replace(&mut window, long_names);
+            }
+            window.state_mut().session_mut().freeze(true);
+            settle(&mut window);
+            let bar = area(&window, BAR);
+            assert!(
+                window.ctx.content_rect().shrink(8.0).contains_rect(bar),
+                "{size:?} {bar:?}"
+            );
+            let mut labels = 0;
+            for node in window.query_all_by_role(Role::Label) {
+                if bar.intersects(node.rect()) {
+                    assert!(bar.contains_rect(node.rect()), "{size:?} {:?}", node.rect());
+                    labels += 1;
+                }
+            }
+            assert_eq!(labels, 2, "{size:?} {is_long}");
+        }
+    }
 }
 
 /// À toutes les tailles, avec peu ou beaucoup de câbles et des noms ordinaires ou très longs : la liste est entière à l'écran, ne

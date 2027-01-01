@@ -1,6 +1,7 @@
 //! Le menu des câbles, chacun avec son trait, et la barre d'un câble choisi (planche 2B).
 
 mod bundle;
+mod read;
 
 use crate::bar::drop_down;
 use crate::theme::{self, Palette, TEXT, regular, shadow, strong};
@@ -335,6 +336,10 @@ impl CableBar {
             .all(|link| link.medium == first.medium)
             .then_some(first.medium);
         let shown = medium.map_or("Types différents", texts::medium_name);
+        if !session.changes() {
+            self.read(ui, palette, session, (&links, shown), (corner, free, inside));
+            return None;
+        }
         let name = format!("{KIND} : {shown}");
         let all_angled = links.iter().all(|link| {
             let shape = link.shape.unwrap_or(session.document().cabling().shape);

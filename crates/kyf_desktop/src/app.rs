@@ -410,14 +410,13 @@ impl App {
 
     /// Le schéma se regarde seulement, peut-être depuis cette image : range ce qui servait à le modifier. Un nom ou une saisie en cours
     /// reste à son champ, qui dira pourquoi il ne se garde pas.
-    fn lock_up(&mut self, ctx: &Context) {
+    fn lock_up(&mut self) {
         if self.session().changes() {
             return;
         }
         self.catalog.close();
         self.insert.close();
         self.tools.disarm(self.open.session_mut());
-        self.cable_bar.close_list(ctx, None);
     }
 
     /// Dessine une image. `work` : travail du processeur pour l'image précédente, en secondes.
@@ -448,7 +447,7 @@ impl App {
             return;
         }
         self.give_view_back();
-        self.lock_up(ui.ctx());
+        self.lock_up();
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
         let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
@@ -1073,8 +1072,7 @@ impl App {
             || self.insert.is_open()
             || self.drawer.height() > 0.0
             || self.is_pointed() && !self.rename.is_open()
-            || self.meter.running()
-            || !self.session().changes());
+            || self.meter.running());
         let small = if self.properties.is_shown() {
             Small::Discreet
         } else if self.properties.is_coming() {
@@ -1084,10 +1082,13 @@ impl App {
         };
         let session = self.open.session();
         let (mut asked, mut change) = (None, None);
-        let named = if is_free {
-            let free = between(all, bars);
+        let free = between(all, bars);
+        if is_free {
             let open = self.tools.swaps().map(|(_, side)| (side, self.ports.cuts_bar()));
             change = self.cable_bar.show(ui, palette, session, (all.min, free), open);
+        }
+        // Un équipement que l'on regarde seulement n'a pas la sienne : tout ce qu'elle a modifie.
+        let named = if is_free && session.changes() {
             let bar = self.rename.bar(ui, palette, session, (all.min, free), small);
             bar.and_then(|(named, action)| {
                 asked = action;

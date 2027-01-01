@@ -30,6 +30,32 @@ fn shown(window: &Window) -> Vec<&'static str> {
     PANELS.into_iter().filter(|name| is_shown(window, name)).collect()
 }
 
+/// Les boutons posés dans cet îlot.
+pub(crate) fn buttons_in(window: &Window, name: &str) -> Vec<String> {
+    let place = area(window, name);
+    let all = window.query_all_by_role(Role::Button);
+    let own = all.filter(|node| place.contains_rect(node.rect()));
+    own.filter_map(|node| node.accesskit_node().label()).collect()
+}
+
+/// La couleur de ce texte, tel qu'il est peint.
+fn inked(window: &Window, text: &str) -> egui::Color32 {
+    fn find(shape: &egui::Shape, text: &str) -> Option<egui::Color32> {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().find_map(|shape| find(shape, text)),
+            egui::Shape::Text(own) if own.galley.text() == text => own
+                .galley
+                .job
+                .sections
+                .first()
+                .map(|section| section.format.color),
+            _ => None,
+        }
+    }
+    let mut shapes = window.output().shapes.iter().rev();
+    shapes.find_map(|own| find(&own.shape, text)).unwrap()
+}
+
 /// Un bouton de la barre du bas : s'il répond, puis ce qu'il dit de plus.
 fn tool(window: &Window, name: &str) -> (bool, Option<String>) {
     let tools = area(window, "Outils");
@@ -43,7 +69,7 @@ fn tool(window: &Window, name: &str) -> (bool, Option<String>) {
     (!node.is_disabled(), node.data().description().map(str::to_owned))
 }
 
-/// Ni petite barre, ni « + », sur un équipement comme sur un câble. Tout revient quand le schéma se modifie de nouveau.
+/// Ni petite barre, ni « + » sur un équipement. La barre d'un câble se lit, sans rien qui se presse. Tout revient quand le schéma se modifie de nouveau.
 #[test]
 fn rien_ne_se_propose_sur_ce_qui_est_choisi() {
     for size in SIZES {
@@ -55,7 +81,14 @@ fn rien_ne_se_propose_sur_ce_qui_est_choisi() {
         assert!(window.state().tools().grips().is_empty(), "{size:?}");
         choose(&mut window, "SW-Core", "SW-Etage2");
         settle(&mut window);
-        assert!(shown(&window).is_empty(), "{size:?} {:?}", shown(&window));
+        assert_eq!(shown(&window), ["Câble choisi"], "{size:?}");
+        assert_eq!(
+            buttons_in(&window, "Câble choisi"),
+            Vec::<String>::new(),
+            "{size:?}"
+        );
+        window.get_by_role_and_label(Role::Label, "SW-Core 1/5 — SW-Etage2 1/25");
+        window.get_by_role_and_label(Role::Label, "Fibre multimode");
         assert!(window.state().tools().grips().is_empty(), "{size:?}");
         window.state_mut().session_mut().freeze(false);
         settle(&mut window);
@@ -166,6 +199,20 @@ fn le_clic_droit_grise_ce_qui_modifie() {
                 "{is_locked} {name}"
             );
         }
+        // Le raccourci d'une ligne grisée est gris comme elle.
+        for (name, pressed) in [("Connecter", "C"), ("Dupliquer", "Ctrl+D"), ("Retirer", "Suppr")] {
+            let is_same = inked(&window, name) == inked(&window, pressed);
+            assert_eq!(is_same, is_locked, "{name}");
+        }
+        assert_ne!(inked(&window, "Copier"), inked(&window, "Ctrl+C"));
+        // La raison se lit en bas, sans survoler.
+        let said = window.query_by_role_and_label(Role::Label, WHY);
+        assert_eq!(said.is_some(), is_locked);
+        let last = window.get_by_role_and_label(Role::MenuItem, "Retirer").rect();
+        assert!(said.is_none_or(|said| said.rect().top() >= last.bottom()));
+        // Sur une ligne.
+        let said = window.query_by_role_and_label(Role::Label, WHY);
+        assert!(said.is_none_or(|said| said.rect().height() < 30.0));
     }
 }
 
@@ -219,7 +266,10 @@ fn ce_qui_etait_ouvert_se_range() {
         let before = window.state().session().document().clone();
         window.state_mut().session_mut().freeze(true);
         settle(&mut window);
-        assert!(!is_busy(&window), "{name} {:?}", shown(&window));
+        // Le câble choisi se lit encore.
+        let left: &[&str] = if name == "ports" { &["Câble choisi"] } else { &[] };
+        assert_eq!(shown(&window), left, "{name}");
+        assert!(window.state().tools().cable().is_none(), "{name}");
         assert!(window.state().tools().asks().is_none(), "{name}");
         assert_eq!(*window.state().session().document(), before);
     }
@@ -271,6 +321,7 @@ fn vide_il_n_invite_pas_a_ajouter() {
 
 #[cfg(windows)]
 mod images {
+    use super::super::swap::{bundled, long_names, replace};
     use super::*;
     use std::path::PathBuf;
     use std::sync::PoisonError;
@@ -282,9 +333,23 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 4] = [
+        let scenes: [(&str, Act); 6] = [
             ("l1-equipement", |window| click_on(window, "SW-Core")),
             ("l2-cable", |window| choose(window, "SW-Core", "SW-Etage2")),
+            ("l5-faisceau", |window| {
+                choose(window, "SW-Core", "SW-Etage2");
+                bundled(window, 2);
+                window.state_mut().session_mut().freeze(true);
+                settle(window);
+                let button = window.get_by_role_and_label(Role::Button, "2 câbles").rect();
+                click(window, button.center(), Modifiers::NONE);
+                window.event(Event::PointerGone);
+            }),
+            ("l6-noms-longs", |window| {
+                choose(window, "SW-Core", "SW-Etage2");
+                replace(window, long_names);
+                window.state_mut().session_mut().freeze(true);
+            }),
             ("l3-bulle", |window| {
                 let place = window.get_by_label("Ajouter").rect().center();
                 window.event(Event::PointerMoved(place));

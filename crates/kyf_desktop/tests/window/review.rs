@@ -771,6 +771,25 @@ fn en_lecture_seule_aussi() {
     assert!(Arc::ptr_eq(&before, &document(&window)));
 }
 
+/// Le câble d'un point se montre sans sa barre, même en lecture. Choisi sur le plan, il l'a.
+#[test]
+fn en_lecture_seule_le_cable_d_un_point_n_a_pas_de_barre() {
+    let mut window = sized([1280.0, 800.0], planche());
+    window.state_mut().session_mut().freeze(true);
+    enter(&mut window);
+    key(&mut window, Key::Home);
+    while !chosen(&window).unwrap().contains("VLAN") {
+        key(&mut window, Key::ArrowDown);
+    }
+    settle(&mut window);
+    assert!(window.state().session().chosen_cables().is_some());
+    assert!(!is_shown(&window, "Câble choisi"));
+    press(&mut window);
+    super::swap::choose(&mut window, "SW-Core", "SW-Serveurs");
+    settle(&mut window);
+    assert!(is_shown(&window, "Câble choisi"));
+}
+
 /// Ouvrir les propriétés pendant que la vue va au point choisi ne la fait pas sauter : elle y va toujours peu à peu, et arrive au même
 /// endroit.
 #[test]

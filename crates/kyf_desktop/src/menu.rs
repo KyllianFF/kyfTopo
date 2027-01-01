@@ -2,8 +2,9 @@
 
 use crate::arrange;
 use crate::bar::{key, menu_frame};
+use crate::sheet::said;
 use crate::theme::Palette;
-use crate::widgets::{Line, menu_rule, menu_title};
+use crate::widgets::{Glyph, Line, menu_rule, menu_title};
 use eframe::egui::{self, Popup, PopupKind, Pos2, SetOpenCommand, Ui, accesskit::Role};
 use kyf_app::Arrange;
 use kyf_app::arrange::devices;
@@ -15,6 +16,8 @@ use kyf_app::texts;
 
 /// Largeur du menu.
 const WIDTH: f32 = 230.0;
+/// La même en lecture seule : la raison tient sur une ligne.
+const READS: f32 = 250.0;
 
 /// Le nom du menu pour egui.
 fn id() -> egui::Id {
@@ -69,9 +72,10 @@ impl Menu {
             .accessible_name("Menu de ce qui est choisi")
             .gap(0.0)
             .frame(menu_frame(palette));
+        let width = if session.changes() { WIDTH } else { READS };
         popup.show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            menu_title(ui, palette, &title(session, &self.target), WIDTH);
+            menu_title(ui, palette, &title(session, &self.target), width);
             // Des câbles seuls ne se copient pas.
             let devices = devices(session, &self.target);
             if let [only] = &*self.target
@@ -79,7 +83,7 @@ impl Menu {
             {
                 let name = shortcuts::of(Action::Connect).map_or("", |line| line.name);
                 let key = key(Action::Connect);
-                let line = Line::new(Role::MenuItem, name, WIDTH).key(&key);
+                let line = Line::new(Role::MenuItem, name, width).key(&key);
                 if allowed(line, Action::Connect, session)
                     .show(ui, palette)
                     .clicked()
@@ -88,34 +92,37 @@ impl Menu {
                 }
                 let name = shortcuts::of(Action::Properties).map_or("", |line| line.name);
                 let key = crate::bar::key(Action::Properties);
-                let line = Line::new(Role::MenuItem, name, WIDTH).key(&key);
+                let line = Line::new(Role::MenuItem, name, width).key(&key);
                 if line.show(ui, palette).clicked() {
                     asked = Some(Choice::Do(Action::Properties));
                 }
-                menu_rule(ui, palette, WIDTH);
+                menu_rule(ui, palette, width);
             }
             for action in [Action::Copy, Action::Duplicate] {
                 let name = shortcuts::of(action).map_or("", |line| line.name);
                 let key = key(action);
-                let line = Line::new(Role::MenuItem, name, WIDTH).key(&key);
+                let line = Line::new(Role::MenuItem, name, width).key(&key);
                 let line = allowed(line.enabled(devices > 0), action, session);
                 if line.show(ui, palette).clicked() {
                     asked = Some(Choice::Do(action));
                 }
             }
-            menu_rule(ui, palette, WIDTH);
+            menu_rule(ui, palette, width);
             if devices > 1 {
-                let how = arrange::lines(ui, palette, (devices, session.changes()), WIDTH);
+                let how = arrange::lines(ui, palette, (devices, session.changes()), width);
                 asked = how.map(Choice::Arrange).or(asked);
-                menu_rule(ui, palette, WIDTH);
+                menu_rule(ui, palette, width);
             }
             let key = key(Action::Delete);
-            let remove = Line::new(Role::MenuItem, "Retirer", WIDTH).key(&key).alert();
+            let remove = Line::new(Role::MenuItem, "Retirer", width).key(&key).alert();
             if allowed(remove, Action::Delete, session)
                 .show(ui, palette)
                 .clicked()
             {
                 asked = Some(Choice::Do(Action::Delete));
+            }
+            if !session.changes() {
+                said(ui, palette, READ_ONLY, width, Some(Glyph::Lock));
             }
         });
         asked
