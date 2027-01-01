@@ -215,6 +215,8 @@ pub enum Action {
     OpenMenu,
     /// Ouvrir le tiroir des propriétés, et y aller. À la fenêtre.
     Properties,
+    /// Réunir en agrégat les câbles choisis : ouvre la question, dans le tiroir. À la fenêtre, et sans touche.
+    Bundle,
     /// S'approcher.
     ZoomIn,
     /// S'éloigner.
@@ -267,6 +269,7 @@ impl Action {
                 | Self::Paste
                 | Self::Duplicate
                 | Self::Rename
+                | Self::Bundle
         )
     }
 
@@ -646,7 +649,7 @@ pub fn find(typed: Chord) -> Option<&'static Shortcut> {
         .find(|line| line.chords.iter().any(|chord| chord.matches(typed)))
 }
 
-/// La ligne d'une action, pour le bouton qui la fait aussi. `None` pour une action sans raccourci : il n'y en a aucune.
+/// La ligne d'une action, pour le bouton qui la fait aussi. `None` pour une action sans raccourci : « Réunir en agrégat… ».
 pub fn of(action: Action) -> Option<&'static Shortcut> {
     ALL.iter().find(|line| line.action == action)
 }

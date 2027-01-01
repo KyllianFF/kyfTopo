@@ -28,7 +28,7 @@ const SIZES: [[f32; 2]; 5] = [
 ];
 
 /// Ouvre le menu, par son bouton ou par « ··· ».
-fn show(window: &mut Window) {
+pub(crate) fn show(window: &mut Window) {
     let name = format!("Vue\u{a0}: {}", button_says(window));
     if bar_button(window, &name).is_some() {
         press(window, &name);
@@ -337,6 +337,7 @@ fn un_schema_sans_vlan_le_dit() {
     put(&mut window, Document::new("Nu", devices, Vec::new()).unwrap());
     show(&mut window);
     assert!(says(&window, "Aucun câble ne porte de VLAN."));
+    assert!(says(&window, "VLAN du schéma…"));
 }
 
 /// Annuler ce qui portait le VLAN ramène à la vue physique.

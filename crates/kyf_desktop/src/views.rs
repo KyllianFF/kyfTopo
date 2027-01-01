@@ -6,12 +6,13 @@ use crate::sheet::{Sheet, said};
 use crate::strip::HEIGHT as TABS;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use crate::widgets::{
-    Field, Glyph, HEIGHT, MOST_SEARCHED, clip_node, faint, focus_ring, menu_rule, menu_title, scroll_edge,
-    scroll_style, written,
+    Field, Glyph, HEIGHT, Line, MOST_SEARCHED, clip_node, faint, focus_ring, menu_rule, menu_title,
+    scroll_edge, scroll_style, written,
 };
 use eframe::egui::{
     Align2, Context, Id, Rect, Response, ScrollArea, Sense, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
+use kyf_app::details::OPEN_VLANS;
 use kyf_app::following::{Known, texts};
 use kyf_app::model::VlanId;
 use kyf_app::plan::Version;
@@ -30,6 +31,9 @@ const PILL: f32 = 42.0;
 const RING: f32 = 4.0;
 /// À partir de tant de VLAN, on les cherche.
 const SEARCHED: usize = 13;
+
+/// Sous la liste : un filet et la dernière ligne.
+const BELOW: f32 = 7.0 + ROW;
 
 fn sheet() -> Sheet {
     Sheet {
@@ -98,7 +102,13 @@ fn content(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Opt
             picked = Some(Ask::Follow(Some(vlan)));
         }
     }
-    // « VLAN du schéma… » viendra ici, sous un filet, avec la liste qu'il ouvre.
+    menu_rule(ui, palette, width);
+    // Sous les noms : une ligne de menu laisse déjà 10 devant son texte.
+    let indent = MARK.0 + MARK.1 - 10.0;
+    let line = Line::new(Role::MenuItem, OPEN_VLANS, width).indent(indent);
+    if line.show(ui, palette).clicked() {
+        picked = Some(Ask::Vlans);
+    }
     if picked.is_some() {
         ui.close();
     }
@@ -156,7 +166,7 @@ fn list(
     width: f32,
 ) -> Option<VlanId> {
     // Ce que laissent la barre de titre, les îlots, et le reste du menu.
-    let taken = TABS + 2.0 * (ISLAND + 2.0 * EDGE) + ui.min_rect().height() + 2.0 * BETWEEN;
+    let taken = TABS + 2.0 * (ISLAND + 2.0 * EDGE) + ui.min_rect().height() + BELOW + 2.0 * BETWEEN;
     let most = (ui.ctx().content_rect().height() - taken).min((SEARCHED - 1) as f32 * ROW);
     let most = most.max(3.0 * ROW);
     let mut picked = None;

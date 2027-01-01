@@ -37,6 +37,12 @@ mod attach;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/cable.rs"]
+mod cable;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/display.rs"]
 mod display;
 #[allow(
@@ -107,6 +113,12 @@ mod reach;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/refusals.rs"]
+mod refusals;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/review.rs"]
 mod review;
 #[allow(
@@ -115,6 +127,12 @@ mod review;
 )]
 #[path = "window/swap.rs"]
 mod swap;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/vlans.rs"]
+mod vlans;
 
 type Window = Harness<'static, App>;
 
