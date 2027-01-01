@@ -416,6 +416,8 @@ impl<'a, I: Ink> Writer<'a, I> {
                 let (text, was_cut) = said.text();
                 datum(&mut data, vlan_key, Some(&text));
                 self.report.shown.port_vlans += 1;
+                let has_number = text.contains(|sign: char| sign.is_ascii_digit());
+                self.report.shown.numbers += usize::from(has_number);
                 self.report.add(Loss::VlanOff, usize::from(was_cut));
                 self.report.add(Loss::ModeOff, usize::from(said.mode.is_none()));
             } else if vlans.mode != PortMode::Access || vlans.untagged.is_some() {
@@ -624,6 +626,7 @@ impl<'a, I: Ink> Writer<'a, I> {
             });
         }
         self.report.shown.vlans = seen.len();
+        self.report.shown.numbers += seen.len();
         self.report.add(Loss::Vlan, vlans.len() - seen.len());
     }
 }

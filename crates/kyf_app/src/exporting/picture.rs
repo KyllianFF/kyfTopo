@@ -1,0 +1,236 @@
+//! Le schéma en image : tout le plan, tel qu'il se voit à 100 %.
+//!
+//! L'image part de la copie masquée, étiquettes replacées d'après leurs nouveaux textes. Ce que l'on en dit se compte sur les étiquettes
+//! qu'elle écrit vraiment.
+
+use super::mask::Mask;
+use super::{Backdrop, Format, Unmade, Wish, texts};
+use crate::session::Session;
+use kyf_exchange::to_drawio::Place;
+use kyf_layout::{Hints, cable_labels, device_label};
+use kyf_model::{Document, ObjectId};
+use kyf_render::{Ground, Picture, Pixels, RenderError};
+use kyf_scene::font::Face;
+use kyf_scene::label::{Owner, TEXT_SIZE};
+use kyf_scene::theme::Theme;
+use kyf_scene::{Scene, Shape};
+use std::collections::{HashMap, HashSet};
+
+/// Le plus grand côté d'un PNG, en pixels. Au-delà, des programmes courants ne l'ouvrent plus.
+pub const MAX_SIDE: u32 = 8_000;
+/// Pixels d'un PNG pour un du plan à 100 % : net aussi sur un écran dense, et sur le papier.
+const DENSITY: f64 = 2.0;
+/// En dessous de cette hauteur, en pixels, un texte ne se lit plus.
+const READABLE: f64 = 6.0;
+/// Le plus petit zoom de l'aperçu où les noms se lisent. En dessous, il montre une partie du plan.
+pub const LEAST_ZOOM: f64 = 0.55;
+/// Pixels de l'aperçu, au plus : 32 Mo.
+const MOST: f64 = 8_000_000.0;
+/// Le zoom de l'image.
+const ZOOM: f64 = 1.0;
+
+/// L'écran où l'aperçu se montrera.
+#[derive(Clone, Copy, Debug)]
+pub struct Sight {
+    /// Pixels de l'écran pour un pixel logique.
+    pub density: f64,
+    /// Le plus grand côté d'une image qu'il sait montrer.
+    pub side: u32,
+    /// La place de l'aperçu, en pixels logiques.
+    pub room: (f64, f64),
+}
+
+impl Default for Sight {
+    fn default() -> Self {
+        Self {
+            density: 1.0,
+            side: 2_048,
+            room: (420.0, 188.0),
+        }
+    }
+}
+
+/// L'image telle qu'elle sortira, à la taille de l'aperçu.
+#[derive(Clone, Debug)]
+pub struct Shot {
+    /// Ses pixels.
+    pub pixels: Pixels,
+    /// La taille du plan à 100 %.
+    pub plan: (u32, u32),
+    /// La couleur derrière elle. `None` : rien, on voit au travers.
+    pub ground: Option<Theme>,
+}
+
+/// Une image prête, et ce que l'on en dit.
+pub(super) struct Drawn {
+    pub bytes: Vec<u8>,
+    pub shot: Shot,
+    pub addresses: usize,
+    pub names: usize,
+    pub changes: Vec<String>,
+    pub warns: bool,
+    pub places: HashSet<Place>,
+    /// Un câble écrit le numéro d'un VLAN. Jamais son nom.
+    pub has_numbers: bool,
+}
+
+/// Ce que l'image écrit : les seules étiquettes qui se voient à 100 %.
+#[derive(Default)]
+struct Written<'a> {
+    /// Pour chaque équipement, vrai si son nom s'y lit, puis son adresse.
+    devices: HashMap<&'a str, (bool, bool)>,
+    /// Les lignes posées sur les câbles.
+    cables: Vec<&'a str>,
+}
+
+impl<'a> Written<'a> {
+    fn of(scene: &'a Scene) -> Self {
+        let mut own = Self::default();
+        for item in &scene.items {
+            let Shape::Label(label) = &item.shape else {
+                continue;
+            };
+            if !label.shows(ZOOM) {
+                continue;
+            }
+            for line in label.lines.iter() {
+                match label.owner {
+                    Owner::Cable => own.cables.push(line.text()),
+                    Owner::Device => {
+                        let device = own.devices.entry(&item.object).or_default();
+                        let is_address = line.face() == Face::Mono;
+                        (device.0, device.1) = (device.0 || !is_address, device.1 || is_address);
+                    }
+                }
+            }
+        }
+        own
+    }
+
+    fn has_name(&self, id: &ObjectId) -> bool {
+        self.devices.get(id.as_str()).is_some_and(|own| own.0)
+    }
+
+    fn has_address(&self, id: &ObjectId) -> bool {
+        self.devices.get(id.as_str()).is_some_and(|own| own.1)
+    }
+}
+
+/// Dessine. `original` ne sert qu'à dire ce qui reste lisible ; l'image ne vient que de `session`, le schéma masqué.
+pub(super) fn draw(
+    (original, session, memory): (&Document, &Session, &Hints),
+    wish: Wish,
+    sight: Sight,
+    (mask, probe): (&mut Mask, &mut Mask),
+    stops: &dyn Fn() -> bool,
+) -> Result<Drawn, Unmade> {
+    let failed = |error: RenderError| match error {
+        RenderError::Stopped => Unmade::Stopped,
+        error => Unmade::Image(error.code()),
+    };
+    let going = || if stops() { Err(Unmade::Stopped) } else { Ok(()) };
+    let (theme, ground) = match wish.backdrop {
+        Backdrop::Light => (Theme::Light, Ground::Plan),
+        Backdrop::Screen(theme) => (theme, Ground::Plan),
+        Backdrop::Clear => (Theme::Light, Ground::Nothing),
+    };
+    let document = session.document();
+    let scene = session.scene();
+    let picture = Picture::new(scene, theme, ground).ok_or(Unmade::Empty)?;
+    going()?;
+
+    let written = Written::of(scene);
+    // Sur les câbles, ce que disait l'original : un texte déjà remplacé n'apprend plus rien.
+    let before = wish.hidden.any().then(|| {
+        kyf_layout::layout_after(original, memory).write(original, &kyf_layout::Texts::of(original))
+    });
+    let before = before.as_ref().map(|drawing| Written::of(&drawing.scene));
+    let cables = &before.as_ref().unwrap_or(&written).cables;
+    let (mut names, mut addresses) = (0, 0);
+    for device in original.devices() {
+        if written.has_name(&device.id) {
+            names += 1;
+            addresses += usize::from(probe.has_address(&device.name));
+            if !wish.hidden.names {
+                mask.text(&device.name);
+            }
+        }
+        if written.has_address(&device.id) {
+            addresses += 1;
+            if let Some(address) = device.shown_address().filter(|_| !wish.hidden.addresses) {
+                mask.text(address);
+            }
+        }
+    }
+    for text in cables {
+        addresses += usize::from(probe.has_address(text));
+        mask.text(text);
+    }
+    going()?;
+
+    let labels = cable_labels(document, &kyf_layout::layout_after(document, memory));
+    let mut places = HashSet::new();
+    let vlans = labels.iter().filter_map(|own| own.vlan.as_ref());
+    let says = |name: &str| !name.is_empty() && written.cables.iter().any(|text| text.contains(name));
+    // Le nom d'un port n'est là que si l'étiquette qui le porte a trouvé sa place.
+    if vlans.clone().any(|vlan| vlan.prefix.as_deref().is_some_and(says)) {
+        places.insert(Place::PortName);
+    }
+    if document.labels().compact && document.aggregates().iter().any(|group| says(&group.name)) {
+        places.insert(Place::AggregateName);
+    }
+    // Un plan compact n'écrit aucun numéro : le « 1 » de « Po1 · Trunk » est celui d'un agrégat.
+    let has_numbers = !document.labels().compact
+        && vlans
+            .clone()
+            .any(|vlan| vlan.text.contains(|sign: char| sign.is_ascii_digit()) && says(&vlan.text));
+    let is_told = |text: &str| !text.trim().is_empty();
+    let missing = document.devices().iter().map(|device| {
+        let own = device_label(document, device);
+        let name = is_told(own.name) && !written.has_name(&device.id);
+        let address = own.address.is_some_and(is_told) && !written.has_address(&device.id);
+        usize::from(name) + usize::from(address)
+    });
+    let waiting = missing.sum::<usize>() + vlans.count().saturating_sub(written.cables.len());
+    let has_ports = labels.iter().any(|own| own.ports.iter().any(Option::is_some));
+
+    let size = picture.size();
+    let side = f64::from(size.0.max(size.1));
+    let density = DENSITY.min(f64::from(MAX_SIDE) / side);
+    let is_png = wish.format == Format::Png;
+    let is_readable = !is_png || TEXT_SIZE * density >= READABLE;
+    let ink = picture.ink().map_err(failed)?;
+    going()?;
+    let (width, height) = (f64::from(size.0), f64::from(size.1));
+    let fit = (sight.room.0 / width)
+        .min(sight.room.1 / height)
+        .clamp(LEAST_ZOOM, 1.0);
+    let caps = [
+        // Jamais plus fin que le fichier : l'aperçu ne promet pas un texte qui n'y sera pas.
+        if is_png { density } else { f64::INFINITY },
+        f64::from(sight.side) / side,
+        (MOST / (width * height)).sqrt(),
+    ];
+    let shown = caps.into_iter().fold(fit * sight.density, f64::min);
+    let shot = Shot {
+        pixels: ink.pixels(shown, stops).map_err(failed)?,
+        plan: size,
+        ground: (ground == Ground::Plan).then_some(theme),
+    };
+    let bytes = if is_png {
+        ink.png(density, stops).map_err(failed)?
+    } else {
+        picture.svg().into_bytes()
+    };
+    let pixels = is_png.then(|| (ink.size(density), density < DENSITY));
+    Ok(Drawn {
+        bytes,
+        shot,
+        addresses,
+        names,
+        changes: texts::pictured(pixels, is_readable, has_ports, waiting),
+        warns: waiting > 0 || !is_readable,
+        places,
+        has_numbers,
+    })
+}

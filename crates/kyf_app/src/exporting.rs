@@ -4,6 +4,7 @@
 //! d'écrire, voir [`mask`]. Les phrases sont dans [`texts`].
 
 pub mod mask;
+mod picture;
 pub mod texts;
 
 use crate::files::{self, Folders, Saving, Unfinished, Version};
@@ -12,13 +13,16 @@ use kyf_exchange::to_drawio::{self, Options, Place, WriteError};
 use kyf_exchange::to_visio;
 use kyf_format::{Access, FormatError, Kept};
 use kyf_model::ModelError;
+use kyf_scene::theme::Theme;
 use kyf_storage::{Cause, Disk, OpenFile, SystemDisk, Versions, Work, safe_stem};
 pub use kyf_storage::{Secrecy, StorageError};
 use mask::{Hidden, Left, Mask, Renamed};
+pub use picture::{LEAST_ZOOM, MAX_SIDE, Shot, Sight};
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// Dans quoi l'on exporte.
@@ -30,11 +34,15 @@ pub enum Format {
     DrawIo,
     /// Visio, encore à l'essai.
     Visio,
+    /// Une image faite de traits et de textes.
+    Svg,
+    /// Une image faite de pixels.
+    Png,
 }
 
 impl Format {
     /// Tous, dans l'ordre de la fenêtre.
-    pub const ALL: [Self; 3] = [Self::Kyftopo, Self::DrawIo, Self::Visio];
+    pub const ALL: [Self; 5] = [Self::Kyftopo, Self::DrawIo, Self::Visio, Self::Svg, Self::Png];
 
     /// La fin du nom, sans son point.
     pub fn extension(self) -> &'static str {
@@ -42,7 +50,14 @@ impl Format {
             Self::Kyftopo => files::EXTENSION,
             Self::DrawIo => "drawio",
             Self::Visio => "vsdx",
+            Self::Svg => "svg",
+            Self::Png => "png",
         }
+    }
+
+    /// Vrai pour une image : elle se regarde, et ne se modifie pas.
+    pub fn is_picture(self) -> bool {
+        matches!(self, Self::Svg | Self::Png)
     }
 
     /// Ce chemin, avec l'extension de ce format. Vrai si elle manquait : Windows a donc parlé d'un autre fichier.
@@ -58,6 +73,18 @@ impl Format {
     }
 }
 
+/// Ce qu'une image a derrière elle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backdrop {
+    /// Le plan en clair, quel que soit le thème de la fenêtre.
+    #[default]
+    Light,
+    /// Le plan dans ce thème, celui de la fenêtre.
+    Screen(Theme),
+    /// Rien : les couleurs du clair, et l'on voit au travers.
+    Clear,
+}
+
 /// Ce que l'on demande.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wish {
@@ -65,6 +92,8 @@ pub struct Wish {
     pub format: Format,
     /// Ce qui ne doit pas sortir.
     pub hidden: Hidden,
+    /// Le fond d'une image. Les autres formats n'en tiennent pas compte.
+    pub backdrop: Backdrop,
 }
 
 /// Ce que l'on exporte, tel qu'il est maintenant.
@@ -85,6 +114,12 @@ pub enum Unmade {
     Format(Arc<FormatError>),
     /// Une fois masqué.
     Model(ModelError),
+    /// Rien ne se voit sur le plan : il n'y a pas d'image à en faire.
+    Empty,
+    /// L'image, avec le code de ce qui n'a pas marché.
+    Image(&'static str),
+    /// On y a renoncé en chemin. Ne se dit pas.
+    Stopped,
     /// Le programme a échoué, sans gêner le schéma.
     Crash,
 }
@@ -105,6 +140,10 @@ pub struct Made {
     pub names: usize,
     /// Ce qui change dans ce format, en phrases.
     pub changes: Vec<String>,
+    /// Vrai si l'une d'elles demande que l'on s'y arrête.
+    pub warns: bool,
+    /// L'image telle qu'elle sortira. `None` pour les formats qui n'en sont pas.
+    pub shot: Option<Shot>,
     /// Ce qui ressemble encore à une valeur masquée.
     pub left: Vec<Left>,
     /// Ce que l'on ne masque pas, en une phrase. À ne montrer que si l'on masque quelque chose.
@@ -112,25 +151,31 @@ pub struct Made {
 }
 
 /// Un export en préparation, sur son fil.
+///
+/// L'abandonner l'arrête : une grande image prend plusieurs secondes et beaucoup de mémoire.
 pub struct Making {
     wish: Wish,
+    stops: Arc<AtomicBool>,
     answer: Receiver<Result<Made, Unmade>>,
 }
 
 impl Making {
-    /// Commence. `wake` est appelé à la fin.
-    pub fn start(subject: Subject, wish: Wish, wake: impl Fn() + Send + 'static) -> Self {
+    /// Commence. `sight` : l'écran qui montrera l'aperçu. `wake` est appelé à la fin.
+    pub fn start(subject: Subject, wish: Wish, sight: Sight, wake: impl Fn() + Send + 'static) -> Self {
         let (sender, answer) = channel();
+        let stops = Arc::new(AtomicBool::new(false));
+        let own = Arc::clone(&stops);
         // Sans fil, la réponse est abandonnée avec lui : voir [`Self::answer`].
         let _ = std::thread::Builder::new()
             .name("exporter".to_owned())
             .spawn(move || {
-                let made = catch_unwind(AssertUnwindSafe(|| make(&subject, wish)));
+                let stops = || own.load(Ordering::Relaxed);
+                let made = catch_unwind(AssertUnwindSafe(|| make(&subject, wish, sight, &stops)));
                 // Personne n'écoute plus si l'on a changé d'avis.
                 let _ = sender.send(made.unwrap_or(Err(Unmade::Crash)));
                 wake();
             });
-        Self { wish, answer }
+        Self { wish, stops, answer }
     }
 
     /// Ce qui est demandé.
@@ -148,11 +193,17 @@ impl Making {
     }
 }
 
-/// Prépare un export. Prend du temps : à appeler hors du fil de la fenêtre.
+impl Drop for Making {
+    fn drop(&mut self) {
+        self.stops.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Prépare un export. Prend du temps : à appeler hors du fil de la fenêtre. `stops` : vrai si l'on y renonce ; seule une image le demande.
 ///
 /// # Errors
 /// Voir [`Unmade`].
-pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
+pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> bool) -> Result<Made, Unmade> {
     let saving = &subject.saving;
     let original = saving.document();
     let mut mask = Mask::new(original, wish.hidden);
@@ -170,6 +221,9 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
     // Où ce format écrit un texte.
     let mut places: HashSet<Place> = HashSet::new();
     let mut has_types = false;
+    let (mut shot, mut warns) = (None, wish.format != Format::Kyftopo);
+    let mut session = None;
+    let mut has_numbers = false;
     let (bytes, changes) = match wish.format {
         Format::Kyftopo => {
             let fields = original.devices().iter().map(|device| &device.address);
@@ -223,7 +277,20 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
             }
             addresses = count;
             names = report.shown.devices;
+            has_numbers = report.shown.numbers > 0;
             (bytes, texts::changes(&report))
+        }
+        Format::Svg | Format::Png => {
+            // Les étiquettes se placent d'après leur texte masqué : leur largeur ne dit rien du vrai.
+            let own = Session::reopened(document.clone(), &saving.memory, Kept::default(), Access::Write);
+            mask.forget();
+            let all = (&**original, &own, &*saving.memory);
+            let drawn = picture::draw(all, wish, sight, (&mut mask, &mut probe), stops)?;
+            session = Some(own);
+            (addresses, names, places) = (drawn.addresses, drawn.names, drawn.places);
+            has_numbers = drawn.has_numbers;
+            (shot, warns) = (Some(drawn.shot), drawn.warns);
+            (drawn.bytes, drawn.changes)
         }
     };
     // Le nom proposé est un texte comme un autre : ce qui y reste se dit aussi.
@@ -244,8 +311,15 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
         .map(|(_, own)| *own)
         .collect();
     let has_addresses = addresses > 0 && !wish.hidden.addresses;
-    let stays = texts::stays(document.title(), &names_left, has_addresses);
-    let session = Session::reopened(document, &saving.memory, Kept::default(), Access::Write);
+    // Une image ne porte pas le titre du schéma.
+    let title = if wish.format.is_picture() {
+        ""
+    } else {
+        document.title()
+    };
+    let stays = texts::stays(title, &names_left, has_numbers, has_addresses);
+    let session = session
+        .unwrap_or_else(|| Session::reopened(document, &saving.memory, Kept::default(), Access::Write));
     Ok(Made {
         wish,
         session,
@@ -254,6 +328,8 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
         addresses,
         names,
         changes,
+        warns,
+        shot,
         left,
         stays,
     })
