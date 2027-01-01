@@ -294,7 +294,7 @@ pub fn left_aloud(all: &[Left]) -> String {
 }
 
 /// Sous les cases, dès que l'une est cochée : ce qui n'est pas masqué. `names` : de quoi des noms restent, « de ports ».
-pub(super) fn stays(title: &str, names: &[&str], has_addresses: bool) -> String {
+pub(super) fn stays(title: &str, names: &[&str], has_numbers: bool, has_addresses: bool) -> String {
     let title = title.trim();
     let mut all = Vec::new();
     if !title.is_empty() {
@@ -303,6 +303,9 @@ pub(super) fn stays(title: &str, names: &[&str], has_addresses: bool) -> String 
     all.push("le nom du fichier".to_owned());
     if !names.is_empty() {
         all.push(format!("les noms {}", listed(names, true)));
+    }
+    if has_numbers {
+        all.push("les numéros de VLAN".to_owned());
     }
     if has_addresses {
         all.push("les adresses IP".to_owned());

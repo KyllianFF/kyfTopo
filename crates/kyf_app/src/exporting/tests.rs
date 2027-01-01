@@ -389,8 +389,15 @@ fn ce_qui_reste_lisible_se_dit() {
         assert_eq!(
             of(&whole, format, BOTH),
             format!(
-                "Restent lisibles\u{a0}: {title}, le nom du fichier, les noms de ports, d'agrégats et de VLAN."
+                "Restent lisibles\u{a0}: {title}, le nom du fichier, les noms de ports, d'agrégats et de VLAN, les numéros de VLAN."
             )
+        );
+        // Un VLAN sans nom n'est pas dans la légende : les câbles disent encore son numéro.
+        let unnamed = whole.clone().with_vlans(Vec::new()).unwrap();
+        let said = of(&unnamed, format, BOTH);
+        assert!(
+            said.ends_with("les noms de ports et d'agrégats, les numéros de VLAN."),
+            "{said}"
         );
     }
     // Une seule case : l'autre valeur reste.
@@ -401,7 +408,7 @@ fn ce_qui_reste_lisible_se_dit() {
     );
     let one = of(&whole, Format::DrawIo, NAMES);
     assert!(
-        one.ends_with(", les noms de ports, d'agrégats et de VLAN, les adresses IP."),
+        one.ends_with(", les noms de ports, d'agrégats et de VLAN, les numéros de VLAN, les adresses IP."),
         "{one}"
     );
     // Un dessin ne dit ni les ports ni les VLAN que le plan cache ; un fichier de kyfTopo les garde.

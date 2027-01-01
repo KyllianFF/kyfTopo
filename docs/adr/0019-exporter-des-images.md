@@ -8,9 +8,9 @@
 
 **Le masquage passe avant.** L'image vient de la copie masquée (décision 13), étiquettes replacées d'après leurs nouveaux textes : la largeur d'un fond trahirait la longueur du vrai nom. Une image masquée est, au pixel près, celle d'un schéma dont les valeurs ont été remplacées à la main.
 
-**Ce qui se compte.** Les adresses et les noms annoncés viennent des étiquettes que l'image écrit, pas de celles d'un dessin draw.io. Une étiquette sans place n'y est pas : elle se compte et se dit.
+**Ce qui se compte.** Les adresses et les noms annoncés viennent des étiquettes que l'image écrit, pas de celles d'un dessin draw.io. Une étiquette sans place n'y est pas : elle se compte et se dit. Les numéros de VLAN ne se masquent pas : la phrase sous les cases le dit quand un câble en écrit un.
 
-**Rien d'autre dans le fichier.** Un PNG n'a que son en-tête et ses pixels. Un SVG n'a ni titre, ni description, ni commentaire, ni identifiant du schéma, ni script, ni adresse à charger. Le même schéma donne les mêmes octets. « Garder de quoi le réimporter » (planche 3C) ne se fait pas : la case remettrait les vraies valeurs dans un fichier dit masqué.
+**Rien d'autre dans le fichier.** Un PNG n'a que son en-tête et ses pixels. Un SVG n'a ni titre, ni description, ni commentaire, ni identifiant du schéma, ni script, ni adresse à charger, ni signe qui inverse le sens d'écriture. Le même schéma donne les mêmes octets. « Garder de quoi le réimporter » (planche 3C) ne se fait pas : la case remettrait les vraies valeurs dans un fichier dit masqué.
 
 **Les polices d'un SVG.** Les textes restent des textes : ils se cherchent, se copient et se corrigent. Les deux polices de kyfTopo sont jointes dans le fichier, seulement les graisses employées, soit 70 à 90 Ko chacune ; leur licence (OFL) le permet. Des contours à la place des lettres auraient été fidèles partout, mais muets pour un lecteur d'écran et bien plus lourds. Un programme qui ignore les polices jointes prend la sienne ; chaque texte dit alors sa largeur, et reste dans son fond.
 

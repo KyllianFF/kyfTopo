@@ -320,6 +320,8 @@ impl fmt::Display for Escaped<'_> {
                 '&' => f.write_str("&amp;")?,
                 '<' => f.write_str("&lt;")?,
                 '>' => f.write_str("&gt;")?,
+                // Un signe qui inverse le sens d'écriture ferait lire un autre texte que celui du schéma.
+                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
                 '\u{fffe}' | '\u{ffff}' => f.write_char(' ')?,
                 c if c.is_control() => f.write_char(' ')?,
                 c => f.write_char(c)?,

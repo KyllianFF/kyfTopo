@@ -399,14 +399,22 @@ fn les_comptes_viennent_des_textes_ecrits() {
         let whole = made(marked(), format, BOTH);
         // Trois équipements ; les noms des VLAN et des ports ne s'écrivent pas.
         assert_eq!((whole.addresses, whole.names), (3, 3), "{format:?}");
-        assert_eq!(whole.stays, "Reste lisible\u{a0}: le nom du fichier.");
-        let one = made(marked(), format, NAMES);
-        assert!(
-            one.stays.ends_with("et les adresses IP.") || one.stays.contains("les adresses IP"),
-            "{}",
-            one.stays
+        let told = |document: Document, hidden| made(document, format, hidden).stays;
+        let start = "Restent lisibles\u{a0}: le nom du fichier";
+        // Le numéro d'un VLAN se lit sur son câble ; son nom n'y est jamais.
+        assert_eq!(whole.stays, format!("{start} et les numéros de VLAN."));
+        assert_eq!(
+            told(marked(), NAMES),
+            format!("{start}, les numéros de VLAN et les adresses IP.")
         );
-        assert!(!one.stays.contains("titre"));
+        assert_eq!(
+            told(marked(), ADDRESSES),
+            format!("{start}, les noms d'équipements et les numéros de VLAN.")
+        );
+        assert_eq!(
+            told(parallel(), BOTH),
+            format!("{start}, les noms de ports et les numéros de VLAN.")
+        );
         let said = whole.changes.join("\n");
         assert!(said.contains("ni ports ni débits"), "{said}");
         // Des adresses que le plan cache ne sont pas dans l'image.
@@ -420,7 +428,59 @@ fn les_comptes_viennent_des_textes_ecrits() {
         let quiet = made(quiet, format, NOTHING);
         assert_eq!((quiet.addresses, quiet.names), (0, 3));
         assert!(!quiet.changes.join("\n").contains("ports"), "{:?}", quiet.changes);
+        assert!(!quiet.stays.contains("VLAN"), "{}", quiet.stays);
     }
+}
+
+/// Un plan compact dit « Po1 · Trunk », un trunk sans liste « Trunk » : aucun n'écrit le numéro d'un VLAN.
+#[test]
+fn un_trunk_sans_numero_ne_parle_pas_de_vlan() {
+    let trunk = |tagged: Option<&str>, compact| {
+        let whole = telling();
+        let mut devices = whole.devices().to_vec();
+        for port in devices.iter_mut().flat_map(|device| &mut device.interfaces) {
+            port.vlans = Some(PortVlans {
+                mode: kyf_model::PortMode::Trunk,
+                tagged: tagged.map(|list| kyf_model::VlanList::parse(list).unwrap()),
+                ..PortVlans::default()
+            });
+        }
+        let port = devices[0].interfaces[1].id.clone();
+        let mut group = Aggregate::new(id("groupe"), devices[0].id.clone(), "Po1", vec![port]);
+        group.vlans = devices[0].interfaces[1].vlans.clone();
+        let labels = LabelSettings {
+            ports: false,
+            compact,
+            ..whole.labels()
+        };
+        Document::new("Plan", devices, whole.links().to_vec())
+            .unwrap()
+            .with_aggregates(vec![group])
+            .unwrap()
+            .with_labels(labels)
+    };
+    for format in [Format::Svg, Format::Png, Format::DrawIo, Format::Visio] {
+        for (tagged, compact, is_said) in [
+            (Some("10,20"), false, true),
+            (None, false, false),
+            (Some("10,20"), true, false),
+        ] {
+            let said = made(trunk(tagged, compact), format, BOTH).stays;
+            assert_eq!(
+                said.contains("les numéros de VLAN"),
+                is_said,
+                "{format:?} : {said}"
+            );
+        }
+    }
+    let svg = made(trunk(Some("10,20"), true), Format::Svg, BOTH);
+    let tree = roxmltree::Document::parse(text(&svg)).unwrap();
+    let texts: Vec<_> = tree
+        .descendants()
+        .filter_map(|node| node.text())
+        .filter(|text| text.len() < 99)
+        .collect();
+    assert!(texts.contains(&"Po1 · Trunk"), "{texts:?}");
 }
 
 /// Une étiquette sans place n'est pas dans l'image, ne se compte pas comme lisible, et se dit.

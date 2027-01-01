@@ -10,6 +10,7 @@ use crate::widgets::{
     Button, Glyph, Line, Look, SMALL_HEIGHT, SOON, announce, clip_node, focus_ring, rule_across, scroll_edge,
     scroll_style,
 };
+use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{
     self, Color32, ColorImage, Context, Popup, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Theme, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
@@ -38,7 +39,7 @@ const AROUND: f32 = 22.0;
 /// Hauteur de l'aperçu, au plus. Il cède la place qu'il faut pour que rien ne défile, jusqu'à la deuxième. La dernière sert quand la
 /// partie droite défile de toute façon.
 const PREVIEW: f32 = 188.0;
-const LEAST_PREVIEW: f32 = 120.0;
+const LEAST_PREVIEW: f32 = 116.0;
 const SHORT_PREVIEW: f32 = 148.0;
 /// Écart au-dessus de la phrase sur ce qui n'est pas masqué.
 const STAYS: f32 = 8.0;
@@ -986,8 +987,10 @@ fn later(ui: &Ui, palette: &Palette, name: &str, at: egui::Pos2) -> f32 {
     let square = Rect::from_center_size(at + vec2(8.0, 0.0), vec2(16.0, 16.0));
     let place = pos2(square.right() + 8.0, at.y - text.size().y / 2.0);
     let whole = square.union(Rect::from_min_size(place, text.size()));
-    ui.painter()
-        .rect_stroke(square, RADIUS_TOUCH, Stroke::new(1.0, faint), StrokeKind::Inside);
+    // Le gris seul ne suffit pas à dire qu'elle ne sert pas encore, surtout en contraste élevé : des tirets, comme pour le PDF.
+    for dash in dashes(square.round_to_pixels(ui.pixels_per_point())) {
+        ui.painter().rect_filled(dash, 0, palette.outline);
+    }
     ui.painter().galley(place, text, faint);
     let response = ui.interact(whole, ui.scope_id().with(name), Sense::hover());
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, false, false, name));
@@ -996,6 +999,26 @@ fn later(ui: &Ui, palette: &Palette, name: &str, at: egui::Pos2) -> f32 {
     clip_node(ui, &response);
     response.on_hover_text(SOON);
     whole.right()
+}
+
+/// Le tour d'une case en tirets : trois par côté, séparés de deux pixels, et les quatre coins pleins.
+fn dashes(square: Rect) -> Vec<Rect> {
+    let mut all = Vec::new();
+    for along in [0.0, 6.0, 12.0] {
+        let along = along * square.width() / 16.0;
+        let long = square.width() / 4.0;
+        for across in [0.0, square.width() - 1.0] {
+            all.push(Rect::from_min_size(
+                square.min + vec2(along, across),
+                vec2(long, 1.0),
+            ));
+            all.push(Rect::from_min_size(
+                square.min + vec2(across, along),
+                vec2(1.0, long),
+            ));
+        }
+    }
+    all
 }
 
 /// Une colonne qui défile à cette place. Rend de combien elle est descendue.
@@ -1335,6 +1358,22 @@ fn row(ui: &mut Ui, palette: &Palette, text: &str, is_hidden: bool) -> Response 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Des coins ouverts laisseraient quatre traits épars à la place d'une case.
+    #[test]
+    fn une_case_en_tirets_garde_ses_coins() {
+        let square = Rect::from_min_size(pos2(10.0, 20.0), vec2(16.0, 16.0));
+        let all = dashes(square);
+        let is_inked = |x: f32, y: f32| all.iter().any(|dash| dash.contains(pos2(10.5 + x, 20.5 + y)));
+        for (x, y) in [(0.0, 0.0), (15.0, 0.0), (0.0, 15.0), (15.0, 15.0)] {
+            assert!(is_inked(x, y), "{x} {y}");
+        }
+        let side: String = (0..16)
+            .map(|x| if is_inked(x as f32, 0.0) { '#' } else { '.' })
+            .collect();
+        assert_eq!(side, "####..####..####");
+        assert!(!is_inked(8.0, 8.0) && all.iter().all(|dash| square.contains_rect(*dash)));
+    }
     use kyf_app::exporting::Unwritten;
     use kyf_app::samples::siege;
     use kyf_app::session::Session;

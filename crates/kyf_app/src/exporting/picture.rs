@@ -70,6 +70,8 @@ pub(super) struct Drawn {
     pub changes: Vec<String>,
     pub warns: bool,
     pub places: HashSet<Place>,
+    /// Un câble écrit le numéro d'un VLAN. Jamais son nom.
+    pub has_numbers: bool,
 }
 
 /// Ce que l'image écrit : les seules étiquettes qui se voient à 100 %.
@@ -177,6 +179,11 @@ pub(super) fn draw(
     if document.labels().compact && document.aggregates().iter().any(|group| says(&group.name)) {
         places.insert(Place::AggregateName);
     }
+    // Un plan compact n'écrit aucun numéro : le « 1 » de « Po1 · Trunk » est celui d'un agrégat.
+    let has_numbers = !document.labels().compact
+        && vlans
+            .clone()
+            .any(|vlan| vlan.text.contains(|sign: char| sign.is_ascii_digit()) && says(&vlan.text));
     let is_told = |text: &str| !text.trim().is_empty();
     let missing = document.devices().iter().map(|device| {
         let own = device_label(document, device);
@@ -224,5 +231,6 @@ pub(super) fn draw(
         changes: texts::pictured(pixels, is_readable, has_ports, waiting),
         warns: waiting > 0 || !is_readable,
         places,
+        has_numbers,
     })
 }

@@ -223,6 +223,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let mut has_types = false;
     let (mut shot, mut warns) = (None, wish.format != Format::Kyftopo);
     let mut session = None;
+    let mut has_numbers = false;
     let (bytes, changes) = match wish.format {
         Format::Kyftopo => {
             let fields = original.devices().iter().map(|device| &device.address);
@@ -273,6 +274,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             }
             addresses = count;
             names = report.shown.devices;
+            has_numbers = report.shown.numbers > 0;
             (bytes, texts::changes(&report))
         }
         Format::Svg | Format::Png => {
@@ -283,6 +285,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let drawn = picture::draw(all, wish, sight, (&mut mask, &mut probe), stops)?;
             session = Some(own);
             (addresses, names, places) = (drawn.addresses, drawn.names, drawn.places);
+            has_numbers = drawn.has_numbers;
             (shot, warns) = (Some(drawn.shot), drawn.warns);
             (drawn.bytes, drawn.changes)
         }
@@ -311,7 +314,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     } else {
         document.title()
     };
-    let stays = texts::stays(title, &names_left, has_addresses);
+    let stays = texts::stays(title, &names_left, has_numbers, has_addresses);
     let session = session
         .unwrap_or_else(|| Session::reopened(document, &saving.memory, Kept::default(), Access::Write));
     Ok(Made {

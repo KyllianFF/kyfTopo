@@ -109,6 +109,8 @@ pub struct Shown {
     pub port_vlans: usize,
     /// VLAN de la légende.
     pub vlans: usize,
+    /// Textes qui disent un numéro de VLAN : ces bouts de câble, sauf un « Trunk » seul, et la légende.
+    pub numbers: usize,
 }
 
 /// Où est un texte resté en clair malgré les masques.
