@@ -629,17 +629,17 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
         });
         bench.window.run();
         bench.plan(&[copy]);
+        *bench.lags.lock().unwrap() = Lag::Saves;
         bench.window.get_by_label("Chercher le fichier…").click();
         bench.window.step();
-        // Ctrl+S attendait : « est enregistré » arrive juste après, et n'efface pas cette phrase.
+        // Ctrl+S attendait : « est enregistré », arrivé après, n'efface pas cette phrase. Retenu avant le clic : il vient parfois aussitôt.
         bench.until("retrouver", |window| shown(window) == "Copie");
-        bench.slow.store(true, Ordering::Relaxed);
         // Cette phrase ne reste que cinq secondes : l'heure de l'essai ne doit pas aller plus vite que le disque.
         let pace = Duration::from_millis(17);
         bench.until_at(pace, "le dire", |window| {
             message(window).contains("ancienne place")
         });
-        bench.slow.store(false, Ordering::Relaxed);
+        *bench.lags.lock().unwrap() = Lag::None;
         bench.until_at(pace, "enregistrer", |window| state(window) == State::Saved);
     }
     bench.until("retrouver", |window| message(window).contains("ancienne place"));

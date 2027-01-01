@@ -81,3 +81,4 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Un geste rapide n'est plus perdu quand l'image est lente à venir : un double clic pour renommer, une tuile tirée du catalogue.
 - Ctrl+V colle aussi quand le presse-papiers n'a ni texte ni image.
 - Un dessin draw.io ou Visio repris n'a plus de « ? » à la place des ports qu'il ne nomme pas.
+- À l'accueil, garder Entrée ou Espace enfoncée sur « Supprimer pour de bon… » n'ouvre plus le fichier et ne retarde plus la question. Rien n'était supprimé.
