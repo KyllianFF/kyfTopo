@@ -25,6 +25,12 @@ mod add;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/arrange.rs"]
+mod arrange;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/attach.rs"]
 mod attach;
 #[allow(
@@ -59,6 +65,12 @@ mod modify;
 mod names;
 #[path = "window/natural.rs"]
 mod natural;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/port_addresses.rs"]
+mod port_addresses;
 #[allow(
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"

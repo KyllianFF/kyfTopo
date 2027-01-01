@@ -1410,6 +1410,74 @@ fn ctrl_z_repose_le_cable_puis_annule() {
     }
 }
 
+/// Ctrl+Y fait de même dans le filtre : il y remet d'abord ce que Ctrl+Z vient d'y défaire, puis il repose le câble et rétablit.
+#[test]
+fn ctrl_y_repose_le_cable_puis_retablit() {
+    let press = |window: &mut Window, key| {
+        window.key_press_modifiers(Modifiers::COMMAND, key);
+        settle(window);
+    };
+    let mut window = window(Sample::Siege);
+    letters(&mut window, "s");
+    settle(&mut window);
+    let after = window.state().session().document().clone();
+    press(&mut window, Key::Z);
+    assert_eq!(all_devices(&window), 13);
+    let core = at(&window, "SW-Core");
+    window.state_mut().session_mut().select(None);
+    letters(&mut window, "c");
+    click(&mut window, core, Modifiers::NONE);
+    letters(&mut window, "1/2");
+    window.run();
+    while !filtered(&window).is_empty() {
+        press(&mut window, Key::Z);
+    }
+    press(&mut window, Key::Y);
+    assert!(!filtered(&window).is_empty());
+    assert_eq!(all_devices(&window), 13);
+    while !filtered(&window).is_empty() {
+        press(&mut window, Key::Z);
+    }
+    assert_eq!(all_devices(&window), 13);
+    assert!(window.state().tools().cable().is_some());
+    // Une lettre tapée puis effacée : il n'y a plus rien à remettre dans le filtre.
+    letters(&mut window, "1");
+    key(&mut window, Key::Backspace);
+    settle(&mut window);
+    assert_eq!(focused(&window).as_deref(), Some("Filtrer les ports"));
+    press(&mut window, Key::Y);
+    assert!(window.state().tools().cable().is_none() && asked(&window).is_none());
+    assert_eq!(*window.state().session().document(), after);
+}
+
+/// Le filtre d'un autre équipement ne sait rien de ce qui a été tapé et défait dans le premier.
+#[test]
+fn le_filtre_oublie_ce_que_le_menu_precedent_a_defait() {
+    let press = |window: &mut Window, key| {
+        window.key_press_modifiers(Modifiers::COMMAND, key);
+        settle(window);
+    };
+    let mut window = window(Sample::Siege);
+    letters(&mut window, "c");
+    for (name, text) in [("SW-Core", "1/2"), ("SW-Etage1", "")] {
+        let place = at(&window, name);
+        click(&mut window, place, Modifiers::NONE);
+        settle(&mut window);
+        window.get_by_label("Filtrer les ports").focus();
+        window.run();
+        letters(&mut window, text);
+        window.run();
+        assert_eq!(filtered(&window), text, "{name}");
+        while !filtered(&window).is_empty() {
+            press(&mut window, Key::Z);
+        }
+    }
+    assert!(window.state().tools().cable().is_some());
+    // Rien à remettre ici : la touche va au schéma, et le câble est reposé.
+    press(&mut window, Key::Y);
+    assert!(window.state().tools().cable().is_none());
+}
+
 /// Un câble après l'autre, au clavier seul ; et le message du premier ne cache pas la consigne du second.
 #[test]
 fn les_cables_s_enchainent_au_clavier() {

@@ -3,6 +3,7 @@
 //! Il est de côté, ou en bas d'une fenêtre étroite. Il ne lit que [`kyf_app::details`] et ne change rien lui-même : l'application joue ce
 //! qu'il demande. Une saisie est liée à son schéma, à son équipement et à son champ : elle ne s'écrit nulle part ailleurs.
 
+mod addresses;
 pub mod panel;
 mod pieces;
 
@@ -139,6 +140,8 @@ pub enum Ask {
     /// Aller à cet autre équipement.
     Go(ObjectId),
     Write(Typed),
+    /// Retirer l'adresse de ce port.
+    Clear(ObjectId),
 }
 
 /// Le champ où va le clavier.
@@ -146,6 +149,8 @@ pub enum Ask {
 enum Enter {
     First,
     Own(Entry),
+    /// Le bouton qui donne une adresse à un port.
+    Add,
 }
 
 /// Ce que le tiroir montre.
@@ -154,12 +159,6 @@ struct Target {
     work: Work,
     devices: Vec<ObjectId>,
     cables: usize,
-}
-
-/// Qui d'autre a l'adresse de l'équipement, relu quand le schéma change.
-struct Others {
-    key: (Work, ObjectId, Version),
-    all: Vec<(ObjectId, String)>,
 }
 
 /// Un appui du bouton gauche sur le plan, avec l'outil Sélection.
@@ -188,6 +187,8 @@ pub struct Properties {
     calm: f64,
     /// Ce que le lecteur d'écran dit de la dernière saisie.
     said: String,
+    /// Le schéma dont parle cette phrase, et si elle a déjà été dite tiroir ouvert.
+    told: Option<(Work, bool)>,
     /// Un clic l'ouvre une fois ce délai passé.
     waits: bool,
     /// Le plan doit peut-être lui faire place.
@@ -198,7 +199,7 @@ pub struct Properties {
     resets: bool,
     /// Quand il a commencé à monter du bas.
     opened: Option<f64>,
-    others: Option<Others>,
+    network: addresses::Network,
     picture: Option<(String, Drawings)>,
     /// Ses boutons, ses onglets et ses champs, à la dernière image.
     own: Vec<Id>,
@@ -258,8 +259,17 @@ impl Properties {
         (self.active, self.enters) = (None, None);
     }
 
-    /// Échap : la saisie revient à l'ancienne valeur. Faux si rien n'est tapé.
+    /// Échap : la saisie revient à l'ancienne valeur, et la rangée vide d'un port s'en va. Faux si rien n'est tapé.
     pub fn revert(&mut self) -> bool {
+        let is_bare = |active: &mut Active| {
+            matches!(active.typed.field, Entry::PortAddress(_))
+                && active.value.is_empty()
+                && active.is_intact()
+        };
+        if self.active.take_if(is_bare).is_some() {
+            self.enters = Some(Enter::Add);
+            return true;
+        }
         let Some(active) = self.active.take_if(|active| !active.is_intact()) else {
             return false;
         };
@@ -281,8 +291,22 @@ impl Properties {
     }
 
     /// Fait dire au lecteur d'écran ce que la saisie a changé : à l'écran, cela se voit déjà.
-    pub fn tell(&mut self, said: String) {
-        self.said = said;
+    pub fn tell(&mut self, work: Work, said: String) {
+        (self.said, self.told) = (said, Some((work, false)));
+    }
+
+    /// Oublie la phrase d'un autre schéma, ou d'un tiroir qui s'est fermé depuis. Celle que dit la fermeture elle-même reste.
+    fn hush(&mut self, work: Work) {
+        let is_shown = self.is_shown();
+        let Some((own, is_heard)) = &mut self.told else {
+            return;
+        };
+        if *own != work || *is_heard && !is_shown {
+            self.said.clear();
+            self.told = None;
+        } else {
+            *is_heard |= is_shown;
+        }
     }
 
     /// Le clavier reste dans ce champ, son texte choisi.
@@ -433,7 +457,6 @@ impl Properties {
 
     fn take(&mut self, ctx: &Context, count: usize) -> Option<Active> {
         let mut active = self.active.take()?;
-        self.said.clear();
         let id = entry_id(&active.typed.field);
         if count > 0 && ctx.memory(|memory| memory.has_focus(id)) {
             // Le champ reste à l'écran : il ne doit pas les voir une seconde fois.
@@ -450,6 +473,10 @@ impl Properties {
             });
             let most = active.typed.field.most();
             catch_up(ctx, id, &mut active.typed.text, None, most, &typed);
+        }
+        if !active.is_intact() {
+            // Une autre saisie : la phrase de la précédente n'a plus cours.
+            self.said.clear();
         }
         Some(active)
     }

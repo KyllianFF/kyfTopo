@@ -138,6 +138,15 @@ fn moved(place: f64, by: f64, most: f64) -> f64 {
     place.max(-most).min(most) + 0.0
 }
 
+/// Le décalage d'une place à l'autre, au millionième : deux déplacements égaux le restent.
+pub(crate) fn between(from: Position, to: Position) -> Position {
+    let by = |from: f64, to: f64| ((to - from) * 1e6).round() / 1e6 + 0.0;
+    Position {
+        x: by(from.x, to.x),
+        y: by(from.y, to.y),
+    }
+}
+
 /// Une place du plan, décalée.
 pub(crate) fn place(place: Position, by: Position) -> Position {
     Position {

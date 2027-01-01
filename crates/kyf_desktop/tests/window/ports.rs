@@ -698,6 +698,38 @@ fn l_etiquette_du_depart_est_entiere_a_470_px() {
     }
 }
 
+/// « Départ » ne couvre aucune étiquette de câble : il passe sous le nom, ou de l'autre côté de l'icône.
+#[test]
+fn l_etiquette_du_depart_laisse_lire_les_vlan() {
+    for size in [[470.0, 540.0], [700.0, 540.0], [900.0, 700.0], [1280.0, 800.0]] {
+        for name in ["SW-Core", "SW-Etage1", "SW-Etage2", "SW-Serveurs", "FW-1", "FW-2"] {
+            let mut window = build(builder(Theme::Light, size, 1.0), Sample::Siege);
+            letters(&mut window, "c");
+            assert!(ask(&mut window, name));
+            key(&mut window, Key::Enter);
+            settle(&mut window);
+            let tag = window.get_by_label_contains("Départ").rect();
+            let (icon, text) = places(&window, name);
+            assert!(!tag.intersects(icon.shrink(3.0)), "{size:?} {name}");
+            assert!(!text.is_some_and(|text| tag.intersects(text)), "{size:?} {name}");
+            let session = window.state().session();
+            let corner = egui::Pos2::ZERO;
+            for item in session.visible(0.0) {
+                if let kyf_scene::Shape::Label(label) = &item.shape
+                    && label.frame.is_some()
+                    && let Some(placed) = session.view().label(label)
+                {
+                    let (min, max) = (placed.place.min, placed.place.max);
+                    let min = corner + vec2(min.x as f32, min.y as f32);
+                    let max = corner + vec2(max.x as f32, max.y as f32);
+                    let label = egui::Rect::from_min_max(min, max);
+                    assert!(!tag.intersects(label), "{size:?} {name} {tag:?} {label:?}");
+                }
+            }
+        }
+    }
+}
+
 /// Un seul bouton plein dans la barre du bas, et rien ne bouge quand il change.
 #[test]
 fn la_barre_du_bas_n_a_qu_un_bouton_plein() {

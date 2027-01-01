@@ -431,7 +431,6 @@ fn un_bouton_a_venir_est_a_sa_place_mais_inactif() {
         "Relation",
         "Zone",
         "Texte",
-        "Réorganiser",
     ] {
         let node = window.get_by_role_and_label(Role::Button, name);
         let node = node.accesskit_node();
@@ -451,6 +450,7 @@ fn un_bouton_a_venir_est_a_sa_place_mais_inactif() {
         "Zoom avant",
         "Zoom arrière",
         "Tout voir",
+        "Réorganiser",
         "Affichage",
     ] {
         let node = window.get_by_role_and_label(Role::Button, name);

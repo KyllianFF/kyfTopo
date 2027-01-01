@@ -7,7 +7,7 @@ use crate::focus::Target;
 use crate::session::{Refused, SEEN, Session};
 use crate::texts::{self, Notice};
 use kyf_edit::{Command, Plug, PlugPort, PortMenu, Refusal, Side};
-use kyf_model::{Link, Medium, ObjectId, PortKind};
+use kyf_model::{Document, End, Link, Medium, ObjectId, PortKind};
 use kyf_scene::label::Side as Beside;
 use kyf_scene::{Point, Rect};
 
@@ -354,10 +354,17 @@ impl Cable {
             medium: self.medium,
         };
         let arrival = asked.device.clone();
+        let joined = match &command {
+            Command::Connect { a, b, .. } => [a, b].map(|plug| bundle_at(session.document(), plug)),
+            _ => [None, None],
+        };
         session.play(&command)?;
         // Le câble neuf est choisi ; le clavier va à l'arrivée, d'où part souvent le suivant.
         session.move_keyboard(&arrival);
-        Ok((true, Some(texts::connected())))
+        Ok((
+            true,
+            Some(texts::connected(joined.each_ref().map(Option::as_deref))),
+        ))
     }
 
     /// Son trait : l'équipement d'où il part, et où il va. `at` : le pointeur, s'il est sur le plan. Sans lui, il va à
@@ -376,6 +383,18 @@ impl Cable {
         let tip = under.cloned().map(Tip::On);
         Some((start.cloned(), tip.or(at.map(Tip::At))?))
     }
+}
+
+/// Le nom de l'agrégat où entre un câble branché là.
+fn bundle_at(document: &Document, plug: &Plug) -> Option<String> {
+    let PlugPort::Existing(port) = &plug.port else {
+        return None;
+    };
+    let end = End {
+        device: plug.device.clone(),
+        interface: Some(port.clone()),
+    };
+    kyf_edit::bundle_of(document, &end).map(str::to_owned)
 }
 
 pub(super) fn other(side: Side) -> Side {

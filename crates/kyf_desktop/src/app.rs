@@ -21,7 +21,7 @@ use crate::home::{Home, Key as RowKey};
 use crate::input;
 use crate::insert::{Insert, Wanted};
 use crate::legend::Panel as Legend;
-use crate::menu::Menu;
+use crate::menu::{Choice, Menu};
 use crate::meter::{Meter, Outcome, decimal};
 use crate::notice::{Notices, Pressed};
 use crate::open::Open;
@@ -54,7 +54,7 @@ use kyf_app::session::{Insets, Refused, Session};
 use kyf_app::shortcuts::{Action, Arrow, Key};
 use kyf_app::texts::{self, Notice};
 use kyf_app::tools::{Buttons, Effect, Input, Tools};
-use kyf_app::{Side, samples, trial};
+use kyf_app::{Arrange, Side, arrange, samples, trial};
 use kyf_scene::Point;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -506,7 +506,8 @@ impl App {
         let is_writing =
             self.insert.is_open() || self.rename.is_open() || self.catalog.has_keyboard(ui.ctx());
         // Le menu « Affichage » reste ouvert pour comparer : annuler et rétablir en font partie.
-        let compares = !is_asking && display::is_open(ui.ctx());
+        // Mais pas pendant une saisie, qui défait d'abord ce qui est tapé.
+        let compares = !is_asking && display::is_open(ui.ctx()) && !self.properties.is_typing();
         let around = Around {
             insets: bars.insets(),
             locked: self.meter.running(),
@@ -515,6 +516,7 @@ impl App {
             escapes: asks
                 || is_writing
                 || self.catalog.is_open()
+                || self.search.is_open()
                 || self
                     .keyboard
                     .is_some_and(|(id, is_field)| is_field && !self.ports.holds(id) || self.search.holds(id)),
@@ -522,7 +524,11 @@ impl App {
             ports: shows_ports,
             undoes: compares
                 || !asks && (self.ports.is_blank(ui.ctx()) || self.properties.is_intact(ui.ctx())),
-            redoes: compares,
+            redoes: compares
+                || !asks
+                    && (self.ports.is_blank(ui.ctx()) && !self.ports.redoes(ui.ctx())
+                        || self.properties.is_intact(ui.ctx())),
+            spares: self.keyboard.is_some_and(|(id, _)| self.properties.holds(id)),
             veiled: is_asking,
             previews: self.insert.ghost().is_some(),
         };
@@ -624,6 +630,7 @@ impl App {
             links: self.tools.cable().is_some(),
             reviews: self.review.is_open(),
             leaves_review: std::mem::take(&mut self.leaves_review),
+            types: self.properties.is_typing(),
             legend: self.legend.is_on(),
         };
         asks.extend(bars.show(ui, &palette, &state));
@@ -657,6 +664,7 @@ impl App {
                     }
                     self.cable_bar.close_list(ui.ctx(), None);
                 }
+                Ask::Arrange(how) => self.arrange(how, ui.ctx()),
                 Ask::Legend(is_on) => self.legend.turn(is_on, size.x),
                 Ask::View(setting) => {
                     if let Err(refused) = self.session_mut().play(&Command::SetView(setting)) {
@@ -679,10 +687,13 @@ impl App {
         self.show_review(ui, &palette, &bars);
         self.adding(ui, &palette, &bars);
         self.linking(ui, &palette, &bars);
-        if let Some(action) = self.menu.show(ui, &palette, self.open.session()) {
+        if let Some(pick) = self.menu.show(ui, &palette, self.open.session()) {
             let target = self.menu.target().to_vec();
             self.session_mut().select_only(target);
-            self.act(action, &bars, ui);
+            match pick {
+                Choice::Do(action) => self.act(action, &bars, ui),
+                Choice::Arrange(how) => self.arrange(how, ui.ctx()),
+            }
             self.linking(ui, &palette, &bars);
         }
         self.show_asking(ui, &palette);
@@ -829,6 +840,17 @@ impl App {
         }
     }
 
+    /// Range les équipements choisis, et dit ce qui en est.
+    fn arrange(&mut self, how: Arrange, ctx: &egui::Context) {
+        let session = self.session_mut();
+        let chosen = session.selection().to_vec();
+        match arrange::play(session, chosen, how) {
+            Ok(notice) => self.say(notice),
+            Err(refused) => self.refuse(&refused, ctx),
+        }
+        ctx.request_repaint();
+    }
+
     /// Donne le clavier à un objet du plan.
     fn give_keyboard(&mut self, ui: &Ui, id: &ObjectId, bars: &Bars) {
         let session = self.open.session_mut();
@@ -943,15 +965,17 @@ impl App {
                     ctx.request_repaint();
                 } else if !is_in_field && self.cable_bar.close_list(ctx, keyboard.map(|(id, _)| id)) {
                     // Les câbles restent choisis.
+                } else if !is_in_field && self.search.close() {
+                    // Le clavier était ailleurs : il y reste, et rien d'autre ne se ferme.
+                    if let Some((id, _)) = keyboard {
+                        ctx.memory_mut(|memory| memory.request_focus(id));
+                    }
                 } else if elsewhere.is_some() {
                     // egui vient de reprendre le clavier. Quitter un champ, ou un résultat, ferme aussi la recherche.
                     if is_in_field {
                         self.search.close();
                     }
-                } else if !self.catalog.escape()
-                    && !self.tools.disarm(self.open.session_mut())
-                    && !self.search.close()
-                {
+                } else if !self.catalog.escape() && !self.tools.disarm(self.open.session_mut()) {
                     if self.review.room().is_some() {
                         self.close_review(ui, true, bars);
                     } else if self.properties.is_shown() {

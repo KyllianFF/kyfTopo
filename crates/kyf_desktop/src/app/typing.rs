@@ -8,6 +8,7 @@ use crate::rename::Named;
 use crate::theme::Palette;
 use eframe::egui::{Context, Event, Key, Ui};
 use kyf_app::details;
+use kyf_app::model::ObjectId;
 use kyf_app::plan::Version;
 use kyf_app::session::Refused;
 use kyf_app::texts;
@@ -139,6 +140,7 @@ impl App {
                 Ask::Lock(locked) => self.set(DeviceSetting::Locked(locked), ui.ctx()),
                 Ask::Size(size) => self.set(DeviceSetting::Size(size), ui.ctx()),
                 Ask::Write(typed) => _ = self.write(typed, false, ui.ctx()),
+                Ask::Clear(port) => self.clear_address(port, ui.ctx()),
                 Ask::Go(id) => {
                     self.keep_field(ui.ctx());
                     self.session_mut().reveal(&id);
@@ -155,6 +157,26 @@ impl App {
         let command = Command::SetDevice { objects, setting };
         if let Err(refused) = self.session_mut().play(&command) {
             self.refuse(&refused, ctx);
+        }
+    }
+
+    /// Retire l'adresse de ce port de l'équipement choisi. Un port sans adresse n'y perd rien : sa rangée s'en va.
+    fn clear_address(&mut self, port: ObjectId, ctx: &Context) {
+        self.keep_field(ctx);
+        let Some((work, device)) = self.open.shown().zip(self.session().selected()) else {
+            return;
+        };
+        let known = device.interfaces.iter().find(|known| known.id == port);
+        let name = known.map(|known| known.name.clone()).unwrap_or_default();
+        let command = Command::SetAddress {
+            device: device.id.clone(),
+            port: Some(port),
+            address: String::new(),
+        };
+        match self.session_mut().play(&command) {
+            Ok(Some(_)) => self.properties.tell(work, details::address_removed(&name)),
+            Ok(None) => {}
+            Err(refused) => self.refuse(&refused, ctx),
         }
     }
 
@@ -197,7 +219,7 @@ impl App {
                 let renamed = device.filter(|_| report.is_some() && typed.field == details::Field::Name);
                 if let Some(device) = renamed {
                     let notice = texts::renamed(&device.name);
-                    self.properties.tell(notice.text);
+                    self.properties.tell(typed.work, notice.text);
                 }
                 true
             }
@@ -212,11 +234,15 @@ impl App {
     /// La saisie est refusée : son champ la reprend et dit pourquoi, ou un message la cite s'il s'en va.
     fn hand_back(&mut self, typed: Typed, why: String, stays: bool) -> bool {
         if stays {
-            let device = self.session().document().device(&typed.device);
-            let value = match typed.field {
-                details::Field::Name => device.map(|device| device.name.clone()),
-                _ => details::device(self.session().document(), &typed.device)
-                    .and_then(|own| own.address.map(str::to_owned)),
+            let document = self.session().document();
+            let own = || details::device(document, &typed.device);
+            let value = match &typed.field {
+                details::Field::Name => document.device(&typed.device).map(|device| device.name.clone()),
+                details::Field::PortAddress(port) => own().and_then(|own| {
+                    let one = own.port_addresses.iter().find(|one| one.port == port)?;
+                    Some(one.address.to_owned())
+                }),
+                _ => own().and_then(|own| own.address.map(str::to_owned)),
             };
             self.properties.refuse(typed, value.unwrap_or_default(), why);
         } else {

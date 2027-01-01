@@ -350,3 +350,61 @@ fn une_adresse_blanche_du_fichier_est_absente() {
         assert_eq!((shown.address_note, shown.ports_note), (None, None));
     }
 }
+
+/// La liste qui donne une adresse : les ports sans adresse, où va leur câble, et ce que le filtre y trouve.
+#[test]
+fn la_liste_des_ports_sans_adresse() {
+    let far = format!("SW-{}", "x".repeat(60));
+    let own = vec![
+        port("1/10", 0, None),
+        port("1/2", 0, None),
+        port("1/1", 0, None),
+        with_address("1/3", "10.0.10.3"),
+        Interface {
+            name: " ".to_owned(),
+            address: Some("  ".to_owned()),
+            ..port("vide", 0, None)
+        },
+    ];
+    let other = |name: &str| device(name, vec![port("eth0", 0, None)]);
+    let document = document(
+        vec![device("SW", own), other("SW-Étage1"), other(&far)],
+        vec![
+            link("a", ("SW", "1/2"), ("SW-Étage1", "eth0")),
+            link("b", ("SW", "1/10"), (&far, "eth0")),
+        ],
+        vec![],
+    );
+    let all = details::bare_ports(&document, &id("SW"));
+    let lines: Vec<String> = all
+        .iter()
+        .map(|port| format!("{} {}", port.name, port.state))
+        .collect();
+    let cut = format!("1/10 vers SW-{}…", "x".repeat(18));
+    // Une adresse blanche n'en est pas une.
+    assert_eq!(lines, ["1/1 libre", "1/2 vers SW-Étage1", &cut, "sans nom libre"]);
+    let found = |text: &str| {
+        let found = all.iter().filter(|port| port.matches(text));
+        found.map(|port| port.name.as_str()).collect::<Vec<_>>()
+    };
+    assert_eq!(found(" ETAGE "), ["1/2"]);
+    assert_eq!(found("1/1"), ["1/1", "1/10"]);
+    assert_eq!(found("libre"), ["1/1", "sans nom"]);
+    assert_eq!(found("").len(), 4);
+    assert!(found("zzz").is_empty());
+    assert_eq!(details::ports_found(0, None), "Aucun port ne correspond.");
+    assert_eq!(details::ports_found(1, all.first()), "1 port, 1/1, libre");
+    assert_eq!(
+        details::ports_found(4, all.get(1)),
+        "4 ports, 1/2, vers SW-Étage1"
+    );
+    assert!(details::bare_ports(&document, &id("autre")).is_empty());
+}
+
+#[test]
+fn les_phrases_d_un_port_le_nomment() {
+    assert_eq!(details::also_on_port("1/2"), "Aussi sur le port 1/2.");
+    assert_eq!(details::also_on_port(" "), "Aussi sur le port sans nom.");
+    assert_eq!(details::address_of_port("1/2"), "Adresse du port 1/2");
+    assert_eq!(details::address_removed("1/2"), "Adresse du port 1/2 retirée.");
+}
