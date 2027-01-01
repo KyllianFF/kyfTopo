@@ -129,6 +129,16 @@ jobs:
       - name: Vraie Corbeille
         timeout-minutes: 5
         run: cargo test --package kyf_windows --release --locked -- --ignored --exact trash::tests::la_vraie_corbeille
+      # Un vrai raccourci, dans un dossier d'essai.
+      - name: Vrai raccourci
+        timeout-minutes: 5
+        run: cargo test --package kyf_windows --release --locked -- --ignored --exact shortcut::tests::un_raccourci_ecrit_se_relit
+      # Installer, couper, annuler et retirer pour de vrai. Le registre est comparé avant, après, et après le retrait.
+      - name: Vraie installation
+        env:
+          KYFTOPO_INSTALLE: "1"
+        timeout-minutes: 10
+        run: cargo test --workspace --release --locked --test vrai_poste
       - name: Exécutable
         run: cargo build --package kyf_desktop --release --locked
       # Il n'est demandé que pour Windows, sur une seule ligne : l'ôter par erreur ne casserait aucun essai.
