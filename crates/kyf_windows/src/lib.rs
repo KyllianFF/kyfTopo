@@ -2,6 +2,16 @@
 //!
 //! Seul crate du projet où `unsafe` est permis ; chaque bloc dit pourquoi il est juste. Vide ailleurs que sous Windows.
 
+// Ici, parce que tout programme livré dépend de ce crate : l'application, l'installateur, le désinstallateur.
+#[cfg(all(
+    windows,
+    not(all(target_env = "msvc", target_feature = "crt-static")),
+    not(debug_assertions)
+))]
+compile_error!(
+    "Le moteur C n'est pas dans le programme : un Windows neuf pourrait ne pas l'ouvrir. Une variable RUSTFLAGS cache sans doute celle de `.cargo/config.toml`, ou la cible n'est pas MSVC (ADR 0022)."
+);
+
 #[cfg(windows)]
 mod background;
 #[cfg(windows)]

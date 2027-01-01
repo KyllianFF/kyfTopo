@@ -1,4 +1,4 @@
-//! La fenêtre de l'application. Seul crate à connaître la bibliothèque d'interface.
+//! La fenêtre de l'application.
 
 mod also;
 pub mod app;
@@ -14,8 +14,6 @@ mod catalog;
 pub mod dialogs;
 mod display;
 pub mod drawer;
-pub mod drawings;
-mod echo;
 mod exporting;
 mod ghost;
 pub mod home;
@@ -47,16 +45,16 @@ mod start;
 mod still;
 pub mod store;
 mod strip;
-pub mod theme;
 pub mod title;
 mod versions;
 mod views;
-pub mod widgets;
 mod worker;
 
+// L'apparence est à `kyf_ui`, pour que l'installateur ait la même. Elle garde ici ses anciens noms.
+use kyf_ui::echo;
+pub use kyf_ui::{drawings, theme, widgets};
+
 use eframe::egui;
-use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
-use eframe::wgpu::{Dx12BackendOptions, Dx12Compiler, Dx12SwapchainKind};
 
 /// Les réglages de la fenêtre.
 pub fn options() -> eframe::NativeOptions {
@@ -71,31 +69,7 @@ pub fn options() -> eframe::NativeOptions {
             .with_decorations(!cfg!(windows)),
         // Aucun dégradé dans l’interface : rien à lisser.
         dithering: false,
-        // Une seule image d'avance : le plan suit la main de plus près.
-        wgpu_options: WgpuConfiguration {
-            surface: SurfaceConfig::LOW_LATENCY,
-            wgpu_setup: WgpuSetup::CreateNew(graphics()),
-            ..WgpuConfiguration::default()
-        },
+        wgpu_options: kyf_ui::graphics(),
         ..eframe::NativeOptions::default()
     }
-}
-
-/// Direct3D par la composition de Windows.
-///
-/// Quand la fenêtre s'agrandit, Windows la montre à sa nouvelle taille avant que l'image suivante soit prête. Liée
-/// directement à la fenêtre, l'ancienne image s'étire ou laisse du noir. Posée par-dessus, elle garde sa taille, et la
-/// partie découverte montre le fond de la fenêtre, que `native` met à la couleur du plan.
-///
-/// Le compilateur de dessins est celui de Windows, `d3dcompiler_47.dll`. Laissé libre, wgpu cherche d'abord `dxcompiler.dll`, que Windows n'a pas :
-/// il prendrait celui d'un dossier quelconque. Tout le reste est écrit ici, pour qu'aucune variable `WGPU_DX12_*` n'en désigne un autre.
-fn graphics() -> WgpuSetupCreateNew {
-    let mut setup = WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backend_options.dx12 = Dx12BackendOptions {
-        shader_compiler: Dx12Compiler::Fxc,
-        presentation_system: Dx12SwapchainKind::DxgiFromVisual,
-        agility_sdk: None,
-        ..Dx12BackendOptions::default()
-    };
-    setup
 }

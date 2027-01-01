@@ -10,7 +10,7 @@
 use eframe::egui::{
     self, ColorImage, Pos2, Rect, TextureHandle, TextureId, TextureOptions, epaint::Mesh, pos2, vec2,
 };
-use kyf_app::catalog::find_or_generic;
+use kyf_catalog::find_or_generic;
 use resvg::{tiny_skia, usvg};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

@@ -126,6 +126,10 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Le tableau dit quelles colonnes importer en texte, pour garder les zéros du début.
 - « Présenter » (touche P) montre le plan seul, en plein écran, page après page. Échap rend la fenêtre comme avant. Pendant ce temps rien ne se modifie, et l'enregistrement continue.
 - En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
+- **Revue.** « Ignorer » met de côté un point accepté ; « Rétablir » le ramène. Il revient seul si ce qu'il signale change.
+- La Revue signale un agrégat dont les deux bouts ne s'accordent pas.
+- VLAN voix : sur un port, sur plusieurs à la fois, ou sur un câble.
+- À l'ouverture, kyfTopo dit si le fichier contient des réglages qu'il ne montre pas encore. Ils sont gardés.
 
 ### Corrigé
 
