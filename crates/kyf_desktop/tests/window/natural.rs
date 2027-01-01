@@ -4,6 +4,7 @@ use super::add::{letters, message};
 use super::modify::{at, click, drag, focused, release};
 use super::*;
 use kyf_app::model::{Device, Document, Position};
+use kyf_app::{Command, DeviceSetting};
 
 /// Vrai si « Tout voir » vaut encore : tout le plan, textes compris, est entre les barres.
 fn shows_all(window: &Window) -> bool {
@@ -631,4 +632,90 @@ fn plusieurs_choisis_gardent_leur_nom() {
     for side in [Side::Right, Side::Left, Side::Below, Side::Above] {
         assert!(sides.contains(&side), "{side:?}");
     }
+}
+
+/// Après « Annuler », l'équipement est revenu avant le plan : en attendant, son cadre est déjà celui qu'il aura.
+#[test]
+fn annuler_ne_coupe_pas_le_cadre_en_attendant_le_plan() {
+    use kyf_app::model::DeviceSize;
+    use kyf_scene::label::Side;
+    let mut window = build(
+        builder(Theme::Light, [1280.0, 800.0], 1.0),
+        Sample::Generated(500),
+    );
+    theme::set_contrast(&window.ctx, true);
+    settle(&mut window);
+    for (side, x, y) in [
+        (Side::Below, 0.0, -200.0),
+        (Side::Right, -200.0, 0.0),
+        (Side::Left, 200.0, 0.0),
+    ] {
+        for size in [None, Some(DeviceSize::Small), Some(DeviceSize::Large)] {
+            let devices = window.state().session().document().devices().to_vec();
+            let mut is_tried = false;
+            for device in devices {
+                let id = &device.id;
+                let named = |window: &Window| window.state().session().name_place(id).map(|(side, _)| side);
+                let session = window.state_mut().session_mut();
+                session.set_view(kyf_scene::View {
+                    zoom: 1.0,
+                    origin: Point::new(device.position.x - 640.0, device.position.y - 400.0),
+                });
+                if named(&window) != Some(side) {
+                    continue;
+                }
+                window.state_mut().session_mut().select_only([id.clone()]);
+                settle(&mut window);
+                let whole = drawn_frame(&window, id);
+                let objects = vec![id.clone()];
+                let command = match size {
+                    None => Command::Move {
+                        objects,
+                        by: Position { x, y },
+                    },
+                    Some(size) => Command::SetDevice {
+                        objects,
+                        setting: DeviceSetting::Size(size),
+                    },
+                };
+                let session = window.state_mut().session_mut();
+                session.play(&command).unwrap().unwrap();
+                settle(&mut window);
+                let is_kept = named(&window) == Some(side);
+                assert!(window.state_mut().session_mut().undo().unwrap());
+                // Son nom a changé de côté : un autre équipement dira mieux si le cadre tient.
+                if !is_kept {
+                    settle(&mut window);
+                    continue;
+                }
+                let (mut late, start) = (0, Instant::now());
+                while window.state().session().draft().is_some() {
+                    window.step();
+                    let frame = drawn_frame(&window, id);
+                    let gap = (frame.min - whole.min).abs().max((frame.max - whole.max).abs());
+                    assert!(
+                        gap.max_elem() < 1.5,
+                        "{side:?} {size:?} {late} : {frame:?} {whole:?}"
+                    );
+                    late += 1;
+                    assert!(start.elapsed() < Duration::from_secs(60));
+                }
+                assert!(late > 0);
+                settle(&mut window);
+                assert_eq!(drawn_frame(&window, id), whole);
+                is_tried = true;
+                break;
+            }
+            assert!(is_tried, "{side:?} {size:?} : aucun nom ne garde son côté");
+        }
+    }
+}
+
+/// Le cadre de cet équipement tel qu'il vient d'être peint, compté depuis son milieu.
+fn drawn_frame(window: &Window, id: &ObjectId) -> egui::Rect {
+    let center = window.state().session().place(id).map(|place| place.center());
+    let center = center.map_or(egui::Pos2::ZERO, |at| pos2(at.x as f32, at.y as f32));
+    let all = frames(window, center);
+    assert_eq!(all.len(), 1, "{all:?}");
+    all[0].translate(-center.to_vec2())
 }

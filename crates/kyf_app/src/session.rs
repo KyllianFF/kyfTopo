@@ -978,9 +978,12 @@ impl Session {
         self.revealed.cut = cut.collect();
     }
 
-    /// Le côté et la place à l'écran du nom de cet équipement, s'il s'écrit à ce zoom et là où le plan le montre.
+    /// Le côté et la place à l'écran du nom de cet équipement, s'il s'écrit à ce zoom. Tant que le plan n'est pas à jour, il suit
+    /// l'équipement, déplacé ou changé de taille.
     pub fn name_place(&self, id: &ObjectId) -> Option<(Side, Rect)> {
-        let rank = self.plan.document().rank(id)?;
+        let shown = self.plan.document();
+        let rank = shown.rank(id)?;
+        let (from, to) = (shown.devices().get(rank)?, self.document.device(id)?);
         let own = Target::Device(rank);
         if self.aside.contains(&own) {
             return None;
@@ -995,7 +998,20 @@ impl Session {
                 Shape::Label(label) => Some(label),
                 _ => None,
             })
-            .find_map(|label| Some((label.side, self.view.label(label)?.place)))
+            .find_map(|label| {
+                let place = self.view.label(label)?.place;
+                // Plus grand, son dessin s'éloigne d'autant de son milieu, et le nom avec lui.
+                let wider = kyf_layout::side(to.size) / kyf_layout::side(from.size) - 1.0;
+                let (right, down) = match label.side {
+                    Side::Right | Side::Left => (label.anchor.x - from.position.x, 0.0),
+                    Side::Below | Side::Above => (0.0, label.anchor.y - from.position.y),
+                    Side::Center => (0.0, 0.0),
+                };
+                let x = (to.position.x - from.position.x + right * wider) * self.view.zoom;
+                let y = (to.position.y - from.position.y + down * wider) * self.view.zoom;
+                let moved = |point: Point| Point::new(point.x + x, point.y + y);
+                Some((label.side, Rect::from_points(moved(place.min), moved(place.max))))
+            })
     }
 
     /// De quel côté d'un équipement s'écrit son nom, s'il s'écrit à ce zoom.
