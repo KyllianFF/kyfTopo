@@ -1156,19 +1156,20 @@ fn la_liste_s_en_va_avec_son_faisceau() {
     }
 }
 
-/// En lecture seule, la liste se lit, et aucun port n'y change.
+/// En lecture seule, la liste se ferme avec la petite barre, et aucun port n'a changé.
 #[test]
-fn en_lecture_seule_la_liste_ne_change_rien() {
+fn en_lecture_seule_la_liste_se_ferme() {
     let mut window = chosen(Theme::Light, [1280.0, 800.0]);
     bundled(&mut window, 2);
     let start = window.state().session().document().clone();
     press(&mut window, "2 câbles");
     window.state_mut().session_mut().freeze(true);
     settle(&mut window);
-    assert!(list_is_open(&window));
-    press(&mut window, "Port de SW-Core : 1/5");
-    assert!(!is_open(&window));
+    assert!(!list_is_open(&window) && !is_shown(&window, BAR));
     assert_eq!(*window.state().session().document(), start);
+    window.state_mut().session_mut().freeze(false);
+    settle(&mut window);
+    assert!(!list_is_open(&window) && is_shown(&window, BAR));
 }
 
 /// À toutes les tailles, avec peu ou beaucoup de câbles et des noms ordinaires ou très longs : la liste est entière à l'écran, ne

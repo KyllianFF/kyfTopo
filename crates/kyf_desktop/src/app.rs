@@ -392,6 +392,18 @@ impl App {
         self.rename.close();
     }
 
+    /// Le schéma se regarde seulement, peut-être depuis cette image : range ce qui servait à le modifier. Un nom ou une saisie en cours
+    /// reste à son champ, qui dira pourquoi il ne se garde pas.
+    fn lock_up(&mut self, ctx: &Context) {
+        if self.session().changes() {
+            return;
+        }
+        self.catalog.close();
+        self.insert.close();
+        self.tools.disarm(self.open.session_mut());
+        self.cable_bar.close_list(ctx, None);
+    }
+
     /// Dessine une image. `work` : travail du processeur pour l'image précédente, en secondes.
     pub fn show(&mut self, ui: &mut Ui, work: Option<f32>) {
         self.given = 0;
@@ -420,6 +432,7 @@ impl App {
             return;
         }
         self.give_view_back();
+        self.lock_up(ui.ctx());
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
         let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
@@ -892,7 +905,7 @@ impl App {
                 self.menu.open(at, self.open.session());
                 ctx.request_repaint();
             }
-            Effect::Window(Action::Properties) => self.open_properties(ui),
+            Effect::Window(Action::Properties) => self.open_properties(ui, bars),
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
             Effect::Window(Action::Find) => self.find(ctx, ""),
             Effect::Window(Action::Measures) if self.asks() => {}
@@ -995,7 +1008,8 @@ impl App {
             || self.catalog.is_open()
             || self.insert.is_open()
             || self.drawer.height() > 0.0
-            || self.meter.running());
+            || self.meter.running()
+            || !self.session().changes());
         let small = if self.properties.is_shown() {
             Small::Discreet
         } else if self.properties.is_coming() {
@@ -1252,7 +1266,7 @@ impl App {
 
     /// Ce qui se lit sur un schéma vide.
     fn start_here(&mut self, ui: &mut Ui, palette: &Palette, bars: &Bars) {
-        if !self.session().document().devices().is_empty() {
+        if !self.session().document().devices().is_empty() || !self.session().changes() {
             return;
         }
         let (width, size, below) = START;

@@ -252,6 +252,25 @@ pub enum Action {
 }
 
 impl Action {
+    /// Vrai pour ce qui modifie le schéma, ou ouvre de quoi le modifier. Un schéma que l'on regarde seulement le refuse : voir
+    /// [`Session::allows`](crate::session::Session::allows). Les flèches n'y sont pas : sans rien de choisi, elles déplacent la vue.
+    pub fn edits(self) -> bool {
+        matches!(
+            self,
+            Self::Undo
+                | Self::Redo
+                | Self::Delete
+                | Self::Add
+                | Self::Insert
+                | Self::AddSwitch
+                | Self::AddFirewall
+                | Self::Connect
+                | Self::Paste
+                | Self::Duplicate
+                | Self::Rename
+        )
+    }
+
     /// Vrai pour ce qui se fait des fichiers et des onglets : à la fenêtre, et depuis un champ aussi.
     pub fn is_for_files(self) -> bool {
         matches!(

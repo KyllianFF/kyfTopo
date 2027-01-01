@@ -53,6 +53,12 @@ mod files;
 mod legend;
 #[path = "window/link.rs"]
 mod link;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/locked.rs"]
+mod locked;
 #[path = "window/modify.rs"]
 mod modify;
 #[path = "window/names.rs"]

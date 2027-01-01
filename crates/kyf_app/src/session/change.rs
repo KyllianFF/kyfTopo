@@ -7,6 +7,7 @@ use super::Session;
 use super::selection::existing;
 use crate::focus::Target;
 use crate::plan::{Draft, Plan, Version};
+use crate::shortcuts::Action;
 use kyf_edit::{Command, Extra, Refusal, Report, Restored, Transaction};
 use kyf_format::{Access, Forgotten, Kept};
 use kyf_layout::{Gesture, Hints, Lost};
@@ -162,6 +163,11 @@ impl Session {
     /// Vrai s'il se modifie. Sinon, on le regarde seulement.
     pub fn changes(&self) -> bool {
         self.can_change().is_ok()
+    }
+
+    /// Vrai si cette action se fait ici. Ce qui modifie se grise et se refuse quand le schéma se regarde seulement.
+    pub fn allows(&self, action: Action) -> bool {
+        !action.edits() || self.changes()
     }
 
     /// Refuse si le schéma se regarde seulement.

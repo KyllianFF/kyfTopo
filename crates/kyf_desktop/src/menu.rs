@@ -4,6 +4,7 @@ use crate::bar::{key, menu_frame};
 use crate::theme::Palette;
 use crate::widgets::{Line, menu_rule, menu_title};
 use eframe::egui::{self, Popup, PopupKind, Pos2, SetOpenCommand, Ui, accesskit::Role};
+use kyf_app::details::READ_ONLY;
 use kyf_app::model::ObjectId;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
@@ -67,7 +68,10 @@ impl Menu {
                 let name = shortcuts::of(Action::Connect).map_or("", |line| line.name);
                 let key = key(Action::Connect);
                 let line = Line::new(Role::MenuItem, name, WIDTH).key(&key);
-                if line.show(ui, palette).clicked() {
+                if allowed(line, Action::Connect, session)
+                    .show(ui, palette)
+                    .clicked()
+                {
                     asked = Some(Action::Connect);
                 }
                 let name = shortcuts::of(Action::Properties).map_or("", |line| line.name);
@@ -82,18 +86,31 @@ impl Menu {
                 let name = shortcuts::of(action).map_or("", |line| line.name);
                 let key = key(action);
                 let line = Line::new(Role::MenuItem, name, WIDTH).key(&key);
-                if line.enabled(has_devices).show(ui, palette).clicked() {
+                let line = allowed(line.enabled(has_devices), action, session);
+                if line.show(ui, palette).clicked() {
                     asked = Some(action);
                 }
             }
             menu_rule(ui, palette, WIDTH);
             let key = key(Action::Delete);
             let remove = Line::new(Role::MenuItem, "Retirer", WIDTH).key(&key).alert();
-            if remove.show(ui, palette).clicked() {
+            if allowed(remove, Action::Delete, session)
+                .show(ui, palette)
+                .clicked()
+            {
                 asked = Some(Action::Delete);
             }
         });
         asked
+    }
+}
+
+/// La ligne de cette action, grisée avec sa raison si le schéma se regarde seulement.
+fn allowed<'a>(line: Line<'a>, action: Action, session: &Session) -> Line<'a> {
+    if session.allows(action) {
+        line
+    } else {
+        line.because(READ_ONLY)
     }
 }
 
