@@ -249,7 +249,7 @@ fn lost(a: &Side<'_>, b: &Side<'_>, of_a: &Set, of_b: &Set) -> Set {
 const WORDS: usize = 64;
 
 /// Des VLAN, un bit chacun.
-struct Set([u64; WORDS]);
+pub(crate) struct Set([u64; WORDS]);
 
 impl Default for Set {
     fn default() -> Self {
@@ -258,7 +258,7 @@ impl Default for Set {
 }
 
 impl Set {
-    fn new(list: &VlanList) -> Self {
+    pub(crate) fn new(list: &VlanList) -> Self {
         let mut set = Self::default();
         // Le modèle ne donne ses plages que par écrit : « 10,20,30-40 ».
         for part in list.to_string().split(',') {
@@ -300,14 +300,19 @@ impl Set {
     }
 
     /// « Tous » : `1-4094`, ou ce qu'un switch en écrit, sans ceux qu'il se réserve : `2-1001`, `1-3967,4048-4093`.
-    fn is_all(&self) -> bool {
+    pub(crate) fn is_all(&self) -> bool {
         (2..=1_001).all(|vlan| self.holds(vlan))
+    }
+
+    /// Ses numéros, dans l'ordre.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = u16> {
+        (1..=VlanId::MAX).filter(|vlan| self.holds(*vlan))
     }
 
     /// Ses morceaux, dans l'ordre.
     fn ranges(&self) -> Vec<(u16, u16)> {
         let mut ranges: Vec<(u16, u16)> = Vec::new();
-        for vlan in (1..=VlanId::MAX).filter(|vlan| self.holds(*vlan)) {
+        for vlan in self.numbers() {
             match ranges.last_mut() {
                 Some((_, last)) if *last + 1 == vlan => *last = vlan,
                 _ => ranges.push((vlan, vlan)),

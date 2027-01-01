@@ -97,11 +97,7 @@ pub struct Line {
 impl Line {
     /// Mesure un texte. Trop long, il est coupé et finit par « … » ; un retour à la ligne devient un espace.
     pub fn new(text: &str, face: Face, size: f64, token: Token) -> Self {
-        let mut clean: String = text
-            .trim()
-            .chars()
-            .map(|one| if one.is_control() { ' ' } else { one })
-            .collect();
+        let mut clean = clean(text);
         let mut width = font::width(face, &clean);
         let cut = width > MAX_WIDTH;
         if cut {
@@ -118,6 +114,27 @@ impl Line {
         }
         Self {
             text: clean.into(),
+            face,
+            size,
+            token,
+            width,
+            cut,
+        }
+    }
+
+    /// Un nom, coupé au milieu s'il dépasse `most` pour une taille de 1 : « Switch du…, étage 2 ». Les noms d'un réseau
+    /// diffèrent souvent par leur fin, qui reste donc lisible.
+    pub fn shortened(text: &str, face: Face, size: f64, token: Token, most: f64) -> Self {
+        let most = most.min(MAX_WIDTH);
+        let mut text = clean(text);
+        let mut width = font::width(face, &text);
+        let cut = width > most;
+        if cut {
+            text = middle(&text, face, most - font::letter(face, '…'));
+            width = font::width(face, &text);
+        }
+        Self {
+            text: text.into(),
             face,
             size,
             token,
@@ -158,6 +175,51 @@ impl Line {
             Face::Regular | Face::Mono => 1.25,
         }
     }
+}
+
+/// Le texte sur une seule ligne, sans vide autour.
+fn clean(text: &str) -> String {
+    let one_line = |one: char| if one.is_control() { ' ' } else { one };
+    text.trim().chars().map(one_line).collect()
+}
+
+/// Il unit deux images en une seule : « 👩 » et « 💻 » en font une troisième.
+const JOINER: char = '\u{200d}';
+
+/// Le début et la fin de ce texte, aussi larges l'un que l'autre, avec « … » entre eux. `room` : leur largeur à eux deux.
+fn middle(text: &str, face: Face, room: f64) -> String {
+    let (mut start, mut end) = (text.chars(), text.chars());
+    let (mut head, mut tail) = ((0, 0.0), (text.len(), 0.0));
+    loop {
+        // Le côté le plus court prend la lettre suivante.
+        let is_head = head.1 <= tail.1;
+        let next = if is_head { start.next() } else { end.next_back() };
+        let Some(one) = next else { break };
+        let width = font::letter(face, one);
+        if head.1 + tail.1 + width > room {
+            break;
+        }
+        if is_head {
+            head = (head.0 + one.len_utf8(), head.1 + width);
+        } else {
+            tail = (tail.0 - one.len_utf8(), tail.1 + width);
+        }
+    }
+    // Un accent séparé de sa lettre s'écrirait sur le « … », et une image coupée en deux en montrerait une autre.
+    let follows =
+        |one: char| matches!(one, '\u{300}'..='\u{36f}' | JOINER | '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}');
+    let splits = |(start, end): (&str, &str)| end.starts_with(follows) || start.ends_with(JOINER);
+    let before = |at: usize| text[..at].char_indices().next_back().map(|(at, _)| at);
+    let after = |at: usize| text[at..].chars().next().map(|one| at + one.len_utf8());
+    let own = |at: &usize| splits(text.split_at(*at));
+    let (mut head, mut tail) = (head.0, tail.0.max(head.0));
+    while let Some(at) = before(head).filter(|_| own(&head)) {
+        head = at;
+    }
+    while let Some(at) = after(tail).filter(|_| own(&tail)) {
+        tail = at;
+    }
+    format!("{}…{}", text[..head].trim_end(), text[tail..].trim_start())
 }
 
 /// Le cadre d'une étiquette posée sur un câble.
@@ -460,6 +522,19 @@ mod tests {
         }
     }
 
+    /// Un nom sur deux lignes, qui garde aussi cette place.
+    fn two(side: Side, shift: f64) -> Label {
+        let block = block(side, shift);
+        let lines = ["Commutateur du", "bâtiment A"];
+        Label {
+            lines: lines
+                .map(|text| Line::new(text, Face::Strong, NAME_SIZE, Token::Text))
+                .into(),
+            waiting: Some(block.lines[1].clone()),
+            ..block
+        }
+    }
+
     /// Tous les zooms, serrés.
     fn zooms() -> impl Iterator<Item = f64> {
         (0..=400).map(|step| NAMES_FROM * (MAX_ZOOM / NAMES_FROM).powf(f64::from(step) / 400.0))
@@ -516,7 +591,7 @@ mod tests {
     fn de_plus_pres_une_etiquette_reste_dans_sa_place() {
         for side in SIDES {
             for shift in [-1.0, 0.0, 1.0] {
-                for label in [block(side, shift), alone(side, shift)] {
+                for label in [block(side, shift), alone(side, shift), two(side, shift)] {
                     let mut before = label.zone(NAMES_FROM).expand(1e-9);
                     for zoom in zooms() {
                         let zone = label.zone(zoom);
@@ -660,6 +735,57 @@ mod tests {
             for letter in ['g', 'j', 'p', 'ç', ')', '/'] {
                 assert!(f64::from(-bounds(letter).y_min) <= DESCENT, "{face:?} {letter}");
             }
+        }
+    }
+
+    #[test]
+    fn un_nom_se_coupe_au_milieu_et_garde_ses_deux_bouts() {
+        let line = |text: &str, most: f64| Line::shortened(text, Face::Strong, NAME_SIZE, Token::Text, most);
+        let floors = [1, 2].map(|floor| format!("Switch du bâtiment A, étage {floor}"));
+        for most in [6.0, 7.0, 9.5, 13.0] {
+            let [one, two] = [&floors[0], &floors[1]].map(|name| line(name, most));
+            assert!(
+                one.is_cut() && one.width() <= most && one.width() > most - 1.5,
+                "{one:?}"
+            );
+            assert!(
+                one.text().starts_with("Swi") && one.text().ends_with("e 1"),
+                "{one:?}"
+            );
+            assert_ne!(one.text(), two.text());
+            // Autant de place au début qu'à la fin, sans vide autour du « … ».
+            let (head, tail) = one.text().split_once('…').unwrap();
+            let [head, tail] = [head, tail].map(|part| {
+                assert_eq!(part, part.trim());
+                font::width(Face::Strong, part)
+            });
+            assert!((head - tail).abs() < 1.5, "{one:?}");
+        }
+        // Celui qui tient reste entier ; sans largeur donnée, il a celle de tout texte.
+        assert_eq!(line(" SW-1\n(haut) ", 7.0).text(), "SW-1 (haut)");
+        assert!(!line("SW-1", 7.0).is_cut());
+        let long = line(&"Commutateur du bâtiment principal ".repeat(3), f64::INFINITY);
+        assert!(long.is_cut() && long.width() <= MAX_WIDTH && long.text().ends_with("principal"));
+        // Une image faite de plusieurs signes reste entière ou s'en va : ni teinte seule, ni moitié d'image.
+        for whole in [
+            "👩\u{200d}💻",
+            "👍\u{1f3fd}",
+            "❤\u{fe0f}",
+            "👩\u{1f3ff}\u{200d}💻",
+        ] {
+            for most in 4..60 {
+                let made = line(&whole.repeat(20), f64::from(most) / 4.0);
+                let (head, tail) = made.text().split_once('…').unwrap();
+                for side in [head, tail] {
+                    assert_eq!(side.replace(whole, ""), "", "{made:?}");
+                }
+            }
+        }
+        // Un accent à part suit sa lettre ou s'en va, et rien ne s'arrête au milieu d'un signe.
+        for most in 0..60 {
+            let accents = line(&"e\u{301}🖧".repeat(20), f64::from(most) / 4.0);
+            let (_, tail) = accents.text().split_once('…').unwrap();
+            assert!(!tail.starts_with('\u{301}'), "{accents:?}");
         }
     }
 

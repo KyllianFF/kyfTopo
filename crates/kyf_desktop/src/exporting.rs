@@ -39,7 +39,7 @@ const AROUND: f32 = 22.0;
 /// Hauteur de l'aperçu, au plus. Il cède la place qu'il faut pour que rien ne défile, jusqu'à la deuxième. La dernière sert quand la
 /// partie droite défile de toute façon.
 const PREVIEW: f32 = 188.0;
-const LEAST_PREVIEW: f32 = 116.0;
+const LEAST_PREVIEW: f32 = 100.0;
 const SHORT_PREVIEW: f32 = 148.0;
 /// Écart au-dessus de la phrase sur ce qui n'est pas masqué.
 const STAYS: f32 = 8.0;
@@ -882,7 +882,7 @@ impl Exporting {
     /// `top` : le haut de la partie droite.
     fn values(&mut self, ui: &mut Ui, palette: &Palette, top: f32) {
         let Some(Ok(made)) = &self.made else { return };
-        title(ui, palette, texts::SHOWS, "");
+        title(ui, palette, texts::shows(made.wish.format), "");
         let mut wish = self.wish;
         let rows = [
             (

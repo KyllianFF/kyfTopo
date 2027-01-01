@@ -624,6 +624,16 @@ pub fn free_texts(document: &Document) -> impl Iterator<Item = (Option<Place>, &
         .chain(vlans.map(|vlan| (Some(Place::VlanName), &*vlan.name)))
 }
 
+/// Vrai si un fichier de kyfTopo écrit le numéro d'un VLAN : ceux du schéma, de ses ports et de ses agrégats, montrés par le plan ou non.
+pub fn has_vlan_numbers(document: &Document) -> bool {
+    let ports = document.devices().iter().flat_map(|device| &device.interfaces);
+    let groups = document.aggregates().iter();
+    let mut vlans = ports
+        .filter_map(|port| port.vlans.as_ref())
+        .chain(groups.filter_map(|group| group.vlans.as_ref()));
+    !document.vlans().is_empty() || vlans.any(|own| own.untagged.is_some() || own.tagged.is_some())
+}
+
 /// Des identifiants neufs, qui ne disent rien.
 fn rename_ids(devices: &mut [Device], links: &mut [Link], groups: &mut [Aggregate], vlans: &mut [Vlan]) {
     let mut names: HashMap<ObjectId, ObjectId> = HashMap::new();

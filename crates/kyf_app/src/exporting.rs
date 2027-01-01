@@ -223,28 +223,32 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let mut has_types = false;
     let (mut shot, mut warns) = (None, wish.format != Format::Kyftopo);
     let mut session = None;
-    let mut has_numbers = false;
+    let has_numbers;
     let (bytes, changes) = match wish.format {
         Format::Kyftopo => {
             let fields = original.devices().iter().map(|device| &device.address);
             let fields = fields
                 .chain(ports.map(|port| &port.address))
                 .filter(|address| own(address));
-            addresses = fields.count()
+            let fields = fields.count();
+            addresses = fields
                 + mask::free_texts(original)
                     .filter(|(_, text)| probe.has_address(text))
                     .count();
+            // Une adresse qui sert de nom, elle, se voit sur le plan.
+            let hides = fields > 0 && !wish.hidden.addresses && !original.labels().addresses;
             for (place, _) in mask::free_texts(original).filter(|(_, text)| !text.trim().is_empty()) {
                 has_types |= place.is_none();
                 places.extend(place);
             }
+            has_numbers = mask::has_vlan_numbers(original);
             let bytes = if wish.hidden.any() {
                 masked(saving, &document)?
             } else {
                 saving.copied().map_err(unmade)?
             };
             let has_more = *saving.kept != Kept::default();
-            (bytes, texts::kept(wish.hidden.any(), has_more))
+            (bytes, texts::kept(wish.hidden.any(), has_more, hides))
         }
         Format::DrawIo | Format::Visio => {
             let layout = kyf_layout::layout_after(&document, &saving.memory);

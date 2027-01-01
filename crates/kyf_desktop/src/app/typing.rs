@@ -1,0 +1,270 @@
+//! Le tiroir des propriétés dans la fenêtre : sa place, et ce qui s'y tape.
+
+use super::{App, between};
+use crate::bar::Bars;
+use crate::properties::panel::See;
+use crate::properties::{self, Ask, Click, Hands, Then, Typed};
+use crate::rename::Named;
+use crate::theme::Palette;
+use eframe::egui::{Context, Event, Key, Ui};
+use kyf_app::details;
+use kyf_app::plan::Version;
+use kyf_app::session::Refused;
+use kyf_app::texts;
+use kyf_app::tools::Tool;
+use kyf_app::{Command, DeviceSetting};
+
+impl App {
+    /// Décide s'il se voit, et lui fait sa place. Rend la saisie dont le champ s'en va. `whole` : les barres sans lui.
+    pub(super) fn place_properties(&mut self, ui: &Ui, whole: &Bars) -> Option<Typed> {
+        let hands = Hands {
+            is_busy: self.tools.is_busy(),
+            carries: self.tools.placing().is_some() || self.tools.cable().is_some() || self.catalog.is_open(),
+        };
+        let before = self.properties.room();
+        let seen = (self.open.shown(), self.open.session());
+        let typed = self.properties.settle(ui, whole, seen, hands);
+        let now = self.properties.room();
+        if before != now {
+            match now {
+                None => self.drawer.close(),
+                Some(room) if room.is_below => self.drawer.open_below(room.rect.height()),
+                Some(_) => self.drawer.open(properties::WIDTH),
+            }
+        }
+        let free = between(ui.max_rect(), &self.with_drawer(ui, whole));
+        // Le menu des ports a aussi pu le faire glisser, et le rendra.
+        let ports = self.ports.slid(self.open.shown(), self.open.session().view());
+        let left = self.drawer.slid().1 - ports.0;
+        if let Some(by) = self.properties.slides(ui, self.open.session(), left, free) {
+            self.drawer.slide(by + self.drawer.slid().1, false);
+        }
+        typed
+    }
+
+    /// Les touches et le clic qui quittent un champ du tiroir, avant que le plan ne les voie.
+    pub(super) fn type_on(&mut self, ui: &Ui) {
+        let Some((typed, field, then)) = self.properties.listen(ui.ctx()) else {
+            return;
+        };
+        ui.ctx().request_repaint();
+        let is_kept = typed.is_none_or(|typed| self.write(typed, then == Then::Stay, ui.ctx()));
+        match then {
+            Then::Stay if is_kept => {
+                if let Some(field) = field {
+                    self.properties.stay(field);
+                }
+            }
+            Then::Plan => self.leave_properties(ui, true),
+            Then::Stay | Then::Leave => {}
+        }
+    }
+
+    /// Un clic sur un équipement ouvre le tiroir.
+    pub(super) fn follow(&mut self, ui: &Ui, whole: &Bars, before: Version) {
+        let is_writing = self.rename.is_open() || self.insert.is_open() || self.meter.running();
+        let click = Click {
+            pressed: self.canvas.pressed,
+            holds: self.tools.tool() != Tool::Select
+                || self.tools.placing().is_some()
+                || self.tools.cable().is_some()
+                || is_writing,
+            moves: self.session().dragged().is_some() || self.tools.frame().is_some(),
+            is_busy: self.tools.is_busy(),
+            before,
+            room: properties::room(ui, whole),
+        };
+        self.properties.follow(ui, self.open.session(), &click);
+    }
+
+    /// Alt+Entrée, « Propriétés » d'un menu ou de la petite barre.
+    pub(super) fn open_properties(&mut self, ui: &Ui) {
+        if self.session().selection().is_empty() && self.canvas.has_keyboard(ui) {
+            // Rien n'est choisi, mais le clavier est sur un équipement.
+            let current = self.session().stops(true).current.map(|spot| spot.id);
+            self.session_mut().select(current);
+        }
+        self.catalog.close();
+        self.insert.close();
+        let by_mouse = ui.input(|input| input.pointer.any_released());
+        // Entrée ferait aussitôt quitter le champ où l'on arrive.
+        ui.input_mut(|input| {
+            input
+                .events
+                .retain(|event| !matches!(event, Event::Key { key: Key::Enter, .. }));
+        });
+        self.properties.open(!by_mouse);
+        ui.ctx().request_repaint();
+    }
+
+    /// Ferme le tiroir et rend le clavier à l'équipement. `rings` : son cadre se montre.
+    pub(super) fn close_properties(&mut self, ui: &Ui, rings: bool) {
+        self.keep_field(ui.ctx());
+        self.properties.close();
+        self.leave_properties(ui, rings);
+    }
+
+    /// Le clavier va du tiroir au plan.
+    fn leave_properties(&mut self, ui: &Ui, rings: bool) {
+        let session = self.open.session_mut();
+        let first = session.selection().first().cloned();
+        if let Some(id) = first {
+            session.hold(&id);
+            self.canvas.take_keyboard(ui, &id);
+            self.canvas.comes_back(rings);
+        }
+    }
+
+    /// Le pose, et fait ce qu'il demande.
+    pub(super) fn show_properties(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
+        let Some(work) = self.open.shown() else {
+            return;
+        };
+        let see = See {
+            palette,
+            work,
+            session: self.open.session(),
+        };
+        let asks = self.properties.show(ui, &see);
+        for ask in asks {
+            ui.ctx().request_repaint();
+            match ask {
+                Ask::Close { by_key } => self.close_properties(ui, by_key),
+                Ask::Do(action) => self.act(action, bars, ui),
+                Ask::Lock(locked) => self.set(DeviceSetting::Locked(locked), ui.ctx()),
+                Ask::Size(size) => self.set(DeviceSetting::Size(size), ui.ctx()),
+                Ask::Write(typed) => _ = self.write(typed, false, ui.ctx()),
+                Ask::Go(id) => {
+                    self.keep_field(ui.ctx());
+                    self.session_mut().reveal(&id);
+                    self.give_keyboard(ui, &id, bars);
+                }
+            }
+        }
+    }
+
+    /// Règle l'équipement choisi.
+    fn set(&mut self, setting: DeviceSetting, ctx: &Context) {
+        self.keep_field(ctx);
+        let objects = self.session().selection().to_vec();
+        let command = Command::SetDevice { objects, setting };
+        if let Err(refused) = self.session_mut().play(&command) {
+            self.refuse(&refused, ctx);
+        }
+    }
+
+    /// Garde tout ce qui s'écrit, comme un clic ailleurs : le nom sur le plan, puis le champ du tiroir. À appeler avant tout ce qui
+    /// change de schéma, l'enregistre ou le ferme. Un nom refusé laisse l'ancien.
+    pub(super) fn keep_typing(&mut self, ctx: &Context) {
+        if let Some(Named { device, name, .. }) = self.rename.leave(ctx, usize::MAX) {
+            let _ = self.session_mut().play(&Command::Rename { device, name });
+        }
+        self.keep_field(ctx);
+    }
+
+    /// Garde le champ du tiroir.
+    pub(super) fn keep_field(&mut self, ctx: &Context) {
+        if let Some(typed) = self.properties.leave(ctx, usize::MAX) {
+            self.write(typed, false, ctx);
+        }
+    }
+
+    /// Écrit une saisie là où elle a commencé, ou nulle part. `stays` : refusée, elle reste dans son champ. Vrai si elle est écrite.
+    pub(super) fn write(&mut self, typed: Typed, stays: bool, ctx: &Context) -> bool {
+        ctx.request_repaint();
+        let is_there = self.open.shown() == Some(typed.work)
+            && self.session().document().device(&typed.device).is_some();
+        if !is_there {
+            self.lose(details::not_kept(&typed.text), typed);
+            return false;
+        }
+        if !self.session().changes() {
+            self.lose(details::not_kept_read_only(&typed.text), typed);
+            return false;
+        }
+        let command = match typed.field.command(&typed.device, &typed.text) {
+            Ok(command) => command,
+            Err(why) => return self.hand_back(typed, why.to_string(), stays),
+        };
+        match self.session_mut().play(&command) {
+            Ok(report) => {
+                let device = self.session().document().device(&typed.device);
+                let renamed = device.filter(|_| report.is_some() && typed.field == details::Field::Name);
+                if let Some(device) = renamed {
+                    let notice = texts::renamed(&device.name);
+                    self.properties.tell(notice.text);
+                }
+                true
+            }
+            Err(Refused::ReadOnly) => {
+                self.lose(details::not_kept_read_only(&typed.text), typed);
+                false
+            }
+            Err(refused) => self.hand_back(typed, texts::refused(&refused).to_string(), stays),
+        }
+    }
+
+    /// La saisie est refusée : son champ la reprend et dit pourquoi, ou un message la cite s'il s'en va.
+    fn hand_back(&mut self, typed: Typed, why: String, stays: bool) -> bool {
+        if stays {
+            let device = self.session().document().device(&typed.device);
+            let value = match typed.field {
+                details::Field::Name => device.map(|device| device.name.clone()),
+                _ => details::device(self.session().document(), &typed.device)
+                    .and_then(|own| own.address.map(str::to_owned)),
+            };
+            self.properties.refuse(typed, value.unwrap_or_default(), why);
+        } else {
+            self.lose(details::not_kept(&typed.text), typed);
+        }
+        false
+    }
+
+    /// Dit qu'une saisie n'est pas gardée, et propose de la copier.
+    fn lose(&mut self, text: String, typed: Typed) {
+        self.lost = typed.text;
+        self.notices.lost(text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Sample;
+    use kyf_app::files::Work;
+    use kyf_app::model::ObjectId;
+
+    /// Le schéma montré n'est plus celui de la saisie, ou son équipement n'est plus là : rien ne s'écrit, et la saisie se copie encore.
+    #[test]
+    fn une_saisie_ne_s_ecrit_que_la_ou_elle_a_commence() {
+        let ctx = Context::default();
+        for (is_there, is_shown) in [(true, false), (false, true), (true, true)] {
+            let mut app = App::with(Sample::Siege, String::new());
+            let before = app.session().document().clone();
+            let writes = is_there && is_shown;
+            let known = before.devices()[0].id.clone();
+            let device = if is_there { known } else { ObjectId::new("parti") };
+            let work = if is_shown {
+                app.open.shown().unwrap()
+            } else {
+                Work::start()
+            };
+            let typed = Typed {
+                work,
+                device,
+                field: details::Field::Name,
+                text: "Ailleurs".to_owned(),
+            };
+            assert_eq!(app.write(typed, true, &ctx), writes);
+            assert_eq!(*app.session().document() != before, writes);
+            assert_eq!(app.lost == "Ailleurs", !writes);
+            assert_eq!(app.notices.is_shown(), !writes);
+            app.answer_message(None, &ctx);
+            assert_eq!(app.lost == "Ailleurs", !writes, "le message est encore là");
+            // Un autre message prend sa place : la saisie s'en va avec lui.
+            app.say(texts::renamed("PC-101"));
+            app.answer_message(None, &ctx);
+            assert!(app.lost.is_empty());
+        }
+    }
+}

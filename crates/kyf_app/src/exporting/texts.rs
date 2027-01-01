@@ -14,8 +14,15 @@ pub const TITLE: &str = "Exporter le schéma";
 pub const FORMAT: &str = "Format";
 /// Au-dessus de l'image.
 pub const PREVIEW: &str = "Aperçu";
-/// Au-dessus des valeurs que l'on peut masquer.
-pub const SHOWS: &str = "Ce fichier montre";
+/// Au-dessus des valeurs que l'on peut masquer. Un fichier de kyfTopo a aussi ce que son plan ne montre pas.
+pub fn shows(format: Format) -> &'static str {
+    match format {
+        Format::Kyftopo => "Ce fichier contient",
+        _ => "Ce fichier montre",
+    }
+}
+/// Dans « Dans ce fichier », en premier, quand son plan cache des adresses.
+pub const HIDDEN: &str = "les adresses, que le plan ne montre pas";
 /// La case de chacune.
 pub const HIDE: &str = "Masquer";
 /// Continuer.
@@ -92,9 +99,12 @@ pub fn names(number: usize) -> String {
     many(number, "nom d'équipement", "noms d'équipements")
 }
 
-/// Ce qu'il faut savoir d'un fichier de kyfTopo.
-pub(super) fn kept(is_masked: bool, has_more: bool) -> Vec<String> {
+/// Ce qu'il faut savoir d'un fichier de kyfTopo. `hides` : il a des adresses que son plan ne montre pas.
+pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool) -> Vec<String> {
     let mut all = Vec::new();
+    if hides {
+        all.push(HIDDEN.to_owned());
+    }
     if is_masked {
         all.push(
             "les valeurs masquées sont remplacées pour de bon\u{a0}: le rouvrir ne les rend pas".to_owned(),
@@ -146,12 +156,13 @@ pub(super) fn changes(report: &Report) -> Vec<String> {
 }
 
 /// Ce qu'il faut savoir d'une image. `pixels` : la taille d'un PNG, et vrai si elle a été réduite. `waiting` : les étiquettes qui n'ont pas
-/// trouvé leur place.
+/// trouvé leur place. `cut` : les noms d'équipements coupés, que rien n'y montre en entier : une image n'a pas de survol.
 pub(super) fn pictured(
     pixels: Option<((u32, u32), bool)>,
     is_readable: bool,
     has_ports: bool,
     waiting: usize,
+    cut: usize,
 ) -> Vec<String> {
     let mut all = Vec::new();
     match pixels {
@@ -172,16 +183,20 @@ pub(super) fn pictured(
         all.push("à cette taille, les noms ne se liront pas\u{a0}: l'image SVG reste nette".to_owned());
     }
     if has_ports {
-        all.push(
-            "ni ports ni débits au bout des câbles\u{a0}: le plan ne les écrit qu'à partir de 150\u{a0}%"
-                .to_owned(),
-        );
+        all.push("ni ports ni débits, que le plan écrit dès 150\u{a0}%".to_owned());
     }
     if waiting > 0 {
         all.push(many(
             waiting,
             "étiquette sans place sur le plan n'y est pas",
             "étiquettes sans place sur le plan n'y sont pas",
+        ));
+    }
+    if cut > 0 {
+        all.push(many(
+            cut,
+            "nom coupé, entier dans draw.io et Visio",
+            "noms coupés, entiers dans draw.io et Visio",
         ));
     }
     all

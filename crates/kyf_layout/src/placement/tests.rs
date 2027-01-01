@@ -5,9 +5,10 @@ use kyf_model::{
     CableShape, Cabling, Device, DeviceSize, Interface, LabelSettings, ObjectId, PortMode, PortVlans, Speed,
     VlanId, VlanList,
 };
-use kyf_scene::label::{MIN_TEXT, Side};
+use kyf_scene::font::Face;
+use kyf_scene::label::{Line, MIN_TEXT, Side};
 use kyf_scene::path::{Leg, Path};
-use kyf_scene::{MAX_ZOOM, NAMES_FROM, Point, Rect, View};
+use kyf_scene::{MAX_ZOOM, NAMES_FROM, Point, Rect, Token, View};
 
 /// Les paliers, un zoom juste avant chacun et un entre deux.
 fn zooms() -> Vec<f64> {
@@ -42,16 +43,16 @@ fn placed(document: &Document, texts: &Texts) -> Labels {
 /// Les textes d'une même chose, du plus lointain au plus proche : un nom, un cadre d'une pile, un bout de câble. Avec
 /// l'équipement que nomme le premier.
 fn series(labels: &Labels) -> Vec<(Option<usize>, Vec<Label>)> {
-    let get = |number: &usize| labels.board.label(*number).clone();
+    let get = |number: usize| labels.board.label(number).clone();
     let mut all: Vec<(Option<usize>, Vec<Label>)> = Vec::new();
     for name in labels.names.iter().flatten() {
-        all.push((Some(name.device()), name.placed().iter().map(get).collect()));
+        all.push((Some(name.device()), name.placed().map(get).collect()));
     }
     for text in &labels.texts {
         let own: Vec<(usize, Label)> = text
             .placed
             .iter()
-            .map(|(number, _)| (labels.board.owner(*number) % 3, get(number)))
+            .map(|(number, _)| (labels.board.owner(*number) % 3, get(*number)))
             .collect();
         let rows = own.iter().map(|(_, label)| label.row.of).max().unwrap_or(0);
         for rank in 0..rows {
@@ -288,8 +289,8 @@ fn sides(labels: &Labels) -> Vec<Option<Side>> {
         .names
         .iter()
         .map(|name| {
-            let first = name.as_ref()?.placed().first()?;
-            Some(labels.board.label(*first).side)
+            let first = name.as_ref()?.placed().next()?;
+            Some(labels.board.label(first).side)
         })
         .collect()
 }
@@ -442,6 +443,378 @@ fn un_nom_trop_large_de_loin_passe_sur_deux_lignes() {
     let all = series(&labels);
     let near = all[0].1.last().unwrap();
     assert_eq!(near.lines[0].text(), "SW-Distribution");
+}
+
+/// Le même document, avec des noms longs : les uns ne diffèrent que par leur fin, d'autres dépassent toute largeur.
+fn with_long_names(document: &Document, seed: u64) -> Document {
+    let name = |rank: usize| match (rank as u64 + seed) % 4 {
+        0 => format!("SW-{rank}"),
+        1 => format!("SRV-Batiment-Nord-{rank}"),
+        2 => format!("Commutateur du bâtiment A, étage {rank}"),
+        _ => format!(
+            "Baie {} n° {rank}",
+            "de la salle des machines du sous-sol ".repeat(2)
+        ),
+    };
+    let devices = document.devices().iter().cloned().enumerate();
+    let devices = devices.map(|(rank, device)| Device {
+        name: name(rank),
+        ..device
+    });
+    Document::new("Essai", devices.collect(), document.links().to_vec())
+        .unwrap()
+        .with_aggregates(document.aggregates().to_vec())
+        .unwrap()
+        .with_cabling(document.cabling())
+}
+
+/// Des équipements serrés sur une grille, un câble de chacun au suivant, et un voisin de temps en temps retiré.
+fn crowd(seed: u64) -> Document {
+    let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let step = [110.0, 140.0, 180.0][dice.next(3)];
+    let mut devices = Vec::new();
+    for rank in 0..24_usize {
+        if dice.next(6) > 0 {
+            let place = |rank: usize| rank as f64 * step;
+            let mut one = device(rank.to_string(), "", place(rank % 6), 0.8 * place(rank / 6));
+            one.kind = dice.pick(&["switch", "serveur", "poste"]).into();
+            devices.push(one);
+        }
+    }
+    let links = (1..devices.len()).filter(|_| dice.next(3) > 0);
+    let id = |rank: usize| devices[rank].id.as_str().to_owned();
+    let links = links.map(|rank| link(format!("l{rank}"), &id(rank - 1), &id(rank)));
+    let links = links.collect();
+    with_long_names(&document(devices, links), seed)
+}
+
+/// Le nom qu'écrit cette étiquette, et s'il en manque.
+fn name_of(label: &Label) -> (String, bool) {
+    let lines = label.lines.iter().filter(|line| line.face() == Face::Strong);
+    let text: Vec<&str> = lines.map(|line| line.text()).collect();
+    (text.concat(), text.iter().any(|text| text.contains('…')))
+}
+
+fn has_address(label: &Label) -> bool {
+    label.lines.iter().any(|line| line.face() == Face::Mono)
+}
+
+/// Un nom coupé garde ses deux bouts et son texte entier ; en s'approchant, il ne fait que se compléter, et son adresse reste.
+#[test]
+fn un_nom_long_ne_fait_que_se_completer() {
+    let (mut cuts, mut twos, mut lone) = (0, 0, 0);
+    for seed in 0..400 {
+        let document = if seed % 2 == 0 {
+            crowd(seed)
+        } else {
+            with_long_names(&any_document(seed), seed)
+        };
+        let labels = placed(&document, &addresses(&document));
+        assert!(!labels.is_partial());
+        check(&document, &labels, &format!("noms longs, essai {seed}"));
+        for (device, own) in series(&labels) {
+            let Some(device) = device else { continue };
+            let whole = &document.devices()[device].name;
+            // Deux lignes n'ont plus l'espace où elles se coupent.
+            let packed = |text: &str| text.replace(' ', "");
+            for label in &own {
+                let (text, is_cut) = name_of(label);
+                assert_eq!(label.full.as_deref(), is_cut.then_some(whole.as_str()), "{text}");
+                if let Some((head, tail)) = text.split_once('…') {
+                    let [head, tail, whole] = [head, tail, whole].map(packed);
+                    assert!(whole.starts_with(&head) && whole.ends_with(&tail), "{text}");
+                    assert!(head.chars().count() >= 3 && tail.chars().count() >= 3, "{text}");
+                    cuts += 1;
+                } else {
+                    assert_eq!(packed(&text), packed(whole));
+                }
+                twos += usize::from(
+                    label
+                        .lines
+                        .iter()
+                        .filter(|line| line.face() == Face::Strong)
+                        .count()
+                        == 2,
+                );
+                lone += usize::from(!has_address(label));
+            }
+            for pair in own.windows(2) {
+                let [(old, was_cut), (new, is_cut)] = [&pair[0], &pair[1]].map(name_of);
+                let count = |text: &str| text.chars().filter(|one| *one != ' ').count();
+                assert!(was_cut || !is_cut, "essai {seed} : {old} puis {new}");
+                assert!(count(&old) <= count(&new), "essai {seed} : {old} puis {new}");
+                assert!(
+                    !has_address(&pair[0]) || has_address(&pair[1]),
+                    "essai {seed} : {new}"
+                );
+            }
+        }
+    }
+    println!("{cuts} noms coupés, {twos} sur deux lignes, {lone} sans adresse");
+    assert!(cuts > 300 && twos > 300 && lone > 300, "{cuts}, {twos}, {lone}");
+}
+
+/// Ce qui raccourcit un nom est un équipement, un câble ou un autre nom : jamais une adresse.
+#[test]
+fn un_nom_ne_se_coupe_pas_pour_une_adresse() {
+    let mut count = 0;
+    for seed in 0..300 {
+        let document = crowd(seed);
+        let layout = crate::layout(&document);
+        // De longues adresses : elles gêneraient plus que les noms.
+        let address = |rank: usize| Some(format!("2001:db8:85a3:0:0:8a2e:370:{rank}/64").into());
+        let texts = Texts {
+            addresses: (0..document.devices().len()).map(address).collect(),
+            cables: true,
+        };
+        let labels = place(&document, &layout, &texts);
+        let bodies: Vec<Rect> = document
+            .devices()
+            .iter()
+            .map(|one| Body::new(one).extent)
+            .collect();
+        let all: Vec<(usize, Vec<Label>)> = series(&labels)
+            .into_iter()
+            .filter_map(|(device, own)| Some((device?, own)))
+            .collect();
+        for zoom in STEPS.into_iter().filter(|zoom| *zoom >= ADDRESSES_FROM) {
+            // Les noms seuls, sans ce qui vient dessous.
+            let alone = |label: &Label| Label {
+                lines: label
+                    .lines
+                    .iter()
+                    .filter(|line| line.face() == Face::Strong)
+                    .cloned()
+                    .collect(),
+                waiting: Some(Line::new(
+                    "1",
+                    Face::Mono,
+                    kyf_scene::label::TEXT_SIZE,
+                    Token::Second,
+                )),
+                ..label.clone()
+            };
+            let shown: Vec<(usize, Label)> = all
+                .iter()
+                .filter_map(|(device, own)| {
+                    Some((*device, alone(own.iter().find(|label| label.shows(zoom))?)))
+                })
+                .collect();
+            for (device, label) in &shown {
+                if label.lines.len() == 1 && label.full.is_none() {
+                    continue;
+                }
+                let name = &document.devices()[*device].name;
+                let whole = Line::shortened(
+                    name,
+                    Face::Strong,
+                    kyf_scene::label::NAME_SIZE,
+                    Token::Text,
+                    f64::INFINITY,
+                );
+                if *whole.text() == *label.lines[0].text() {
+                    continue;
+                }
+                let whole = Label {
+                    lines: Arc::from([whole]),
+                    ..label.clone()
+                };
+                let zone = whole.zone(zoom).expand(6.5 / zoom);
+                let is_near =
+                    |(other, near): &(usize, Label)| other != device && near.zone(zoom).intersects(&zone);
+                let on_body = |(other, body): (usize, &Rect)| other != *device && body.intersects(&zone);
+                // Un pont dépasse de son câble.
+                let wide = zone.expand(8.0);
+                let on_cable = layout
+                    .cables
+                    .iter()
+                    .flat_map(|cable| cable.trace.windows(2))
+                    .any(|ends| {
+                        (0..=200).any(|step| {
+                            let share = f64::from(step) / 200.0;
+                            let at = |a: f64, b: f64| a + (b - a) * share;
+                            wide.contains(Point::new(at(ends[0].x, ends[1].x), at(ends[0].y, ends[1].y)))
+                        })
+                    });
+                assert!(
+                    shown.iter().any(is_near) || bodies.iter().enumerate().any(on_body) || on_cable,
+                    "essai {seed} à {zoom} : « {} » tiendrait en entier",
+                    label.lines[0].text()
+                );
+                count += 1;
+            }
+        }
+    }
+    println!("{count} noms raccourcis");
+    assert!(count > 500, "{count}");
+}
+
+/// Trois noms côte à côte qui ne tiennent pas en entier : chacun a le sien, plutôt que deux entiers et un vide.
+#[test]
+fn un_nom_long_cede_pour_que_son_voisin_ait_le_sien() {
+    let names = ["Commutateur-Nord-1", "Commutateur-Nord-2", "Commutateur-Nord-3"];
+    let devices = names.into_iter().enumerate();
+    let devices = devices.map(|(rank, name)| device(rank.to_string(), name, rank as f64 * 170.0, 0.0));
+    let row = document(devices.collect(), Vec::new());
+    let labels = placed(&row, &addresses(&row));
+    check(&row, &labels, "rangée");
+    for zoom in [ADDRESSES_FROM, 0.7, DETAILS_FROM] {
+        let shown = labels.placed().filter(|(_, label)| label.shows(zoom)).count();
+        assert_eq!(shown, 3, "à {zoom}");
+    }
+}
+
+/// De loin, un nom ne reste pas plus court que sa place ne le demande.
+#[test]
+fn de_loin_un_nom_reprend_la_place_qui_reste() {
+    let names = ["Commutateur-Nord-1", "Commutateur-Nord-2", "Commutateur-Nord-3"];
+    let devices = names.into_iter().enumerate().map(|(rank, name)| Device {
+        kind: "serveur".into(),
+        ..device(rank.to_string(), name, rank as f64 * 260.0, 0.0)
+    });
+    let row = document(devices.collect(), Vec::new());
+    let labels = placed(&row, &addresses(&row));
+    check(&row, &labels, "rangée");
+    let shown = labels.placed().filter(|(_, label)| label.shows(NAMES_FROM));
+    let read: Vec<(String, bool)> = shown.map(|(_, label)| name_of(label)).collect();
+    assert_eq!(read, names.map(|name| (name.to_owned(), false)));
+}
+
+/// De loin, un nom déjà court ne se coupe pas pour son voisin, qui attend : rien ne change pour les réseaux aux noms courts.
+#[test]
+fn un_nom_court_ne_cede_pas() {
+    let pair = ["SRV-Paris", "Serveur1"].into_iter().enumerate();
+    let pair = pair.map(|(rank, name)| Device {
+        kind: "serveur".into(),
+        ..device(rank.to_string(), name, rank as f64 * 160.0, 0.0)
+    });
+    let pair = document(pair.collect(), Vec::new());
+    let labels = placed(&pair, &addresses(&pair));
+    check(&pair, &labels, "noms courts");
+    let read = |zoom: f64| -> Vec<(String, usize)> {
+        let shown = labels.placed().filter(|(_, label)| label.shows(zoom));
+        shown
+            .map(|(_, label)| (name_of(label).0, label.lines.len()))
+            .collect()
+    };
+    let [first, second] = [("SRV-Paris".to_owned(), 1), ("Serveur1".to_owned(), 1)];
+    assert_eq!(read(NAMES_FROM), std::slice::from_ref(&first));
+    assert_eq!(read(0.47), [first, second]);
+}
+
+/// Le nom d'un équipement entouré s'écrit aussi bien quand son voisin a une adresse : elle attend, s'il le faut.
+#[test]
+fn une_adresse_laisse_sa_place_au_nom_du_voisin() {
+    let mut given = 0;
+    for rank in 0..1_000 {
+        let [beside, above, below] = [rank % 10, rank / 10 % 10, rank / 100].map(f64::from);
+        let places = [
+            ("Serveur des archives du fond", 0.0, 0.0),
+            ("A", -80.0 - beside * 10.0, -above * 6.0),
+            ("", 80.0, 0.0),
+            ("", 0.0, -70.0),
+            ("", 0.0, 60.0 + below * 6.0),
+        ];
+        let devices = places.iter().enumerate().map(|(rank, (name, x, y))| Device {
+            kind: "serveur".into(),
+            ..device(rank.to_string(), name, *x, *y)
+        });
+        let document = document(devices.collect(), Vec::new());
+        let read = |with_neighbor: bool| {
+            let mut texts = addresses(&document);
+            texts.addresses[2..].fill(None);
+            texts.addresses[1] = texts.addresses[1].take().filter(|_| with_neighbor);
+            let labels = placed(&document, &texts);
+            let shown = |device: usize| {
+                let mut all = labels.placed();
+                let label = all.find(|(one, label)| *one == Speaker::Device(device) && label.shows(0.85));
+                label.map(|(_, label)| (name_of(label), has_address(label)))
+            };
+            (shown(0).map(|(name, _)| name), shown(1))
+        };
+        let ((alone, _), (name, neighbor)) = (read(false), read(true));
+        let letters = |name: &Option<(String, bool)>| name.as_ref().map_or(0, |(text, _)| text.len());
+        assert!(
+            letters(&name) >= letters(&alone),
+            "{rank} : {alone:?} puis {name:?}"
+        );
+        given += usize::from(name.is_some() && neighbor.is_some_and(|(_, is_addressed)| !is_addressed));
+    }
+    println!("{given} adresses attendent");
+    assert!(given > 5, "{given}");
+}
+
+/// Un nom qui attend se révèle en entier de l'autre côté, plutôt que coupé du sien.
+#[test]
+fn un_nom_se_revele_en_entier_ailleurs_plutot_que_coupe() {
+    let mut seen = 0;
+    for height in 10..30 {
+        let places = [
+            ("Commutateur_des_archives_du_fond", 0.0, 0.0),
+            ("", 520.0, 0.0),
+            ("", -900.0, -f64::from(height)),
+            ("", 900.0, -f64::from(height)),
+        ];
+        let devices = places.iter().enumerate().map(|(rank, (name, x, y))| Device {
+            kind: "switch".into(),
+            ..device(rank.to_string(), name, *x, *y)
+        });
+        let across = Cabling {
+            shape: CableShape::Straight,
+            ..Cabling::default()
+        };
+        let document = document(devices.collect(), vec![link("a", "2", "3")]).with_cabling(across);
+        let mut labels = placed(&document, &Texts::default());
+        if labels.placed().any(|(_, label)| label.shows(0.34)) {
+            continue;
+        }
+        let wanted = Wanted {
+            devices: vec![0],
+            ..Wanted::default()
+        };
+        let found = labels.reveal(&wanted, 0.34);
+        assert_eq!(found[0].0.side, Side::Left, "{height}");
+        assert_eq!(name_of(&found[0].0), (places[0].0.to_owned(), false), "{height}");
+        seen += 1;
+    }
+    println!("{seen} noms révélés de l'autre côté");
+    assert!(seen > 2, "{seen}");
+}
+
+/// Un nom coupé et choisi se révèle en entier s'il a la place ; sinon sa bulle le dit.
+#[test]
+fn un_nom_coupe_se_complete_au_survol() {
+    let (mut whole, mut kept) = (0, 0);
+    for seed in 0..60 {
+        let document = crowd(seed);
+        let mut labels = placed(&document, &addresses(&document));
+        for zoom in [0.4, 0.6, 1.0] {
+            for device in 0..document.devices().len() {
+                let shown = labels.placed().find(|(speaker, label)| {
+                    *speaker == Speaker::Device(device) && label.shows(zoom) && label.full.is_some()
+                });
+                let Some(shown) = shown.map(|(_, label)| label.clone()) else {
+                    continue;
+                };
+                let wanted = Wanted {
+                    devices: vec![device],
+                    ..Wanted::default()
+                };
+                let found = labels.reveal(&wanted, zoom);
+                let Some((label, _)) = found.first() else {
+                    kept += 1;
+                    continue;
+                };
+                let count = |label: &Label| name_of(label).0.chars().filter(|one| *one != ' ').count();
+                assert!(count(label) >= count(&shown), "{label:?} après {shown:?}");
+                assert!(has_address(label) || !has_address(&shown));
+                assert!((label.side, label.shift) == (shown.side, shown.shift));
+                whole += usize::from(label.full.is_none());
+            }
+        }
+    }
+    println!("{whole} noms révélés en entier, {kept} gardés coupés");
+    assert!(whole > 20 && kept > 20, "{whole}, {kept}");
 }
 
 #[test]

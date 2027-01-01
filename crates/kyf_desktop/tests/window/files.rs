@@ -26,6 +26,8 @@ mod exporting;
 mod home;
 #[path = "importing.rs"]
 mod importing;
+#[path = "kept.rs"]
+mod kept;
 #[path = "questions.rs"]
 mod questions;
 #[path = "settings.rs"]
@@ -1243,6 +1245,74 @@ fn un_bandeau_ne_cache_pas_un_equipement() {
     assert!(after > before + 20.0, "{before} {after}");
     bench.window.run_steps(30);
     assert_eq!(top(&bench), after);
+}
+
+/// Un bandeau en haut, le catalogue ou le tiroir en bas : la légende n'a plus de place. Son titre se grise, et un clic dessus ne compte
+/// pas : elle revient comme elle était.
+#[test]
+fn sans_hauteur_la_legende_ne_s_ouvre_pas_plus_tard() {
+    use super::legend::{is_folded, open_legend, title};
+    use super::properties::alt_enter;
+    for (below, is_open) in [
+        ("Catalogue", false),
+        ("Catalogue", true),
+        ("Propriétés", false),
+        ("Propriétés", true),
+    ] {
+        let mut bench = Bench::with(builder(Theme::Light, [470.0, 540.0], 1.0), Sample::Empty);
+        let path = bench.file("Siege.kyftopo", template(0));
+        bench.open(&[&path]);
+        bench.cut.store(true, Ordering::Relaxed);
+        bench.change();
+        bench.key(CONTROL, Key::S);
+        bench.until("le bandeau", |window| {
+            shows(window, "Non enregistré") || shows(window, "gardé nulle part")
+        });
+        let window = &mut bench.window;
+        open_legend(window);
+        if is_open {
+            title(window);
+        }
+        assert_eq!(is_folded(window), !is_open);
+        if below == "Catalogue" {
+            window.get_by_label("Ajouter").click();
+        } else {
+            let first = window.state().session().document().devices()[0].id.clone();
+            window.state_mut().session_mut().select(Some(first));
+            alt_enter(window);
+        }
+        settle(window);
+        let what = format!(
+            "{below} {is_open} {:?} {:?}",
+            area(window, "Légende"),
+            area(window, below)
+        );
+        assert!(is_shown(window, below) && is_folded(window), "{what}");
+        let node = window.get_by_role_and_label(Role::Button, "Légende");
+        assert!(node.accesskit_node().is_disabled(), "{what}");
+        for _ in 0..3 {
+            title(window);
+            assert!(is_folded(window), "{what}");
+        }
+        window.get_by_role_and_label(Role::Button, "Légende").focus();
+        window.run();
+        super::ports::key(window, Key::Enter);
+        if below == "Catalogue" {
+            window.get_by_label("Ajouter").click();
+        } else {
+            window.get_by_label("Fermer les propriétés").click();
+        }
+        window.run();
+        settle(window);
+        assert!(!is_shown(window, below), "{what}");
+        assert_eq!(is_folded(window), !is_open, "{what} : comme avant");
+        assert!(
+            !window
+                .get_by_role_and_label(Role::Button, "Légende")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
 }
 
 /// Le schéma vide propose ses modèles, et ce qui a été fermé sans fichier.
@@ -2706,7 +2776,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 27] = [
+        let scenes: [(&str, Act); 28] = [
             ("01-onglets", three),
             ("02-enregistre", |bench| {
                 three(bench);
@@ -2723,6 +2793,12 @@ mod images {
                 bench.window.key_press_modifiers(CONTROL, Key::S);
             }),
             ("04-non-garde", unkept),
+            ("28-legende-sans-hauteur", |bench| {
+                unkept(bench);
+                crate::legend::open_legend(&mut bench.window);
+                bench.window.get_by_label("Ajouter").click();
+                bench.window.run();
+            }),
             ("05-fermer", |bench| {
                 unkept(bench);
                 close(&mut bench.window);

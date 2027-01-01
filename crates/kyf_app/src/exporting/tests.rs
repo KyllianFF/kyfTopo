@@ -337,6 +337,50 @@ fn les_comptes_disent_ce_que_le_fichier_montre() {
     }
 }
 
+/// Cacher n'est pas masquer : au niveau « Noms », un dessin n'a ni adresse ni VLAN, et le fichier de kyfTopo a tout.
+#[test]
+fn ce_que_le_plan_cache_reste_dans_le_fichier_et_se_dit() {
+    use crate::display::Level;
+    let says = |made: &Made| made.changes.iter().any(|line| line == texts::HIDDEN);
+    let mut device = Device::new(id("a"), "switch", "SW", Position::default());
+    device.address = Some("10.77.12.3".to_owned());
+    let own = Document::new("Plan", vec![device], Vec::new()).unwrap();
+    for level in Level::ALL {
+        let own = own.clone().with_labels(level.over(LabelSettings::default()));
+        for format in Format::ALL {
+            for hidden in [NOTHING, ADDRESSES] {
+                let made = made(own.clone(), format, hidden);
+                let is_ours = format == Format::Kyftopo;
+                if format == Format::Png {
+                    // Ses lettres sont des points : on ne peut pas les chercher dans le fichier.
+                    assert!(!says(&made), "{level:?}");
+                    continue;
+                }
+                let holds = holds(&made.bytes, "10.77.12.3");
+                let is_shown = level != Level::Names;
+                assert_eq!(
+                    holds,
+                    !hidden.addresses && (is_ours || is_shown),
+                    "{format:?} {level:?}"
+                );
+                assert_eq!(says(&made), holds && !is_shown, "{format:?} {level:?}");
+            }
+        }
+    }
+    // Une adresse qui sert de nom se voit sur le plan : rien n'est caché.
+    let named = Device::new(id("b"), "switch", "10.77.12.4", Position::default());
+    let named = Document::new("Plan", vec![named], Vec::new()).unwrap();
+    let named = named.with_labels(Level::Names.over(LabelSettings::default()));
+    for format in Format::ALL {
+        let made = made(named.clone(), format, NOTHING);
+        assert!(made.addresses > 0 && !says(&made), "{format:?}");
+    }
+    // Sans adresse, il n'y a rien à dire.
+    let bare = Document::new("Vide", Vec::new(), Vec::new()).unwrap();
+    let bare = bare.with_labels(Level::Names.over(LabelSettings::default()));
+    assert!(!says(&made(bare, Format::Kyftopo, NOTHING)));
+}
+
 /// Ce qui n'est pas remplacé se dit, dans le texte comme dans le nom proposé, et seulement s'il s'écrit.
 #[test]
 fn ce_qui_reste_se_dit() {
@@ -382,7 +426,7 @@ fn ce_qui_reste_lisible_se_dit() {
     assert_eq!(
         of(&whole, Format::Kyftopo, BOTH),
         format!(
-            "Restent lisibles\u{a0}: {title}, le nom du fichier, les noms de ports, d'agrégats, de VLAN et de types inconnus."
+            "Restent lisibles\u{a0}: {title}, le nom du fichier, les noms de ports, d'agrégats, de VLAN et de types inconnus, les numéros de VLAN."
         )
     );
     for format in [Format::DrawIo, Format::Visio] {
@@ -425,6 +469,29 @@ fn ce_qui_reste_lisible_se_dit() {
         "{said}"
     );
     assert!(of(&quiet, Format::Kyftopo, NAMES).contains("de ports"));
+    // Un fichier de kyfTopo garde les numéros des ports, même sans VLAN nommé et même si le plan les cache.
+    let unnamed = quiet.clone().with_vlans(Vec::new()).unwrap();
+    let said = of(&unnamed, Format::Kyftopo, BOTH);
+    assert!(said.contains("les numéros de VLAN"), "{said}");
+    // Un agrégat peut être seul à en avoir ; sans aucun, rien à dire.
+    let alone = |vlans: Option<PortVlans>, named: &[Vlan]| {
+        let mut devices = unnamed.devices().to_vec();
+        for port in devices.iter_mut().flat_map(|device| &mut device.interfaces) {
+            port.vlans = Some(PortVlans::default());
+        }
+        let mut groups = unnamed.aggregates().to_vec();
+        groups[0].vlans = vlans;
+        let made = Document::new("Plan", devices, Vec::new()).unwrap();
+        let made = made.with_aggregates(groups).unwrap().with_vlans(named.to_vec());
+        of(&made.unwrap(), Format::Kyftopo, BOTH)
+    };
+    let tagged = PortVlans {
+        tagged: kyf_model::VlanList::parse("10,20"),
+        ..PortVlans::default()
+    };
+    assert!(alone(Some(tagged), &[]).contains("les numéros de VLAN"));
+    assert!(alone(None, whole.vlans()).contains("les numéros de VLAN"));
+    assert!(!alone(None, &[]).contains("numéros"));
     // Le strict nécessaire, puis un long titre.
     let device = Device::new(id("a"), "switch", "SW-1", Position::default());
     let bare = |title: &str| Document::new(title, vec![device.clone()], Vec::new()).unwrap();

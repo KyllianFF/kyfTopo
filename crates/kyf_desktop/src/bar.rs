@@ -2,6 +2,7 @@
 //! outils en bas. Ce qui n'existe pas encore est à sa place, inactif. Le reste est dans la barre de titre.
 
 use crate::cables;
+use crate::display;
 use crate::strip::HEIGHT as TABS;
 use crate::theme::Palette;
 use crate::widgets::{
@@ -9,8 +10,10 @@ use crate::widgets::{
     strip_width,
 };
 use eframe::egui::{
-    self, Align2, Popup, Response, Stroke, Theme, ThemePreference, Ui, accesskit::Role, vec2,
+    self, Align2, PointerButton, Popup, Response, Stroke, Theme, ThemePreference, Ui, accesskit::Role, vec2,
 };
+use kyf_app::ViewSetting;
+use kyf_app::display::NAME as DISPLAY;
 use kyf_app::file_texts;
 use kyf_app::home_texts;
 use kyf_app::model::Medium;
@@ -31,7 +34,7 @@ pub const ISLAND: f32 = HEIGHT + 2.0 * ISLAND_PAD;
 /// En dessous, les barres se serrent.
 const LARGE: f32 = 980.0;
 /// En dessous, il ne reste que l'essentiel.
-const MEDIUM: f32 = 620.0;
+pub const MEDIUM: f32 = 620.0;
 /// Largeur de la liste des vues : serrée, puis à l'aise.
 const VIEW: (f32, f32) = (120.0, 172.0);
 /// Largeur d'un menu.
@@ -71,6 +74,10 @@ pub enum Ask {
     Cable(Option<Medium>),
     /// La liste des câbles s'ouvre : le menu des ports d'un câble branché lui laisse la place.
     Cables,
+    /// Régler ce que montre le plan.
+    View(ViewSetting),
+    /// Montrer la légende, ou la retirer.
+    Legend(bool),
 }
 
 /// Ce que fait un bouton.
@@ -82,6 +89,8 @@ enum Does {
     Export,
     /// Prendre un câble, dans le menu des câbles.
     Cables,
+    /// Ce que montre le plan.
+    View,
     /// Les autres commandes.
     BottomMenu,
 }
@@ -112,6 +121,8 @@ pub struct State<'a> {
     pub adds: bool,
     /// Un câble est en main.
     pub links: bool,
+    /// La légende se montre.
+    pub legend: bool,
 }
 
 /// La disposition des barres dans cette fenêtre.
@@ -122,10 +133,14 @@ pub struct Bars {
     bottom: Tier,
     /// Hauteur du bandeau, s'il y en a un.
     banner: Option<f32>,
+    /// Ce que la légende prend à gauche, avec sa marge. Zéro : elle est fermée, ou pliée.
+    left: f32,
     /// Ce que le tiroir prend à droite, avec sa marge. Zéro : il est fermé.
     right: f32,
     /// De combien la barre du bas va à gauche, pour être au milieu de ce qu'il laisse.
     aside: f32,
+    /// Ce que le tiroir prend en bas, sur toute la largeur. La barre du bas est dessous : elle ne se pose pas.
+    below: f32,
 }
 
 fn tool(action: Action, glyph: Glyph) -> Button<'static> {
@@ -197,7 +212,7 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
     let connect = Some((connect, Does::Cables));
     let list = |name| soon(soon_list(name));
     let arrange = soon(Button::glyph("Réorganiser", Glyph::Arrange).opens_list());
-    let view = soon(Button::glyph("Affichage", Glyph::Eye).opens_list());
+    let view = Some((Button::glyph(DISPLAY, Glyph::Eye).opens_list(), Does::View));
     let (name, percent) = zoom;
     let percent = Button::text(name, Look::Bare)
         .shows(percent)
@@ -285,14 +300,22 @@ impl Bars {
                 .find(|tier| tier.needs(ui) <= room)
                 .unwrap_or(Tier::Narrow),
             banner: None,
+            left: 0.0,
             right: 0.0,
             aside: 0.0,
+            below: 0.0,
         }
     }
 
     /// Laisse la place d'un bandeau de cette hauteur sous les barres du haut.
     pub fn with_banner(mut self, height: Option<f32>) -> Self {
         self.banner = height;
+        self
+    }
+
+    /// Laisse à gauche la place de la légende. Les barres ne bougent pas : elle ne couvre que le plan.
+    pub fn with_legend(mut self, width: f32) -> Self {
+        self.left = width;
         self
     }
 
@@ -311,6 +334,22 @@ impl Bars {
             (self.bottom, self.aside) = (tier, self.right / 2.0);
         }
         self
+    }
+
+    /// La même chose, pour un tiroir de cette hauteur posé en bas.
+    pub fn with_drawer_below(mut self, height: f32) -> Self {
+        self.below = height;
+        self
+    }
+
+    /// Vrai si la barre du bas a la place d'aller à côté du tiroir.
+    pub fn gives_way(&self) -> bool {
+        self.aside > 0.0
+    }
+
+    /// Ce que la légende prend à gauche, avec sa marge.
+    pub fn left(&self) -> f32 {
+        self.left
     }
 
     /// Ce que le tiroir prend à droite, avec sa marge.
@@ -334,8 +373,11 @@ impl Bars {
         TABS + EDGE + ISLAND
     }
 
-    /// Ce que prend la barre du bas, avec ses marges.
+    /// Ce que prend la barre du bas, avec ses marges ; ou le tiroir qui la couvre.
     pub fn bottom(&self) -> f32 {
+        if self.below > 0.0 {
+            return self.below + EDGE;
+        }
         ISLAND + 2.0 * EDGE
     }
 
@@ -347,7 +389,7 @@ impl Bars {
     /// La place que prennent les barres.
     pub fn insets(&self) -> Insets {
         Insets {
-            left: f64::from(EDGE) * 2.0,
+            left: f64::from(EDGE) * 2.0 + f64::from(self.left),
             right: f64::from(EDGE) * 2.0 + f64::from(self.right),
             top: f64::from(self.top()),
             bottom: f64::from(self.bottom()),
@@ -360,10 +402,22 @@ impl Bars {
         let session = state.session;
         let left = steps(session.can_undo(), session.can_redo());
         let anchor = Align2::LEFT_TOP;
-        self.island(ui, palette, "Étapes et page", anchor, EDGE, left, &mut asks);
+        self.island(
+            ui,
+            palette,
+            "Étapes et page",
+            anchor,
+            EDGE,
+            left,
+            state,
+            &mut asks,
+        );
         if let Some(view) = self.view {
             let (anchor, right) = (Align2::RIGHT_TOP, commands(view));
-            self.island(ui, palette, "Commandes", anchor, -EDGE, right, &mut asks);
+            self.island(ui, palette, "Commandes", anchor, -EDGE, right, state, &mut asks);
+        }
+        if self.below > 0.0 {
+            return asks;
         }
         let percent = format!("{:.0} %", session.view().zoom * 100.0);
         let name = format!("Zoom : {percent}. Revenir à 100 %");
@@ -375,7 +429,7 @@ impl Bars {
         // Posée d'après sa largeur, et non d'après celle qu'elle avait : elle est au milieu dès l'image où elle change.
         let left = (ui.max_rect().width() - self.bottom.needs(ui)) / 2.0 - self.aside;
         let anchor = Align2::LEFT_BOTTOM;
-        self.island(ui, palette, "Outils", anchor, left, bottom, &mut asks);
+        self.island(ui, palette, "Outils", anchor, left, bottom, state, &mut asks);
         asks
     }
 
@@ -388,6 +442,7 @@ impl Bars {
         anchor: Align2,
         x: f32,
         slots: Vec<Slot<'_>>,
+        state: &State<'_>,
         asks: &mut Vec<Ask>,
     ) {
         let y = if anchor == Align2::LEFT_BOTTOM {
@@ -401,6 +456,14 @@ impl Bars {
                     let Some((button, does)) = slot else {
                         rule(ui, palette);
                         continue;
+                    };
+                    let button = match does {
+                        Does::View => {
+                            let is_open = display::is_open(ui.ctx());
+                            let button = button.open(is_open).expands(is_open);
+                            if is_open { button.framed() } else { button }
+                        }
+                        _ => button,
                     };
                     let response = button.show(ui, palette);
                     match does {
@@ -421,9 +484,14 @@ impl Bars {
                             }
                             asks.extend(cables::menu(&response, palette).map(Ask::Cable));
                         }
+                        Does::View => {
+                            asks.extend(display::menu(&response, palette, state));
+                        }
                         Does::BottomMenu => {
-                            let menu = |ui: &mut Ui| bottom_menu(ui, palette, asks);
+                            let mut opens = None;
+                            let menu = |ui: &mut Ui| opens = bottom_menu(ui, palette, asks);
                             drop_down(&response, palette, "Autres commandes du plan", menu);
+                            asks.extend(display::low(ui, &response, palette, state, opens));
                         }
                     }
                 }
@@ -503,16 +571,18 @@ fn entry(ui: &mut Ui, palette: &Palette, action: Action, asks: &mut Vec<Ask>) {
     }
 }
 
-/// Ce que la barre du bas n'a pas la place de montrer.
-fn bottom_menu(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
+/// Ce que la barre du bas n'a pas la place de montrer. Rend si « Affichage » est demandé, et si c'est au clavier.
+fn bottom_menu(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) -> Option<bool> {
     entry(ui, palette, Action::PickHand, asks);
-    for name in ["Relation", "Réorganiser", "Affichage"] {
+    for name in ["Relation", "Réorganiser"] {
         Line::new(Role::MenuItem, name, MENU).soon().show(ui, palette);
     }
+    let view = Line::new(Role::MenuItem, DISPLAY, MENU).show(ui, palette);
     menu_rule(ui, palette, MENU);
     for action in [Action::ZoomIn, Action::ZoomOut, Action::ZoomReset] {
         entry(ui, palette, action, asks);
     }
+    view.clicked().then(|| !view.clicked_by(PointerButton::Primary))
 }
 
 pub fn drop_down(button: &Response, palette: &Palette, name: &str, content: impl FnOnce(&mut Ui)) {

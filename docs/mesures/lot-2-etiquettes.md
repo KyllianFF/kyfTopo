@@ -21,6 +21,16 @@ Médiane de trente et une ouvertures, sans la lecture du fichier (9 ms) :
 
 Rien n'est replacé quand on se déplace ou qu'on zoome.
 
+Relevé du 1er janvier 2027, avant et après la coupe des noms longs : placer et écrire toutes les étiquettes, 2 000 équipements. Le meilleur temps de 246 essais, car la machine était très occupée :
+
+| Noms | Avant | Après |
+|---|---|---|
+| Courts, ceux du réseau inventé | 40 ms | 39 ms |
+| « ACC-5 du bâtiment des archives, au fond » | 47 ms | 65 ms |
+| Une centaine de lettres | 61 ms | 80 ms |
+
+Écrits à 55 %, avec ces noms de la deuxième ligne : 815 noms avant, 2 000 après ; 756 adresses avant, 1 792 après ; 1 055 VLAN avant, 678 après. À 85 %, autant de VLAN qu'avant.
+
 ### Se déplacer, zoomer, survoler
 
 RTX 4080 SUPER, 2560 × 1440, 600 images par ligne, dessin compris, en millisecondes. L'objectif est 16,6. Relevé du 29 ; refait le 30 en alternant avec la version d'avant la relecture, sans écart au-delà du bruit.

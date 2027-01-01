@@ -527,9 +527,70 @@ fn une_etiquette_sans_place_se_dit() {
         (1, "1 étiquette sans place sur le plan n'y est pas"),
         (12, "12 étiquettes sans place sur le plan n'y sont pas"),
     ] {
-        assert_eq!(texts::pictured(None, true, false, waiting)[1], wanted);
+        assert_eq!(texts::pictured(None, true, false, waiting, 0)[1], wanted);
     }
-    assert_eq!(texts::pictured(None, true, false, 0).len(), 1);
+    assert_eq!(texts::pictured(None, true, false, 0, 0).len(), 1);
+}
+
+/// Une image n'a pas de survol : un nom coupé y est perdu, et se dit. Un dessin l'écrit en entier ; un nom masqué n'a rien à retrouver.
+#[test]
+fn les_noms_coupes_sur_une_image_se_disent() {
+    let named = |count: usize| {
+        let place = |rank: usize| Position {
+            x: rank as f64 * 500.0,
+            y: 0.0,
+        };
+        let long = "Commutateur de la salle des machines du bâtiment nord, deuxième étage, baie";
+        let name = |rank: usize| {
+            if rank < count {
+                format!("{long} {rank}")
+            } else {
+                format!("SW-{rank}")
+            }
+        };
+        let device = |rank| Device::new(id(&format!("d{rank}")), "switch", name(rank), place(rank));
+        Document::new("Plan", (0..3).map(device).collect(), Vec::new()).unwrap()
+    };
+    let one = "1 nom coupé, entier dans draw.io et Visio";
+    let two = "2 noms coupés, entiers dans draw.io et Visio";
+    for format in PICTURES {
+        for (count, wanted) in [(0, None), (1, Some(one)), (2, Some(two))] {
+            for hidden in [NOTHING, ADDRESSES, NAMES, BOTH] {
+                let made = made(named(count), format, hidden);
+                let said = made.changes.iter().find(|line| line.contains("coupé"));
+                let wanted = wanted.filter(|_| !hidden.names);
+                assert_eq!(said.map(String::as_str), wanted, "{format:?} {hidden:?}");
+            }
+        }
+    }
+    // La liste de VLAN coupée d'un câble n'est pas un nom.
+    let mut devices = named(0).devices().to_vec();
+    for device in &mut devices {
+        let vlans = PortVlans {
+            mode: kyf_model::PortMode::Trunk,
+            tagged: kyf_model::VlanList::parse("10,20,30,40,50,60,70,80,90,100,110,120,130,140,150"),
+            ..PortVlans::default()
+        };
+        device.interfaces = vec![Interface {
+            vlans: Some(vlans),
+            ..Interface::new(id("p"), "Gi0/1")
+        }];
+    }
+    let end = |device: &str| End {
+        device: id(device),
+        interface: Some(id("p")),
+    };
+    let link = Link::new(id("câble"), end("d0"), end("d1"), Medium::Copper);
+    let long = Document::new("Plan", devices, vec![link]).unwrap();
+    let trunk = made(long, Format::Svg, NOTHING);
+    assert!(text(&trunk).contains("Trunk · T 10,20") && text(&trunk).contains('…'));
+    assert!(!trunk.changes.join("\n").contains("coupé"), "{:?}", trunk.changes);
+    let svg = made(named(1), Format::Svg, NOTHING);
+    assert!(!text(&svg).contains("du bâtiment nord, deuxième étage"));
+    for format in [Format::Kyftopo, Format::DrawIo, Format::Visio] {
+        let made = made(named(2), format, NOTHING);
+        assert!(!made.changes.join("\n").contains("coupé"), "{format:?}");
+    }
 }
 
 /// Aucun exemple n'a d'avis : on ne lirait plus les autres.

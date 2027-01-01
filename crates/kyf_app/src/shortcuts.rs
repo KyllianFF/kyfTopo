@@ -213,6 +213,8 @@ pub enum Action {
     Choose,
     /// Ouvrir le menu de ce qui est choisi.
     OpenMenu,
+    /// Ouvrir le tiroir des propriétés, et y aller. À la fenêtre.
+    Properties,
     /// S'approcher.
     ZoomIn,
     /// S'éloigner.
@@ -488,6 +490,13 @@ pub const ALL: &[Shortcut] = &[
         chords: &[Chord::key(Key::Menu), Chord::new(Mods::SHIFT, Key::F10)],
         name: "Ouvrir le menu",
         tip: "Ouvrir le menu (Menu)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Properties,
+        chords: &[Chord::new(Mods::ALT, Key::Enter)],
+        name: "Propriétés",
+        tip: "Propriétés (Alt+Entrée)",
         repeats: false,
     },
     Shortcut {

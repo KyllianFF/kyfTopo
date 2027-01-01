@@ -2,9 +2,9 @@
 
 use crate::theme::{Palette, RADIUS_PANEL, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, EventFilter, FocusDirection, FontId, Frame, Galley, Id,
-    InnerResponse, Margin, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind,
-    SurrenderFocusOn, Ui, Vec2, WidgetInfo,
+    self, Align, Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, FontId, Frame, Galley,
+    Id, InnerResponse, Key, Margin, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind,
+    SurrenderFocusOn, TextBuffer, Ui, Vec2, WidgetInfo,
     accesskit::{self, Live, Role},
     pos2,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping},
@@ -406,6 +406,12 @@ pub enum Look {
     Danger,
 }
 
+/// L'encre du texte, puis celle du dessin, de ce qui est inactif.
+pub fn faint(palette: &Palette) -> (Color32, Color32) {
+    let faint = |share| palette.surface.lerp_to_gamma(palette.second, share);
+    (faint(FAINT.0), faint(FAINT.1))
+}
+
 /// Un bouton.
 #[derive(Clone, Debug)]
 pub struct Button<'a> {
@@ -633,12 +639,7 @@ impl<'a> Button<'a> {
             Look::Framed => (palette.field, palette.ink),
             Look::Bare | Look::Primary => (Color32::TRANSPARENT, palette.ink),
         };
-        let (ink, drawn) = if self.enabled {
-            (ink, ink)
-        } else {
-            let faint = |share| palette.surface.lerp_to_gamma(palette.second, share);
-            (faint(FAINT.0), faint(FAINT.1))
-        };
+        let (ink, drawn) = if self.enabled { (ink, ink) } else { faint(palette) };
         let painter = ui.painter();
         let corner = CornerRadius::same(RADIUS_TOUCH);
         painter.rect_filled(rect, corner, fill);
@@ -971,15 +972,26 @@ impl<'a> Field<'a> {
 
     /// Pose le champ à cette place.
     pub fn show(self, ui: &mut Ui, palette: &Palette, rect: Rect, text: &mut String) -> Response {
-        let edge = if self.is_wrong {
-            palette.alert
-        } else {
-            palette.border
+        self.pose(ui, palette, rect, text)
+    }
+
+    /// La même chose, en lecture seule : le texte se choisit et se copie, rien ne s'y écrit.
+    pub fn read(self, ui: &mut Ui, palette: &Palette, rect: Rect, mut text: &str) -> Response {
+        let response = self.pose(ui, palette, rect, &mut text);
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_read_only());
+        response
+    }
+
+    fn pose(self, ui: &mut Ui, palette: &Palette, rect: Rect, text: &mut dyn TextBuffer) -> Response {
+        let (edge, fill) = match (text.is_mutable(), self.is_wrong) {
+            (false, _) => (palette.rule, palette.surface),
+            (true, true) => (palette.alert, palette.field),
+            (true, false) => (palette.border, palette.field),
         };
         let line = Stroke::new(1.0, edge);
         let corner = CornerRadius::same(RADIUS_TOUCH);
-        ui.painter()
-            .rect(rect, corner, palette.field, line, StrokeKind::Inside);
+        ui.painter().rect(rect, corner, fill, line, StrokeKind::Inside);
         let (left, right) = self.room;
         let inside = Rect::from_min_max(rect.min + vec2(left, 0.0), rect.max - vec2(right, 0.0));
         let filter = EventFilter {
@@ -1026,6 +1038,48 @@ pub fn enter_field(ui: &Ui, id: Id, text: &str, all: bool) {
     state.cursor.set_char_range(Some(CCursorRange::two(start, end)));
     state.store(ui.ctx(), id);
     ui.memory_mut(|memory| memory.request_focus(id));
+}
+
+/// Écrit dans `text` ce qui est tapé dans ces événements, que le champ ne verra pas. `chosen` : ce qui y est choisi ; `None`, comme à
+/// l'écran. `most` : le nombre de signes, au plus. Vrai si quelque chose est tapé.
+pub fn catch_up(
+    ctx: &egui::Context,
+    id: Id,
+    text: &mut String,
+    chosen: Option<CCursorRange>,
+    most: usize,
+    events: &[Event],
+) -> bool {
+    let mut chosen = chosen.unwrap_or_else(|| {
+        let state = TextEditState::load(ctx, id);
+        let chosen = state.and_then(|state| state.cursor.char_range());
+        chosen.unwrap_or_else(|| CCursorRange::one(CCursor::new(text.chars().count())))
+    });
+    let mut is_typed = false;
+    for event in events {
+        let at = match event {
+            Event::Text(added) | Event::Paste(added) => {
+                let mut at = text.delete_selected(&chosen);
+                let added = added.replace(['\r', '\n'], " ");
+                text.insert_text_at(&mut at, &added, most);
+                at
+            }
+            Event::Key {
+                key: Key::Backspace,
+                pressed: true,
+                ..
+            } if chosen.is_empty() => text.delete_previous_char(chosen.primary),
+            Event::Key {
+                key: Key::Backspace | Key::Delete,
+                pressed: true,
+                ..
+            } if !chosen.is_empty() => text.delete_selected(&chosen),
+            _ => continue,
+        };
+        chosen = CCursorRange::one(at);
+        is_typed = true;
+    }
+    is_typed
 }
 
 /// Un texte dont les touches sont entourées : elles s'écrivent entre accents graves, « `Maj` pose tout de suite ».
@@ -1256,7 +1310,11 @@ fn bounds(place: Rect) -> accesskit::Rect {
 /// Donne au lecteur d'écran la place d'un panneau, une fois rempli. egui ne la dit pas : entre deux boutons, le doigt trouverait le
 /// plan, qui est derrière.
 pub fn bound(ui: &Ui) {
-    let place = ui.min_rect();
+    bound_to(ui, ui.min_rect());
+}
+
+/// La même chose, pour un panneau de cette place, rempli ou non.
+pub fn bound_to(ui: &Ui, place: Rect) {
     ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
         node.set_bounds(bounds(place));
     });

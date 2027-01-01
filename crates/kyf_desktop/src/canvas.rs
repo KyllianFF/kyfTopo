@@ -121,6 +121,8 @@ pub struct Around {
     pub ports: bool,
     /// Le clavier est dans un champ où rien n'est tapé, et Ctrl+Z est pour le plan.
     pub undoes: bool,
+    /// Ctrl+Y est pour le plan, même si un menu a le clavier.
+    pub redoes: bool,
     /// Une question ou une fenêtre est devant tout le reste.
     pub veiled: bool,
     /// Un équipement se montre déjà relié à un autre : son câble part d'où seraient les poignées.
@@ -394,16 +396,18 @@ impl Canvas {
                         continue;
                     }
                     let is_covered = !modifiers.command && (around.ports || around.covered && key != Key::F2);
-                    let undoes = around.undoes && {
-                        let line = shortcuts::find(Chord::new(input::mods(modifiers), key));
-                        line.is_some_and(|line| line.action == Action::Undo)
+                    let line = shortcuts::find(Chord::new(input::mods(modifiers), key));
+                    let goes_back = match line.map(|line| line.action) {
+                        Some(Action::Undo) => around.undoes,
+                        Some(Action::Redo) => around.redoes,
+                        _ => false,
                     };
                     if !pressed {
                         Input::KeyUp(key)
                     } else if is_covered && !is_for_all {
                         continue;
                     } else if is_for_all
-                        || undoes
+                        || goes_back
                         || !(is_typing || around.held || around.locked || is_for_focus && is_elsewhere)
                     {
                         let chord = Chord::new(input::mods(modifiers), key);
