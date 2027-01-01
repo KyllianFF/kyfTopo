@@ -1,0 +1,100 @@
+//! Ce qu'un installateur pourrait toucher sur un vrai Windows, relevé avant et après. Pour les deux essais qui installent pour de vrai :
+//! le moteur seul, puis les programmes livrés (`kyf_setup`).
+
+use kyf_install::{Machine, Places, SystemMachine};
+use std::collections::BTreeSet;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const NO_WINDOW: u32 = 0x0800_0000;
+
+pub fn places() -> Places {
+    SystemMachine.places().unwrap()
+}
+
+pub fn reg(words: &[&str]) -> String {
+    let out = Command::new(places().windows.join(r"System32\reg.exe"))
+        .args(words)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Chaque valeur du registre où un installateur pourrait écrire, avec sa clé devant, et chaque fichier des dossiers touchés.
+pub fn photo() -> BTreeSet<String> {
+    let mut all = BTreeSet::new();
+    for root in [
+        r"HKCU\Software\Classes",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts",
+        r"HKCU\Environment",
+        r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run",
+        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+    ] {
+        let mut key = String::new();
+        for line in reg(&["query", root, "/s"])
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+        {
+            if line.starts_with("HKEY_") {
+                key = line.to_owned();
+                all.insert(key.clone());
+            } else {
+                all.insert(format!("{key} :: {}", line.trim()));
+            }
+        }
+    }
+    // Ce que l'Explorateur note pour lui-même pendant l'essai.
+    all.retain(|line| !line.contains(r"\Local Settings"));
+    let places = places();
+    for folder in [
+        &places.start_menu,
+        &places.desktop,
+        &places.local_data.join("Programs"),
+        &places.local_data.join(r"Programs\kyfTopo"),
+    ] {
+        for entry in std::fs::read_dir(folder).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            let size = path
+                .metadata()
+                .map_or(0, |found| if found.is_file() { found.len() } else { 0 });
+            all.insert(format!("{} ({size})", path.display()));
+        }
+    }
+    all
+}
+
+#[track_caller]
+pub fn assert_same(found: &BTreeSet<String>, expected: &BTreeSet<String>) {
+    let more: Vec<_> = found.difference(expected).collect();
+    let less: Vec<_> = expected.difference(found).collect();
+    assert!(
+        more.is_empty() && less.is_empty(),
+        "en plus : {more:#?}\nen moins : {less:#?}"
+    );
+}
+
+pub fn start(program: &Path, words: &[&str]) -> Child {
+    Command::new(program)
+        .args(words)
+        .stdin(Stdio::piped())
+        .creation_flags(NO_WINDOW)
+        .spawn()
+        .unwrap()
+}
+
+pub fn comes(mut is_true: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    while !is_true() {
+        if start.elapsed() > Duration::from_secs(30) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}

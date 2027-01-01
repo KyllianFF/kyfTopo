@@ -126,6 +126,9 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Le tableau dit quelles colonnes importer en texte, pour garder les zéros du début.
 - « Présenter » (touche P) montre le plan seul, en plein écran, page après page. Échap rend la fenêtre comme avant. Pendant ce temps rien ne se modifie, et l'enregistrement continue.
 - En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
+- **Un installateur pour Windows**, sans mot de passe administrateur : il installe, met à jour et répare. Annuler remet tout comme avant.
+- **Un désinstallateur** qui ne touche jamais à vos schémas, et garde vos réglages sauf si vous demandez le contraire.
+- Installation sans fenêtre, pour les administrateurs : `docs/installation-silencieuse.md`.
 
 ### Corrigé
 

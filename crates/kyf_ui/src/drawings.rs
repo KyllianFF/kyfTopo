@@ -366,6 +366,17 @@ fn rasterize(tree: &usvg::Tree, side: u32) -> Option<ColorImage> {
     ))
 }
 
+/// Le dessin d'un type d'équipement, seul, dans un carré de `side` pixels. `None` s'il est illisible.
+pub fn device(kind: &str, side: u32) -> Option<ColorImage> {
+    picture(find_or_generic(kind).svg, side)
+}
+
+/// Un dessin de kyfTopo, écrit en SVG, dans un carré de `side` pixels. `None` s'il est illisible.
+pub fn picture(svg: &str, side: u32) -> Option<ColorImage> {
+    let (options, resolvers) = (usvg::Options::default(), usvg::Resolvers::default());
+    rasterize(&usvg::Tree::from_str(svg, &options, &resolvers).ok()?, side)
+}
+
 /// Pose un rectangle d'image ou de couleur dans un maillage.
 pub fn push_quad(mesh: &mut Mesh, rect: Rect, uv: Rect, color: egui::Color32) {
     let first = mesh.vertices.len() as u32;

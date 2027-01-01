@@ -34,10 +34,14 @@ pub(crate) fn folder(name: &str) -> Folder {
 }
 
 /// Attend que ceci soit vrai, vingt secondes au plus : l'effacement vient quelques secondes après l'arrêt, et le poste peut être chargé.
-fn comes(mut is_true: impl FnMut() -> bool) -> bool {
+fn comes(is_true: impl FnMut() -> bool) -> bool {
+    comes_within(Duration::from_secs(20), is_true)
+}
+
+fn comes_within(most: Duration, mut is_true: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     while !is_true() {
-        if start.elapsed() > Duration::from_secs(20) {
+        if start.elapsed() > most {
             return false;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -219,9 +223,13 @@ fn une_image_tenue_laisse_au_pire_un_programme_libre() {
 }
 
 /// Parti, ou resté : alors entier, arrêté, et ouvert par personne. Le passage suivant l'efface, et il ne revient pas.
+///
+/// Une minute au plus : `net.exe` a vécu jusqu'à 7,4 s sur un poste chargé (`docs/adr/0024-moteur-d-installation.md`), et un antivirus peut
+/// lire le programme après lui. L'essai finit dès que c'est bon. Sinon, il dit ce que Windows a répondu en dernier.
 #[track_caller]
 fn assert_gone_or_free(program: &Path) {
     let whole = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let mut last = None;
     let is_settled = || {
         // Rien n'est partagé, et l'on demande d'écrire : Windows refuse tant qu'il tourne, ou qu'un autre l'a ouvert.
         let alone = OpenOptions::new()
@@ -235,12 +243,18 @@ fn assert_gone_or_free(program: &Path) {
                 file.read_to_end(&mut bytes).unwrap();
                 assert!(bytes == whole, "{} est abîmé", program.display());
                 drop(file);
-                std::fs::remove_file(program).is_ok() && !program.exists()
+                last = std::fs::remove_file(program).err();
+                last.is_none() && !program.exists()
             }
-            Err(error) => error.kind() == io::ErrorKind::NotFound,
+            Err(error) => {
+                let is_gone = error.kind() == io::ErrorKind::NotFound;
+                last = Some(error);
+                is_gone
+            }
         }
     };
-    assert!(comes(is_settled), "{} est encore tenu", program.display());
+    let is_settled = comes_within(Duration::from_secs(60), is_settled);
+    assert!(is_settled, "{} est encore tenu : {last:?}", program.display());
 }
 
 /// Arrêté net, il n'a pas pu se faire suivre. Il part si ses témoins durent plus que son image : rien ne l'assure, et chez GitHub la plupart
