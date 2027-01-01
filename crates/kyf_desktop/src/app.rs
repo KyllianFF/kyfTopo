@@ -669,8 +669,14 @@ impl App {
             ctx.request_repaint();
         }
         // Fermé trop vite, un schéma garde l'ancien plan. Si le calcul échoue, l'accueil montre encore celui-là.
-        if let Some(closed) = self.open.tabs.closed_undrawn() {
-            self.behind.update(ctx, closed);
+        let behind = &mut self.behind;
+        match self
+            .open
+            .tabs
+            .closed_undrawn(|version| behind.has_failed(version))
+        {
+            Some(closed) => _ = behind.update(ctx, closed),
+            None => behind.rest(),
         }
     }
 
