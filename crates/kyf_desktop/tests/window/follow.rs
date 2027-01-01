@@ -81,40 +81,65 @@ fn put(window: &mut Window, document: Document) {
 
 /// Le siège, où le VLAN 30 s'arrête devant SW-Etage2.
 fn one_sided() -> Document {
+    changed(|_, floor| floor.vlans = trunk(None, "10,99"))
+}
+
+fn trunk(untagged: Option<u16>, tagged: &str) -> Option<PortVlans> {
+    Some(PortVlans {
+        mode: PortMode::Trunk,
+        untagged: untagged.and_then(VlanId::new),
+        tagged: VlanList::parse(tagged),
+    })
+}
+/// Le siège, où l'on a changé les deux ports du câble de SW-Core à SW-Etage2.
+fn changed(change: impl FnOnce(&mut Interface, &mut Interface)) -> Document {
     let siege = kyf_app::samples::siege().unwrap();
     let mut devices = siege.devices().to_vec();
-    let floor = devices
-        .iter()
-        .position(|device| device.name == "SW-Etage2")
-        .unwrap();
-    let core = devices
-        .iter()
-        .find(|device| device.name == "SW-Core")
-        .unwrap()
-        .id
-        .clone();
-    let id = devices[floor].id.clone();
-    let mut links = siege.links().iter();
-    let link = links.find(|link| {
-        let ends = [&link.a.device, &link.b.device];
-        ends.contains(&&core) && ends.contains(&&id)
+    let rank = |name: &str| devices.iter().position(|device| device.name == name).unwrap();
+    let ranks = [rank("SW-Core"), rank("SW-Etage2")];
+    let ids = ranks.map(|rank| devices[rank].id.clone());
+    let ends = siege.links().iter().find_map(|link| {
+        let all = [&link.a, &link.b];
+        let of = |id: &ObjectId| all.into_iter().find(|end| end.device == *id);
+        of(&ids[0]).zip(of(&ids[1]))
     });
-    let link = link.unwrap();
-    let end = if link.a.device == id { &link.a } else { &link.b };
-    let port = end.interface.clone().unwrap();
-    let mut ports = devices[floor].interfaces.iter_mut();
-    let port = ports.find(|own| own.id == port).unwrap();
-    port.vlans = Some(PortVlans {
-        mode: PortMode::Trunk,
-        untagged: None,
-        tagged: VlanList::parse("10,99"),
+    let (core, floor) = ends.unwrap();
+    let places = [core, floor].map(|end| {
+        let rank = devices.iter().position(|device| device.id == end.device).unwrap();
+        let mut ports = devices[rank].interfaces.iter();
+        let port = end.interface.as_ref();
+        (rank, ports.position(|own| Some(&own.id) == port).unwrap())
     });
+    let mut ports = places.map(|(device, port)| devices[device].interfaces[port].clone());
+    let [core, floor] = &mut ports;
+    change(core, floor);
+    for ((device, port), own) in places.into_iter().zip(ports) {
+        devices[device].interfaces[port] = own;
+    }
     Document::new(siege.title(), devices, siege.links().to_vec())
         .unwrap()
         .with_vlans(siege.vlans().to_vec())
         .unwrap()
         .with_labels(siege.labels())
         .with_cabling(siege.cabling())
+}
+
+/// Le siège, où le port de SW-Core vers SW-Etage2 est coupé.
+fn shut() -> Document {
+    changed(|core, _| core.disabled = true)
+}
+
+/// Combien de triangles d'alerte le plan montre.
+fn triangles(window: &Window) -> usize {
+    let scene = Palette::now(&window.ctx).scene;
+    let [red, green, blue] = scene.color(kyf_scene::Token::Warning);
+    let color = egui::Color32::from_rgb(red, green, blue);
+    let shapes = window.output().shapes.iter();
+    let is_one = |shape: &Shape| {
+        matches!(shape, Shape::Path(path) if path.closed && path.points.len() == 3
+            && path.stroke.color == egui::epaint::ColorMode::Solid(color))
+    };
+    shapes.filter(|clipped| is_one(&clipped.shape)).count()
 }
 
 /// Deux switchs, et autant de VLAN : un câble pour chaque numéro pair.
@@ -423,10 +448,56 @@ fn un_vlan_porte_d_un_seul_cote_se_dit() {
     assert!(signs(&window).contains(&"T 30, côté SW-Core seulement".to_owned()));
 }
 
+/// Un port coupé, et deux VLAN natifs différents : ni l'un ni l'autre n'est « d'un seul côté ».
+#[test]
+fn un_port_coupe_et_deux_natifs_differents_se_disent() {
+    let mut window = plain([1280.0, 800.0]);
+    put(&mut window, shut());
+    follow(&mut window, "VLAN 30, Téléphonie, 3 câbles");
+    assert!(says(&window, "VLAN 30, Téléphonie, 3 câbles, 1 à port coupé"));
+    assert!(signs(&window).contains(&"T 30, port coupé".to_owned()));
+    let mixed = changed(|core, floor| {
+        core.vlans = trunk(Some(99), "10,30");
+        floor.vlans = trunk(Some(30), "10");
+    });
+    put(&mut window, mixed);
+    follow(&mut window, PHONES);
+    assert!(says(&window, "VLAN 30, Téléphonie, 4 câbles, 1 en désaccord"));
+    assert!(signs(&window).contains(&"T 30 / U 30".to_owned()));
+}
+
+/// De trop loin pour écrire l'alerte, son triangle reste seul sur le câble en cause.
+#[test]
+fn de_loin_une_alerte_garde_son_triangle() {
+    for document in [one_sided(), shut()] {
+        for size in SIZES {
+            let mut window = plain(size);
+            put(&mut window, document.clone());
+            window.state_mut().session_mut().follow(VlanId::new(30));
+            settle(&mut window);
+            let is_written = signs(&window).iter().any(|sign| sign.starts_with("T 30"));
+            assert!(size[0] > 470.0 || !is_written, "{size:?}");
+            assert_eq!(triangles(&window), 1, "{size:?}");
+            window.state_mut().session_mut().follow(None);
+            settle(&mut window);
+            assert_eq!(triangles(&window), 0, "{size:?}");
+        }
+    }
+}
+
 #[test]
 fn chaque_onglet_garde_sa_vue_et_tout_reste_modifiable() {
     let mut window = plain([1280.0, 800.0]);
     follow(&mut window, PHONES);
+    window.get_by_label("Nouveau schéma").click();
+    settle(&mut window);
+    assert_eq!(followed(&window), None);
+    assert!(!is_shown(&window, BAND));
+    let first = "Nouveau schéma, onglet 1 sur 2, sans fichier";
+    window.get_by_label(first).click_accesskit();
+    settle(&mut window);
+    assert!(is_shown(&window, BAND));
+    assert_eq!(signs(&window), ["T 30", "T 30", "T 30", "U 30"]);
     let core = at(&window, "SW-Serveurs");
     click(&mut window, core, Modifiers::NONE);
     key(&mut window, Key::Delete);
@@ -454,7 +525,7 @@ mod images {
             window.event(Event::PointerGone);
         }
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 8] = [
+        let scenes: [(&str, Act); 9] = [
             ("a1-menu", |window| {
                 show(window);
                 window.event(Event::PointerGone);
@@ -471,6 +542,12 @@ mod images {
             ("a4-un-seul-cote", |window| {
                 put(window, one_sided());
                 follow(window, PHONES);
+                gone(window);
+            }),
+            ("a9-port-coupe", |window| {
+                put(window, shut());
+                window.state_mut().session_mut().follow(VlanId::new(30));
+                settle(window);
                 gone(window);
             }),
             ("a5-beaucoup", |window| {

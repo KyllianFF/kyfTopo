@@ -43,11 +43,12 @@ impl Known {
         self.name.as_deref().unwrap_or("sans nom")
     }
 
-    /// Combien de câbles le portent.
+    /// Combien de câbles le portent, ou pourquoi aucun.
     pub fn note(&self) -> String {
-        match self.cables {
-            0 => "aucun câble".to_owned(),
-            number => cables(number),
+        match (self.cables, self.shut) {
+            (0, 0) => "aucun câble".to_owned(),
+            (0, _) => "port coupé".to_owned(),
+            (number, _) => cables(number),
         }
     }
 

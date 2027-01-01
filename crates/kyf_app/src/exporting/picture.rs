@@ -8,15 +8,15 @@ use super::{Backdrop, Format, Unmade, Wish, texts};
 use crate::following::Passing;
 use crate::session::Session;
 use kyf_exchange::to_drawio::Place;
-use kyf_layout::{Hints, Texts, cable_labels_of, device_label};
+use kyf_layout::{Hints, Signs, Texts, cable_labels_of, device_label};
 use kyf_model::{Document, ObjectId};
 use kyf_render::{Ground, Picture, Pixels, RenderError};
 use kyf_scene::font::Face;
 use kyf_scene::label::{Owner, TEXT_SIZE};
 use kyf_scene::theme::Theme;
 use kyf_scene::{Scene, Shape};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 /// Le plus grand côté d'un PNG, en pixels. Au-delà, des programmes courants ne l'ouvrent plus.
 pub const MAX_SIDE: u32 = 8_000;
@@ -76,19 +76,30 @@ pub(super) struct Drawn {
     pub has_numbers: bool,
 }
 
+/// Ce texte d'un câble, avec le nom d'équipement que l'étiquette du VLAN suivi abrège.
+fn whole<'a>(text: &'a str, cable: &str, signs: Option<&Signs>) -> Cow<'a, str> {
+    let sign = signs.and_then(|signs| signs.get(&ObjectId::new(cable)));
+    let full = sign.and_then(|sign| sign.full.as_deref().zip(text.find(&format!("{}, ", sign.short))));
+    match full {
+        Some((full, at)) => Cow::Owned(format!("{}{full}", text.get(..at).unwrap_or_default())),
+        None => Cow::Borrowed(text),
+    }
+}
+
 /// Ce que l'image écrit : les seules étiquettes qui se voient à 100 %.
 #[derive(Default)]
 struct Written<'a> {
     /// Pour chaque équipement, vrai si son nom s'y lit, puis son adresse.
     devices: HashMap<&'a str, (bool, bool)>,
     /// Les lignes posées sur les câbles.
-    cables: Vec<&'a str>,
+    cables: Vec<Cow<'a, str>>,
     /// Les équipements dont le nom y est coupé.
     cut: HashSet<&'a str>,
 }
 
 impl<'a> Written<'a> {
-    fn of(scene: &'a Scene) -> Self {
+    /// `signs` : ce que disent les câbles du VLAN suivi. Un nom qui y est coupé se rend en entier : ses morceaux ne sont le nom de rien.
+    fn of(scene: &'a Scene, signs: Option<&Signs>) -> Self {
         let mut own = Self::default();
         for item in &scene.items {
             let Shape::Label(label) = &item.shape else {
@@ -102,7 +113,7 @@ impl<'a> Written<'a> {
             }
             for line in label.lines.iter() {
                 match label.owner {
-                    Owner::Cable => own.cables.push(line.text()),
+                    Owner::Cable => own.cables.push(whole(line.text(), &item.object, signs)),
                     Owner::Device => {
                         let device = own.devices.entry(&item.object).or_default();
                         let is_address = line.face() == Face::Mono;
@@ -148,17 +159,21 @@ pub(super) fn draw(
     let picture = picture.paling(&pale);
     going()?;
 
-    let written = Written::of(scene);
+    let written = Written::of(scene, None);
     // Sur les câbles, ce que disait l'original : un texte déjà remplacé n'apprend plus rien.
+    let following = wish.following.filter(|_| wish.hidden.any());
+    let following = following.and_then(|vlan| Passing::of(original, original, vlan));
+    let signs = following.as_ref().map(|own| own.signs());
     let before = wish.hidden.any().then(|| {
-        let following = wish.following.and_then(|vlan| Passing::of(original, vlan));
         let texts = Texts {
-            signs: following.map(|own| Arc::clone(own.signs())),
+            signs: signs.cloned(),
             ..Texts::of(original)
         };
         kyf_layout::layout_after(original, memory).write(original, &texts)
     });
-    let before = before.as_ref().map(|drawing| Written::of(&drawing.scene));
+    let before = before
+        .as_ref()
+        .map(|drawing| Written::of(&drawing.scene, signs.map(|own| &**own)));
     let cables = &before.as_ref().unwrap_or(&written).cables;
     let (mut names, mut addresses) = (0, 0);
     for device in original.devices() {

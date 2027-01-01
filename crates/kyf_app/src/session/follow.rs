@@ -18,7 +18,7 @@ impl Session {
     pub fn follow(&mut self, vlan: Option<VlanId>) {
         if vlan != self.followed() {
             self.following = vlan
-                .and_then(|vlan| Passing::of(&self.document, vlan))
+                .and_then(|vlan| Passing::of(&self.document, &self.document, vlan))
                 .map(Arc::new);
         }
     }
@@ -32,7 +32,7 @@ impl Session {
     pub(super) fn follow_again(&mut self) {
         let vlan = self.followed();
         self.following = vlan
-            .and_then(|vlan| Passing::of(&self.document, vlan))
+            .and_then(|vlan| Passing::of(&self.document, &self.document, vlan))
             .map(Arc::new);
     }
 

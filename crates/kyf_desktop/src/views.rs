@@ -53,7 +53,7 @@ pub fn known(ctx: &Context, session: &Session) -> Arc<Vec<Known>> {
     if let Some((_, known)) = kept.filter(|(own, _)| *own == version) {
         return known;
     }
-    let known = Arc::new(following::known(session.document()));
+    let known = Arc::new(following::known(session.document(), session.document()));
     ctx.data_mut(|data| data.insert_temp(id, (version, Arc::clone(&known))));
     known
 }
@@ -216,7 +216,7 @@ impl<'a> Row<'a> {
 
     fn show(self, ui: &mut Ui, palette: &Palette, width: f32) -> Response {
         // Un VLAN sans câble n'a rien à montrer.
-        let is_enabled = self.vlan.is_none_or(|vlan| vlan.cables > 0);
+        let is_enabled = self.vlan.is_none_or(Known::is_shown);
         let sense = if is_enabled {
             Sense::click()
         } else {

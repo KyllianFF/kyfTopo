@@ -29,7 +29,7 @@ fn cables(session: &Session) -> Vec<String> {
 /// Le premier VLAN que quelques câbles portent, et pas tous.
 fn some(session: &Session) -> VlanId {
     let most = session.document().links().len();
-    let known = known(session.document());
+    let known = known(session.document(), session.document());
     let one = known.iter().find(|one| one.cables > 0 && one.cables < most);
     one.unwrap().number
 }
@@ -158,7 +158,7 @@ fn tout_reste_modifiable_et_un_vlan_disparu_rend_la_vue_physique() {
 #[test]
 fn un_plan_perime_ne_remplace_pas_celui_que_l_on_suit() {
     let mut session = Session::new(samples::siege().unwrap());
-    let known = known(session.document());
+    let known = known(session.document(), session.document());
     let mut carried = known.iter().filter(|one| one.cables > 0).map(|one| one.number);
     let (first, second) = (carried.next().unwrap(), carried.next().unwrap());
     session.follow(Some(first));

@@ -798,3 +798,31 @@ fn un_nom_masque_l_est_aussi_dans_l_etiquette_du_vlan_suivi() {
     assert!(!text(&made).contains("SW-Coeur") && !text(&made).contains("SRV-Web"));
     assert!(made.left.is_empty(), "{:?}", made.left);
 }
+
+/// Un nom trop long se coupe dans l'étiquette du VLAN suivi. Masqué, il n'y est plus : la fenêtre ne dit pas qu'il en reste un morceau.
+#[test]
+fn un_nom_coupe_puis_masque_ne_laisse_rien() {
+    let base = followed();
+    let mut devices = base.devices().to_vec();
+    let long = "Commutateur du bâtiment des archives";
+    devices[0].name = long.to_owned();
+    let document = Document::new("Plan", devices, base.links().to_vec()).unwrap();
+    let asked = |hidden| Wish {
+        following: VlanId::new(30),
+        ..wish(Format::Svg, hidden)
+    };
+    let plain = make(&subject(document.clone()), asked(NOTHING)).unwrap();
+    assert!(text(&plain).contains("T 30, côté Commutateur du bâtiment… seulement"));
+    for hidden in [NAMES, BOTH] {
+        let made = make(&subject(document.clone()), asked(hidden)).unwrap();
+        assert!(!text(&made).contains("Commutateur"));
+        assert!(made.left.is_empty(), "{:?}", made.left.len());
+    }
+    // Ce nom-là contient une adresse, et on ne masque qu'elle.
+    let mut devices = document.devices().to_vec();
+    devices[0].name = "10.77.12.1 coeur de réseau principal".to_owned();
+    let document = Document::new("Plan", devices, base.links().to_vec()).unwrap();
+    let made = make(&subject(document), asked(ADDRESSES)).unwrap();
+    assert!(!text(&made).contains("10.77"));
+    assert!(made.left.is_empty(), "{:?}", made.left.len());
+}

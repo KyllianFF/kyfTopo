@@ -363,7 +363,7 @@ impl Bench<'_> {
         let at = |app: &App, rank: usize| over(app, rank, width, height);
         self.series("survol, physique", |_, _| whole, at)?;
         let start = Instant::now();
-        let known = following::known(self.app.session().document());
+        let known = following::known(self.app.session().document(), self.app.session().document());
         let listed = start.elapsed().as_secs_f64() * 1000.0;
         println!("  liste des VLAN {listed:.2} ms, {} VLAN", known.len());
         for vlan in known.iter().filter(|vlan| vlan.cables > 0) {

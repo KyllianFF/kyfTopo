@@ -481,6 +481,13 @@ impl View {
             zoom: self.zoom,
         })
     }
+
+    /// La place du triangle seul, tant que l'on est trop loin pour écrire une étiquette où l'on s'arrête.
+    pub fn lone_mark(&self, label: &Label) -> Option<Rect> {
+        let is_far = self.zoom < label.from.max(NAMES_FROM);
+        let halts = label.frame.is_some_and(|frame| frame.alert);
+        (is_far && halts).then(|| Rect::square(self.to_screen(label.anchor), ALERT_MARK * MIN_TEXT))
+    }
 }
 
 impl Placed {
@@ -863,6 +870,7 @@ mod tests {
                 zoom,
                 origin: Point::default(),
             };
+            assert!(view.lone_mark(&label).is_none());
             let (placed, without) = (view.label(&label).unwrap(), view.label(&plain).unwrap());
             assert!(without.mark(&plain).is_none());
             let mark = placed.mark(&label).unwrap();
@@ -883,5 +891,18 @@ mod tests {
             ..frame
         };
         assert_eq!((frame.line(), plain.line()), (1.5, 1.0));
+        // De plus loin, il reste seul, là où l'étiquette viendra.
+        let far = View {
+            zoom: 0.3,
+            origin: Point::default(),
+        };
+        let mark = far.lone_mark(&label).unwrap();
+        assert!(far.label(&label).is_none() && mark.width() == MIN_TEXT);
+        assert_eq!(mark.center(), far.to_screen(label.anchor));
+        let silent = Label {
+            frame: Some(plain),
+            ..label
+        };
+        assert!(far.lone_mark(&silent).is_none());
     }
 }

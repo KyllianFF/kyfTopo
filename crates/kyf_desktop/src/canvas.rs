@@ -815,6 +815,15 @@ impl Canvas {
             self.still.forget();
             painted += brush.layer(shown);
         }
+        // De trop loin pour lire une alerte, son triangle dit au moins où elle est.
+        for item in plan.halts() {
+            let id = ObjectId::new(&*item.object);
+            if let kyf_scene::Shape::Label(label) = &item.shape
+                && session.live().is_none_or(|live| !live.touches(&id))
+            {
+                painted += usize::from(brush.lone_warning(label, plan.target(&item.object)));
+            }
+        }
         // Le plan ne les montre pas encore : leur nom et leurs câbles viendront avec lui.
         for device in session.arriving() {
             let center = Point::new(device.position.x, device.position.y);
@@ -1245,6 +1254,31 @@ impl Brush<'_> {
             .push(Shape::line_segment([at(12.0, 9.5), at(12.0, 14.5)], line));
         self.shapes
             .push(Shape::circle_filled(at(12.0, 17.3), 1.3 * scale, color));
+    }
+
+    /// Le triangle seul, sur la couleur du plan : l'étiquette ne s'écrit pas d'aussi loin. Rend s'il est dans la fenêtre.
+    fn lone_warning(&mut self, label: &Label, target: Option<Target>) -> bool {
+        let Some(mark) = self.view.lone_mark(label) else {
+            return false;
+        };
+        let corner = self.rect.min + vec2(mark.min.x as f32, mark.min.y as f32);
+        let side = mark.width() as f32;
+        let place = Rect::from_min_size(corner, vec2(side, side));
+        if !self.rect.intersects(place) {
+            return false;
+        }
+        self.flush();
+        let scale = side / 24.0;
+        let names = (kept::NAME, pale::name(self.colors));
+        let at = |x: f32, y: f32| corner + vec2(x, y) * scale;
+        // Le câble ne le traverse pas.
+        let back = vec![at(12.0, 0.0), at(25.0, 22.5), at(-1.0, 22.5)];
+        let plan = self.color(Token::Plan);
+        self.shapes
+            .push(Shape::convex_polygon(back, plan, Stroke::new(2.0, plan)));
+        let color = self.faded(self.color(Token::Warning), target, names);
+        self.warning(corner, scale, color);
+        true
     }
 
     /// `by` : le décalage de son équipement, dans l'unité du plan.
