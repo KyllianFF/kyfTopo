@@ -2011,3 +2011,49 @@ mod images {
         }
     }
 }
+
+/// Le cadre du clavier se montre après une touche, et s'en va au premier clic. Le clavier, lui, reste où il est.
+#[test]
+fn un_clic_efface_le_cadre_du_clavier() {
+    let rings = |window: &Window| {
+        let magenta = kyf_desktop::theme::Palette::now(&window.ctx).focus;
+        let shapes = window.output().shapes.iter();
+        let rings = shapes.filter(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) => rect.stroke.color == magenta && rect.stroke.width == 2.0,
+            _ => false,
+        });
+        rings.count()
+    };
+    for size in [[470.0, 540.0], [900.0, 700.0]] {
+        for with_menu in [false, true] {
+            let mut hall = Hall::new(size, lines());
+            let bench = &mut hall.bench;
+            bench.go_to("Étage type");
+            bench.window.run();
+            assert_eq!(rings(&bench.window), 1, "{size:?}");
+            let own = row(&bench.window, "Étage type");
+            // La souris qui bouge n'efface rien.
+            bench.window.event(Event::PointerMoved(own.center()));
+            bench.window.run();
+            assert_eq!(rings(&bench.window), 1, "{size:?}");
+            if with_menu {
+                let dots = "Autres actions sur «\u{a0}Étage type\u{a0}»";
+                let dots = bench.window.get_by_role_and_label(Role::Button, dots).rect();
+                bench.click(dots.center());
+                bench.window.run();
+                assert_eq!(menu(bench).len(), 7, "{size:?}");
+                bench.click(pos2(size[0] / 2.0, size[1] - 3.0));
+            } else {
+                bench.click(own.center());
+            }
+            bench.window.run();
+            assert!(focused(&bench.window).is_some_and(|name| name.starts_with("Étage type")));
+            assert_eq!(rings(&bench.window), 0, "{size:?} {with_menu}");
+            // Une flèche repart de là, et le cadre revient.
+            bench.key(Modifiers::NONE, Key::ArrowDown);
+            bench.window.run();
+            assert!(focused(&bench.window).is_some_and(|name| name.starts_with("Atelier")));
+            assert_eq!(rings(&bench.window), 1, "{size:?}");
+        }
+    }
+}

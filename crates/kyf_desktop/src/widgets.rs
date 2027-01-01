@@ -1102,6 +1102,19 @@ pub fn menu_title(ui: &mut Ui, palette: &Palette, text: &str, width: f32) {
         .galley(pos2(rect.left() + 10.0, top), galley, palette.second);
 }
 
+/// Une phrase en tête d'un menu. Trop longue, elle passe sur une seconde ligne.
+pub fn menu_state(ui: &mut Ui, palette: &Palette, text: &str, width: f32) {
+    let mut job = LayoutJob::simple(text.to_owned(), strong(SMALL), palette.second, width - 20.0);
+    job.wrap.max_rows = 2;
+    let galley = ui.painter().layout_job(job);
+    let size = vec2(width, (galley.size().y + 8.0).max(24.0));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let top = rect.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .galley(pos2(rect.left() + 10.0, top), galley, palette.second);
+}
+
 /// Un texte d'une ligne, au milieu de sa hauteur. Trop long, il finit par des points.
 pub fn written(ui: &Ui, text: &str, font: FontId, color: Color32, at: Pos2, room: Vec2) {
     let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);

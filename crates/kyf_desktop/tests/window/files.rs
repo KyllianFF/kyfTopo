@@ -3126,3 +3126,29 @@ fn bandeau_tiroir_et_ports_dans_tous_les_ordres_rendent_la_vue() {
     // Chacun des trois a vraiment déplacé le plan.
     assert!(moves.iter().all(|count| *count > 30), "{moves:?}");
 }
+
+/// La première ligne de « ··· » dit où en est le fichier : elle se lit en entier, sur deux lignes s'il le faut.
+#[test]
+fn l_etat_du_fichier_se_lit_en_entier() {
+    for size in [[470.0, 540.0], [900.0, 700.0]] {
+        let mut bench = Bench::with(builder(Theme::Light, size, 1.0), Sample::Siege);
+        bench.change();
+        bench.until("le brouillon", |window| {
+            window.state().tabs().shown().unwrap().keeping().has_copy()
+        });
+        bench.window.get_by_label("Autres commandes").click();
+        bench.window.run();
+        let said = "Pas encore de fichier, brouillon gardé";
+        let row = bench.window.get_by_label(said).rect();
+        let shapes = bench.window.output().shapes.iter();
+        let mut text = shapes.filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == said => Some(text),
+            _ => None,
+        });
+        let text = text.next_back().unwrap();
+        assert!(!text.galley.elided, "{size:?}");
+        assert!(row.contains_rect(text.visual_bounding_rect()), "{size:?} {row:?}");
+        let open = bench.window.get_by_label("Ouvrir…").rect();
+        assert!(row.bottom() <= open.top(), "{size:?} {row:?} {open:?}");
+    }
+}

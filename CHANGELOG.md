@@ -92,3 +92,10 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Un dessin draw.io ou Visio repris n'a plus de « ? » à la place des ports qu'il ne nomme pas.
 - À l'accueil, garder Entrée ou Espace enfoncée sur « Supprimer pour de bon… » n'ouvre plus le fichier et ne retarde plus la question. Rien n'était supprimé.
 - À l'accueil, l'aperçu d'un schéma fermé juste après un changement a ses câbles à leur place. Ils restaient là où ils étaient avant.
+- « Connecter » dit qu'un câble entre dans un agrégat : le menu des ports écrit le nom de l'agrégat sous le port, au lieu de « libre », et le message le répète (« Câble branché : il entre dans l'agrégat Po1. »). Le câble en prenait les VLAN sans que rien ne le dise.
+- La première ligne du menu « ··· », qui dit où en est le fichier, se lit en entier, sur deux lignes s'il le faut.
+- La recherche ouverte, Échap la ferme d'abord, même si le clavier en est sorti. Il pouvait désélectionner, reposer le câble ou fermer le catalogue à sa place.
+- Après « Tout voir », réduire la fenêtre recadre encore le plan quand un câble a été posé entre-temps.
+- L'étiquette « Départ » d'un câble en main ne couvre plus les VLAN écrits sur les câbles voisins.
+- Dans le filtre des ports, Ctrl+Y remet ce que Ctrl+Z vient d'y défaire, puis rétablit le dernier changement du schéma.
+- À l'accueil, le cadre du clavier s'en va au premier clic. Une touche le ramène, au même endroit.

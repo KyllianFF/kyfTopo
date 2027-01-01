@@ -241,6 +241,15 @@ impl Ports {
         self.is_open() && self.text.is_empty() && ctx.memory(|memory| memory.has_focus(filter_id()))
     }
 
+    /// Vrai si le filtre peut remettre ce que Ctrl+Z vient d'y défaire.
+    pub fn redoes(&self, ctx: &egui::Context) -> bool {
+        let state = egui::text_edit::TextEditState::load(ctx, filter_id());
+        state.is_some_and(|state| {
+            let cursor = state.cursor.char_range().unwrap_or_default();
+            state.undoer().has_redo(&(cursor, self.text.clone()))
+        })
+    }
+
     /// Le clavier vient, ou revient : au filtre si l'on vient d'y taper, sinon là où il était dans les ports.
     pub fn take_keyboard(&mut self, is_typed: bool) {
         if self.asks.is_none() || is_typed {

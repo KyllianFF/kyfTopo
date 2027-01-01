@@ -354,6 +354,8 @@ impl Session {
             return;
         }
         let before = self.size;
+        let is_whole = self.frame.is_some_and(|frame| frame.whole.is_some());
+        let shows_all = is_whole && before != Point::new(width, height) && self.shows_all(insets);
         // La toute première taille ne vient d'aucune autre.
         if !self.resize(width, height) || before == NO_SIZE {
             return;
@@ -369,6 +371,11 @@ impl Session {
             frame.base = centered(frame.view, frame.size, self.size);
         }
         self.set_view(frame.shown());
+        if !is_held && shows_all && !self.shows_all(insets) {
+            // Le schéma a changé depuis « Tout voir », et l'on voyait encore tout : rien n'en sort.
+            self.fit_above(insets, frame.spare);
+            return;
+        }
         if !is_held && self.size != frame.size && !self.shows_device(insets) {
             // Son choix reste celui d'avant : une fenêtre plus grande le lui rendra.
             self.show_all(insets);
@@ -404,12 +411,25 @@ impl Session {
         })
     }
 
-    /// Vrai si un équipement au moins se voit entre les barres, ou s'il n'y en a aucun.
-    fn shows_device(&self, insets: Insets) -> bool {
-        let area = Rect {
+    /// Vrai si tous les équipements se voient en entier entre les barres, et s'il y en a.
+    fn shows_all(&self, insets: Insets) -> bool {
+        let area = self.between(insets);
+        let devices = self.document.devices();
+        let mut places = devices.iter().map(|device| self.place_of_device(device));
+        !devices.is_empty() && places.all(|place| area.contains(place.min) && area.contains(place.max))
+    }
+
+    /// Ce que les barres laissent du plan, à l'écran.
+    fn between(&self, insets: Insets) -> Rect {
+        Rect {
             min: Point::new(insets.left, insets.top),
             max: Point::new(self.size.x - insets.right, self.size.y - insets.bottom),
-        };
+        }
+    }
+
+    /// Vrai si un équipement au moins se voit entre les barres, ou s'il n'y en a aucun.
+    fn shows_device(&self, insets: Insets) -> bool {
+        let area = self.between(insets);
         let devices = self.document.devices();
         devices.is_empty()
             || devices
@@ -463,7 +483,8 @@ impl Session {
     }
 
     /// « Tout voir » : montre tout le plan entre les barres, étiquettes comprises, sans dépasser 200 %. Tant que ni la vue ni le document
-    /// ne changent, [`Session::reframe`] le recadre avec la fenêtre.
+    /// ne changent, [`Session::reframe`] le recadre avec la fenêtre. Après un changement du document, il ne le fait plus que si un
+    /// équipement sortait de l'écran alors que tous s'y voyaient.
     pub fn fit(&mut self, insets: Insets) {
         self.fit_above(insets, 0.0);
     }
@@ -1405,6 +1426,44 @@ mod tests {
         assert!(session.sees(&id, Insets::default()) && !session.sees(&id, insets));
         session.go_to(Some(&id), insets);
         assert!((session.place(&id).unwrap().max.x - 425.0).abs() < 1e-9);
+    }
+
+    /// Un câble de plus ne change pas ce que l'on voyait : tout. La fenêtre réduite recadre donc encore, et la première taille rend la vue.
+    #[test]
+    fn tout_reste_cadre_apres_un_changement() {
+        let insets = Insets::default();
+        let change = |session: &mut Session| {
+            let id = session.document().devices()[0].id.clone();
+            let name = "Autre nom".to_owned();
+            let rename = kyf_edit::Command::Rename { device: id, name };
+            session.play(&rename).unwrap();
+        };
+        let mut session = session();
+        session.fit(insets);
+        change(&mut session);
+        let mut other = Session::new(session.document().clone());
+        for (width, height) in [(720.0, 560.0), (800.0, 600.0), (1200.0, 560.0)] {
+            session.reframe(width, height, insets, false);
+            other.resize(width, height);
+            other.fit(insets);
+            let (own, wanted) = (session.view(), other.view());
+            assert!(
+                (own.zoom - wanted.zoom).abs() < 1e-9,
+                "{width} {own:?} {wanted:?}"
+            );
+        }
+        // Un équipement déjà hors de vue : c'est le centre qui compte.
+        session.fit(insets);
+        let id = session.document().devices()[0].id.clone();
+        session
+            .play(&kyf_edit::Command::Move {
+                objects: vec![id],
+                by: Position { x: 9000.0, y: 9000.0 },
+            })
+            .unwrap();
+        let view = session.view();
+        session.reframe(1150.0, 540.0, insets, false);
+        assert_eq!(session.view().zoom, view.zoom);
     }
 
     #[test]

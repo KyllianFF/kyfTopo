@@ -6,7 +6,7 @@ use crate::display;
 use crate::strip::HEIGHT as TABS;
 use crate::theme::Palette;
 use crate::widgets::{
-    Button, Glyph, HEIGHT, ISLAND_PAD, Line, Look, island, menu_rule, menu_title, panel_frame, rule, strip,
+    Button, Glyph, HEIGHT, ISLAND_PAD, Line, Look, island, menu_rule, menu_state, panel_frame, rule, strip,
     strip_width,
 };
 use eframe::egui::{
@@ -500,7 +500,7 @@ pub fn dress(ui: &mut Ui, palette: &Palette, width: f32) {
 
 /// Le groupe « Fichier » (planche 1F) : où en est le fichier, puis ce qu'on peut en faire.
 fn files(ui: &mut Ui, palette: &Palette, state: &FileState, asks: &mut Vec<Ask>) {
-    menu_title(ui, palette, &state.file, MENU);
+    menu_state(ui, palette, &state.file, MENU);
     entry(ui, palette, Action::Open, asks);
     let import = Line::new(Role::MenuItem, home_texts::IMPORT, MENU);
     if import.show(ui, palette).clicked() {

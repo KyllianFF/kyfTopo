@@ -475,13 +475,14 @@ impl App {
             escapes: asks
                 || is_writing
                 || self.catalog.is_open()
+                || self.search.is_open()
                 || self
                     .keyboard
                     .is_some_and(|(id, is_field)| is_field && !self.ports.holds(id) || self.search.holds(id)),
             covered: self.catalog.is_open(),
             ports: shows_ports,
             undoes: compares || !asks && self.ports.is_blank(ui.ctx()),
-            redoes: compares,
+            redoes: compares || !asks && self.ports.is_blank(ui.ctx()) && !self.ports.redoes(ui.ctx()),
             veiled: is_asking,
             previews: self.insert.ghost().is_some(),
         };
@@ -861,15 +862,17 @@ impl App {
                     self.finish(false);
                 } else if !is_in_field && self.cable_bar.close_list(ctx, keyboard.map(|(id, _)| id)) {
                     // Les câbles restent choisis.
+                } else if !is_in_field && self.search.close() {
+                    // Le clavier était ailleurs : il y reste, et rien d'autre ne se ferme.
+                    if let Some((id, _)) = keyboard {
+                        ctx.memory_mut(|memory| memory.request_focus(id));
+                    }
                 } else if elsewhere.is_some() {
                     // egui vient de reprendre le clavier. Quitter un champ, ou un résultat, ferme aussi la recherche.
                     if is_in_field {
                         self.search.close();
                     }
-                } else if !self.catalog.escape()
-                    && !self.tools.disarm(self.open.session_mut())
-                    && !self.search.close()
-                {
+                } else if !self.catalog.escape() && !self.tools.disarm(self.open.session_mut()) {
                     self.session_mut().select(None);
                 }
             }
