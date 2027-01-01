@@ -76,7 +76,10 @@ struct Clearing {
     work: Work,
     path: PathBuf,
     name: String,
-    left: usize,
+    /// Ce qui a résisté au fil des reprises, puis à celui des versions.
+    left: [usize; 2],
+    /// Les versions se sont recomptées : l'autre fil les efface aussi, et il a pu finir après.
+    is_recounted: bool,
     /// Combien de fils n'ont pas encore répondu.
     waits: u8,
     /// Le fichier était déjà parti.
@@ -403,7 +406,8 @@ impl Tabs {
                         work,
                         path,
                         name,
-                        left: 0,
+                        left: [0, 0],
+                        is_recounted: false,
                         waits: 2,
                         was_gone,
                         will_finish,
@@ -470,19 +474,29 @@ impl Tabs {
         self.out.push(Demand::Shelf(ShelfJob::Erase(work, path)));
     }
 
-    /// Un des deux fils a fini. `left` : ce qui lui a résisté.
-    pub(super) fn cleared(&mut self, work: Work, left: usize) {
+    /// Un des deux fils a fini. `left` : ce qui a résisté à celui des reprises, puis à celui des versions.
+    pub(super) fn cleared(&mut self, work: Work, left: [usize; 2]) {
         let all = &mut self.removing.clearing;
         let Some(rank) = all.iter().position(|one| one.work == work) else {
             return;
         };
         let one = &mut all[rank];
-        one.left += left;
+        for (all, more) in one.left.iter_mut().zip(left) {
+            *all += more;
+        }
         one.waits -= 1;
         if one.waits > 0 {
             return;
         }
-        if one.left == 0 && !one.is_last {
+        if one.left[1] > 0 && !one.is_recounted {
+            (one.waits, one.is_recounted, one.is_last) = (1, true, false);
+            one.left[1] = 0;
+            self.out
+                .push(Demand::Shelf(ShelfJob::Erase(work, one.path.clone())));
+            return;
+        }
+        let left: usize = one.left.iter().sum();
+        if left == 0 && !one.is_last {
             (one.waits, one.is_last) = (1, true);
             let job = ShelfJob::Finished(work, one.path.clone());
             self.out.push(Demand::Shelf(job));
@@ -491,7 +505,7 @@ impl Tabs {
         // Ce qui résiste s'effacera au lancement suivant : sa marque reste.
         let one = all.remove(rank);
         self.recents.cleared(RecentId::of(&one.path));
-        let notice = match (one.left, one.was_gone) {
+        let notice = match (left, one.was_gone) {
             (0, false) => Notice::Erased(one.name),
             (0, true) => Notice::Cleared(one.name),
             (left, false) => Notice::PartlyErased(one.name, left, one.will_finish),

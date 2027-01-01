@@ -422,11 +422,20 @@ impl Bench {
     #[track_caller]
     fn until_at(&mut self, pace: Duration, what: &str, done: impl Fn(&Window) -> bool) {
         let start = Instant::now();
+        // Chaque message, et l'image où il est venu : celui que l'on attendait a pu passer, ou un autre venir à sa place.
+        let (mut heard, mut frame) = (Vec::new(), 0);
         while !done(&self.window) {
+            let now = message(&self.window);
+            if heard.last().is_none_or(|(_, last)| *last != now) {
+                heard.push((frame, now));
+            }
+            frame += 1;
             assert!(
                 start.elapsed() < PATIENCE,
-                "{what} : rien n'arrive. {} {:?} {:?} {:?} {:?} {:?}",
-                message(&self.window),
+                "{what} : rien n'arrive en {frame} images. Messages : {heard:?}. Clavier : {:?}. Demandé à Windows : {:?}. {:?} {:?} {:?} \
+                 {:?} {:?}",
+                focused(&self.window),
+                self.planned.wanted.lock().unwrap(),
                 self.window
                     .root()
                     .children_recursive()
