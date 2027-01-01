@@ -18,6 +18,7 @@ use eframe::egui::{
     accesskit::Role,
     pos2,
     text::{LayoutJob, TextFormat, TextWrapping},
+    text_edit::TextEditState,
     vec2,
 };
 use glide::Glide;
@@ -243,7 +244,7 @@ impl Ports {
 
     /// Vrai si le filtre peut remettre ce que Ctrl+Z vient d'y défaire.
     pub fn redoes(&self, ctx: &egui::Context) -> bool {
-        let state = egui::text_edit::TextEditState::load(ctx, filter_id());
+        let state = TextEditState::load(ctx, filter_id());
         state.is_some_and(|state| {
             let cursor = state.cursor.char_range().unwrap_or_default();
             state.undoer().has_redo(&(cursor, self.text.clone()))
@@ -318,6 +319,11 @@ impl Ports {
     ) -> Option<(Pick, bool)> {
         self.open(device, menu);
         let is_new = std::mem::take(&mut self.is_new);
+        if is_new && let Some(mut state) = TextEditState::load(ui.ctx(), filter_id()) {
+            // Ce qui a été tapé et défait dans un autre menu n'y revient pas.
+            state.clear_undoer();
+            state.store(ui.ctx(), filter_id());
+        }
         self.is_moved |= !is_new && ui.input(|input| input.events.iter().any(moves_keyboard));
         // Sa hauteur ne suit pas le filtre : rien ne saute pendant que l'on écrit.
         let has_ports = !menu.ports.is_empty();

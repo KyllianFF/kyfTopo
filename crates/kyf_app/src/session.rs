@@ -359,7 +359,9 @@ impl Session {
             return;
         }
         let before = self.size;
-        let is_whole = self.frame.is_some_and(|frame| frame.whole.is_some());
+        let is_whole = self
+            .frame
+            .is_some_and(|frame| frame.whole.is_some() && frame.shown() == self.view);
         let shows_all = is_whole && before != Point::new(width, height) && self.shows_all(insets);
         // La toute première taille ne vient d'aucune autre.
         if !self.resize(width, height) || before == NO_SIZE {
@@ -1469,6 +1471,30 @@ mod tests {
         let view = session.view();
         session.reframe(1150.0, 540.0, insets, false);
         assert_eq!(session.view().zoom, view.zoom);
+    }
+
+    /// Zoomée ou déplacée après « Tout voir », la vue est celle de l'utilisateur, même si tout s'y voit encore : réduire la fenêtre d'un
+    /// coup puis revenir la rend telle quelle.
+    #[test]
+    fn une_vue_choisie_apres_tout_voir_revient() {
+        let insets = Insets::default();
+        for by_zoom in [true, false] {
+            let mut session = session();
+            session.fit(insets);
+            if by_zoom {
+                session.zoom_by(0.7, session.middle());
+            } else {
+                session.pan_by(3.0, 0.0);
+            }
+            let own = session.view();
+            assert!(session.shows_all(insets), "{by_zoom}");
+            for (width, height) in [(260.0, 200.0), (470.0, 340.0)] {
+                session.reframe(width, height, insets, false);
+                assert!(!by_zoom || session.view() != own, "{width}");
+                session.reframe(800.0, 600.0, insets, false);
+                assert_eq!(session.view(), own, "{by_zoom} {width}");
+            }
+        }
     }
 
     #[test]
