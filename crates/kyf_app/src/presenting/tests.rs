@@ -167,7 +167,7 @@ fn les_pages_se_suivent_et_la_derniere_est_la_derniere() {
     work(&mut deck);
     assert_eq!(deck.page(), 2);
     deck.step(Step::First);
-    assert!(deck.draft().is_none() && deck.turn(), "déjà prête");
+    assert!(deck.draft().is_none() && deck.turn().is_some(), "déjà prête");
     deck.go_to(12);
     work(&mut deck);
     assert_eq!(deck.page(), 0);
@@ -302,6 +302,34 @@ fn un_changement_arrive_pendant_que_l_on_presente() {
     assert_eq!((deck.page(), deck.count()), (0, 1));
 }
 
+/// Le cadrage suit une autre page ou un autre schéma, jamais le masquage ni le même schéma relu.
+#[test]
+fn ce_qui_arrive_dit_s_il_faut_cadrer() {
+    let next = |deck: &mut Deck| {
+        loop {
+            if let Some(turn) = deck.turn() {
+                break (turn.is_other_page, turn.is_other_schema);
+            }
+            let draft = deck.draft().unwrap();
+            let ticket = draft.ticket();
+            assert_eq!(deck.receive(ticket, draft.compute()), None);
+        }
+    };
+    let mut deck = Deck::new(&opened(document("198.51.100.7")), 0);
+    deck.mask(true);
+    assert_eq!(next(&mut deck), (false, false));
+    deck.step(Step::Next);
+    assert_eq!(next(&mut deck), (true, false));
+    deck.follow(&opened(document("198.51.100.7")));
+    assert_eq!(next(&mut deck), (false, false), "relu, le même");
+    // Deux changements avant la première image : le second seul ne suffit pas à l'oublier.
+    deck.follow(&opened(document("198.51.100.8")));
+    deck.follow(&opened(document("198.51.100.8")));
+    assert_eq!(next(&mut deck), (false, true));
+    deck.mask(false);
+    assert_eq!(next(&mut deck), (false, false));
+}
+
 /// Un calcul qui échoue laisse ce que l'on voit, et le dit : le bouton ne ment pas.
 #[test]
 fn ce_qui_echoue_se_dit_et_ne_recommence_pas() {
@@ -310,7 +338,7 @@ fn ce_qui_echoue_se_dit_et_ne_recommence_pas() {
     deck.mask(true);
     let ticket = deck.draft().unwrap().ticket();
     assert_eq!(deck.receive(ticket, None), Some(Lost::Mask));
-    assert!(!deck.turn() && !deck.is_masked());
+    assert!(deck.turn().is_none() && !deck.is_masked());
     deck.step(Step::Next);
     let ticket = deck.draft().unwrap().ticket();
     assert_eq!(deck.receive(ticket, None), Some(Lost::Page));

@@ -105,6 +105,8 @@ pub struct Deck {
     shown: Sheet,
     /// Faux si celle qui se voit est déjà dépassée : le schéma a changé depuis.
     is_fresh: bool,
+    /// Vrai si celui qui vient n'est pas le schéma que l'on voit : enregistrer ou relire le même n'y change rien.
+    is_other: bool,
     wanted: Want,
     ready: Vec<Sheet>,
     /// Celles dont le calcul a échoué : le recommencer échouerait encore.
@@ -130,6 +132,7 @@ impl Deck {
             source,
             shown,
             is_fresh: session.draft().is_none(),
+            is_other: session.plan().document() != session.shared(),
             wanted: want,
             ready: Vec::new(),
             failed: Vec::new(),
@@ -214,7 +217,8 @@ impl Deck {
         }
         let own = self.source.whole.pages().get(self.wanted.page);
         let own: Option<ObjectId> = own.map(|page| page.id.clone());
-        self.source = Source::of(session);
+        let before = std::mem::replace(&mut self.source, Source::of(session));
+        self.is_other |= before.whole != self.source.whole;
         let pages = self.source.whole.pages();
         let page = own.and_then(|own| pages.iter().position(|page| page.id == own));
         let last = self.source.whole.page_count() - 1;
@@ -268,27 +272,29 @@ impl Deck {
         None
     }
 
-    /// Montre la page que l'on attend, si elle est prête. Vrai alors : une autre page, ou la même écrite autrement.
-    pub fn turn(&mut self) -> bool {
+    /// Montre la page que l'on attend, si elle est prête, et dit alors ce qu'elle a d'autre.
+    pub fn turn(&mut self) -> Option<Turn> {
         if self.is_fresh && self.shown.want == self.wanted {
-            return false;
+            return None;
         }
-        let Some(rank) = self.ready.iter().position(|sheet| sheet.want == self.wanted) else {
-            return false;
-        };
+        let rank = self.ready.iter().position(|sheet| sheet.want == self.wanted)?;
         let mut next = self.ready.swap_remove(rank);
         let (size, view) = (self.shown.session.size(), self.shown.session.view());
         next.session.resize(size.x, size.y);
         next.session.set_view(view);
         self.shown.session.hover_at(None);
         let before = std::mem::replace(&mut self.shown, next);
+        let page = before.want.page;
         if std::mem::replace(&mut self.is_fresh, true) {
             self.ready.push(before);
         }
         let now = self.wanted.page;
         self.ready.sort_by_key(|sheet| sheet.want.page.abs_diff(now));
         self.ready.truncate(KEPT);
-        true
+        Some(Turn {
+            is_other_page: now != page,
+            is_other_schema: std::mem::take(&mut self.is_other),
+        })
     }
 
     /// Vrai si rien n'est attendu.
@@ -308,6 +314,15 @@ pub enum Step {
     First,
     /// La dernière.
     Last,
+}
+
+/// Ce qui vient de changer à l'écran. Ni l'un ni l'autre : la même page, écrite autrement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Turn {
+    /// Une page d'un autre rang.
+    pub is_other_page: bool,
+    /// Le schéma n'est plus le même : il a été relu, et rien n'y est peut-être à sa place.
+    pub is_other_schema: bool,
 }
 
 /// Ce qui n'a pas pu se faire.

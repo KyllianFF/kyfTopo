@@ -115,6 +115,10 @@ impl App {
         // Le plan du schéma ouvert finit de se calculer derrière.
         self.compute(ctx);
         banner::say(ui, None);
+        // Un fichier déposé attend la sortie, comme celui d'un autre lancement : le public ne voit que ce que l'on présente.
+        let dropped = ctx.input(|input| input.raw.dropped_files.clone());
+        let dropped = dropped.iter().map(|file| file.path().to_owned());
+        self.files.dropped.extend(dropped);
         let question = self.open.tabs.question(self.open.now(ctx));
         let is_changed = matches!(question, Some(Question::Conflict(_)));
         let mut quits = false;

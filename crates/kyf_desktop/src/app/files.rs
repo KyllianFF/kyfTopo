@@ -147,6 +147,8 @@ pub(super) struct Files {
     hands: Hands,
     /// Ce que le disque a répondu pendant un geste, et qui montrerait un autre schéma.
     kept: VecDeque<Reply>,
+    /// Les fichiers déposés pendant que l'on présente, à ouvrir ensuite.
+    pub(super) dropped: Vec<PathBuf>,
     /// Ce qui est arrivé, et reste à dire.
     told: Vec<Told>,
     /// Où en étaient les onglets à la dernière image.
@@ -180,6 +182,7 @@ impl Files {
             comes: None,
             hands: Hands::default(),
             kept: VecDeque::new(),
+            dropped: Vec::new(),
             told: Vec::new(),
             looks: Vec::new(),
             slide: Slide::default(),
@@ -552,6 +555,10 @@ impl App {
                 let demands = self.files.hands.demands;
                 self.open_paths(called);
                 self.files.hands.demands = demands;
+            }
+            let dropped = std::mem::take(&mut self.files.dropped);
+            if !dropped.is_empty() {
+                self.open_paths(dropped);
             }
         }
         let is_free = !self.tools.is_busy();

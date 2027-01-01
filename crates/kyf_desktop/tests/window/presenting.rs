@@ -608,6 +608,38 @@ fn masquer_les_adresses_les_retire_de_tout_l_ecran() {
     assert!(!window.state().presenting().unwrap().deck().is_masked());
 }
 
+/// Le nom de la page passe encore quand on masque : il ne garde pas l'adresse.
+#[test]
+fn le_nom_qui_passe_se_masque_aussi() {
+    let whole = two_pages();
+    let pages = [("p1", "Vue d'ensemble"), ("p2", "Étage 198.51.100.9")].map(|(own, name)| Page {
+        id: id(own),
+        name: name.to_owned(),
+    });
+    let (devices, links) = (whole.devices().to_vec(), whole.links().to_vec());
+    let mut window = plain([1280.0, 800.0]);
+    show_pages(
+        &mut window,
+        Document::paged("Siège", pages.into(), devices, links).unwrap(),
+    );
+    enter(&mut window);
+    // Les deux pages se calculent d'abord des deux façons : la suite ne dépend pas de la vitesse de ce poste.
+    push(&mut window, texts::MASK);
+    push(&mut window, texts::MASK);
+    key(&mut window, Key::ArrowRight);
+    let toast = |window: &Window, name: &str| {
+        let wanted = format!("{name}2 sur 2");
+        everything(window).lines().any(|line| line == wanted)
+    };
+    assert!(toast(&window, "Étage 198.51.100.9"));
+    let place = bar_button(&window, texts::MASK).unwrap().rect().center();
+    click(&mut window, place, Modifiers::NONE);
+    window.step();
+    assert!(window.state().presenting().unwrap().deck().is_masked());
+    assert!(toast(&window, "Étage adresse masquée"));
+    assert!(!everything(&window).contains("198.51"));
+}
+
 /// La vue VLAN suit. Il en reste la pastille et le nom, à côté de la légende si elle est ouverte.
 #[test]
 fn le_vlan_suivi_reste_avec_sa_pastille_et_son_nom() {
@@ -834,6 +866,47 @@ fn un_fichier_change_ailleurs_attend_la_sortie() {
     assert_eq!(read(&path), template(1));
 }
 
+/// Relu sans question, le schéma se cadre de nouveau, même si l'on avait choisi sa vue : rien ne serait plus à l'écran. Le même schéma,
+/// masqué, garde la vue choisie.
+#[test]
+fn un_schema_relu_se_cadre_de_nouveau() {
+    let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Empty);
+    let path = bench.file("Siege.kyftopo", one_page());
+    bench.open(&[&path]);
+    enter(&mut bench.window);
+    push(&mut bench.window, "Zoom avant");
+    let own = view(&bench.window);
+    push(&mut bench.window, texts::MASK);
+    assert!(bench.window.state().presenting().unwrap().deck().is_masked());
+    assert_eq!(view(&bench.window), own);
+    let far = (0..12).map(|rank| {
+        let place = Position {
+            x: 9_000.0 + 300.0 * f64::from(rank),
+            y: 7_000.0,
+        };
+        Device::new(id(&format!("n{rank}")), "switch", format!("SW-{rank}"), place)
+    });
+    let far = Document::new("Siège", far.collect(), Vec::new()).unwrap();
+    let other = bench.file("autre.kyftopo", far);
+    once_free(|| std::fs::copy(&other, &path));
+    bench.until("le schéma relu", |window| {
+        let deck = window.state().presenting().unwrap().deck();
+        deck.session().document().devices().len() == 12
+    });
+    let bar = area(&bench.window, texts::BAR);
+    let screen = egui::Rect::from_min_max(egui::Pos2::ZERO, pos2(1280.0, bar.top()));
+    for rank in 0..12 {
+        let place = spot(&bench.window, &format!("n{rank}"));
+        assert!(screen.contains(place), "{rank} {place:?}");
+    }
+    let shown = view(&bench.window);
+    push(&mut bench.window, "Tout voir");
+    let whole = view(&bench.window);
+    assert_eq!(shown.zoom, whole.zoom);
+    // Au dernier chiffre près : la place d'avant entre dans le calcul.
+    assert!((shown.origin.x - whole.origin.x).abs() < 1e-6 && (shown.origin.y - whole.origin.y).abs() < 1e-6);
+}
+
 /// Le disque refuse : l'écran n'en dit rien, et la sortie le dit.
 #[test]
 fn un_disque_qui_refuse_se_dit_a_la_sortie() {
@@ -872,6 +945,27 @@ fn un_fichier_ouvert_depuis_windows_attend_la_sortie() {
     assert_eq!(bench.names(), ["A"]);
     key(&mut bench.window, Key::Escape);
     bench.until("ouvrir", |window| shown(window) == "B");
+}
+
+/// Un fichier déposé pendant que l'on présente s'ouvre à la sortie, comme celui d'un second lancement.
+#[test]
+fn un_fichier_depose_attend_la_sortie() {
+    let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Empty);
+    let one = bench.file("A.kyftopo", template(0));
+    let two = bench.file("B.kyftopo", template(1));
+    bench.open(&[&one]);
+    enter(&mut bench.window);
+    let calm = everything(&bench.window);
+    let dropped = Arc::new(importing::Dropped(two));
+    bench.window.input_mut().dropped_files.push(dropped);
+    bench.window.step();
+    wait(&mut bench.window, 2.0);
+    assert!(is_on(&bench.window));
+    assert_eq!(bench.names(), ["A"]);
+    assert_eq!(everything(&bench.window), calm);
+    key(&mut bench.window, Key::Escape);
+    bench.until("ouvrir", |window| shown(window) == "B");
+    assert_eq!(bench.names(), ["A", "B"]);
 }
 
 /// L'enregistrement automatique et les copies de reprise ne s'arrêtent pas.

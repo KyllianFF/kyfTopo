@@ -4,12 +4,9 @@
 use super::written::{folded, like_addresses};
 use super::{Hidden, Mask, Stand};
 use kyf_model::{Document, ModelError};
-use std::ops::Range;
 
 /// Ce qui se lit à la place d'une adresse, dans un texte.
 pub const VEIL: &str = "adresse masquée";
-/// Combien de paires de chiffres a une adresse matérielle : celle d'une carte, puis celle d'une baie de stockage.
-const PAIRS: std::ops::RangeInclusive<usize> = 6..=8;
 
 /// Le même schéma, sans aucune adresse : celles des équipements et des ports s'en vont avec leur ligne ; dans un texte, [`VEIL`] les
 /// remplace, adresses matérielles comprises.
@@ -40,72 +37,19 @@ impl Mask {
     /// Ce texte, dont les adresses connues sont déjà parties, sans ce qui ressemble encore à une adresse.
     pub(super) fn veiled(&self, text: String) -> String {
         let (signs, places) = folded(&text);
-        let mut all = cards(&signs);
-        all.extend(like_addresses(&signs, &self.starts));
+        let all = like_addresses(&signs, &self.starts);
         if all.is_empty() {
             return text;
         }
-        all.sort_by_key(|own| (own.start, own.end));
         let (mut out, mut from) = (String::with_capacity(text.len()), 0);
         for own in all {
-            if own.end <= from {
-                continue;
-            }
-            if own.start >= from {
-                out.push_str(&text[places[from]..places[own.start]]);
-                out.push_str(VEIL);
-            }
+            out.push_str(&text[places[from]..places[own.start]]);
+            out.push_str(VEIL);
             from = own.end;
         }
         out.push_str(&text[places[from]..]);
         out
     }
-}
-
-/// Les adresses matérielles : « 02:00:5e:10:00:01 », « 02-00-5E-10-00-01 », « 0200.5e10.0001 ».
-fn cards(text: &[char]) -> Vec<Range<usize>> {
-    let mut all = Vec::new();
-    let mut at = 0;
-    while at < text.len() {
-        let is_inside = at > 0 && text[at - 1].is_alphanumeric();
-        match card_end(text, at).filter(|_| !is_inside) {
-            Some(end) => {
-                all.push(at..end);
-                at = end;
-            }
-            None => at += 1,
-        }
-    }
-    all
-}
-
-fn card_end(text: &[char], start: usize) -> Option<usize> {
-    let run = |at: usize| {
-        let signs = text.get(at..).unwrap_or_default().iter();
-        signs.take_while(|sign| sign.is_ascii_hexdigit()).count()
-    };
-    let size = run(start);
-    let mark = *text.get(start + size)?;
-    let is_known = match size {
-        2 => matches!(mark, ':' | '-' | ' '),
-        4 => matches!(mark, '.' | ':' | '-'),
-        _ => false,
-    };
-    if !is_known {
-        return None;
-    }
-    let (mut count, mut end) = (1, start + size);
-    while text.get(end) == Some(&mark) && run(end + 1) == size {
-        count += 1;
-        end += 1 + size;
-    }
-    let is_cut = text.get(end).is_some_and(|sign| sign.is_alphanumeric());
-    let fits = if size == 2 {
-        PAIRS.contains(&count)
-    } else {
-        count == 3
-    };
-    (fits && !is_cut).then_some(end)
 }
 
 #[cfg(test)]
@@ -140,6 +84,116 @@ mod tests {
             ("version 1.2.3, port 1/0/24", "version 1.2.3, port 1/0/24"),
         ] {
             assert_eq!(veil(text), wanted, "{text}");
+        }
+    }
+
+    /// Chaque écriture d'une adresse matérielle, seule puis dans un nom.
+    #[test]
+    fn une_adresse_materielle_s_efface_dans_toutes_ses_ecritures() {
+        for card in [
+            "02:00:5e:10:00:01",
+            "02-00-5E-10-00-01",
+            "02 00 5e 10 00 01",
+            "02.00.5e.10.00.01",
+            "02_00_5e_10_00_01",
+            "0200.5e10.0001",
+            "0200-5E10-0001",
+            "0200:5e10:0001",
+            "0200 5e10 0001",
+            "02005e-100001",
+            "02005E-100001",
+            "02005e:100001",
+            "02005e.100001",
+            "02005e 100001",
+            "02005e100001",
+            "02005E100001",
+            "0x02005e100001",
+            "0X02005E100001",
+            "0x02005e-100001",
+            // macOS n'écrit pas les zéros.
+            "2:0:5e:10:0:1",
+            // Que des chiffres : ce qui contient aussi de quoi lire une adresse IP, et des fabricants courants.
+            "10-20-30-40-50-60",
+            "00005e-005301",
+            "00005e005301",
+            "000000005301",
+            "525400123456",
+            // Une baie de stockage.
+            "02-00-5e-ff-fe-10-00-01",
+            "02005efffe100001",
+        ] {
+            for (before, after) in [
+                ("", ""),
+                ("carte ", "."),
+                ("SW-", "-B"),
+                ("SW-Core_", "_2"),
+                ("MAC", ""),
+                ("mac=", ","),
+                ("Interface:", ""),
+                ("(", ")"),
+            ] {
+                let text = format!("{before}{card}{after}");
+                assert_eq!(veil(&text), format!("{before}{VEIL}{after}"), "{text}");
+            }
+        }
+        // Collée à un mot ou à un nombre, il peut en rester un signe du mot, jamais de l'adresse.
+        for (text, wanted) in [
+            ("SW02005e100001", "SWadresse masquée"),
+            ("SWac5e02100001", "SWadresse masquée"),
+            ("Core02005e-100001", "Coreadresse masquée"),
+            ("SW02-00-5e-10-00-01", "SWadresse masquée"),
+            ("SWac-5e-02-10-00-01", "SWadresse masquée"),
+            ("port102-00-5e-10-00-01", "port1adresse masquée"),
+            ("SW-02:00:5e:ff:fe:10:00:01", "SW-adresse masquée"),
+            ("MAC02:00:5e:ff:fe:10:00:01", "Madresse masquée"),
+            ("Code-02-00-5e-10-00-01", "Code-adresse masquée"),
+            ("02:00:5e:10:00:01eth0", "adresse masquéeeth0"),
+            ("02005e100001port", "adresse masquéeport"),
+            ("MAC 123456789012", "MAC adresse masquée"),
+            ("2001:0db8:0001:0002", "adresse masquée"),
+            ("2001:db8:0:0:1:2:3", "adresse masquée"),
+        ] {
+            assert_eq!(veil(text), wanted, "{text}");
+        }
+    }
+
+    /// Un fichier exporté garde les adresses matérielles : la fenêtre d'export ne promet que les adresses IP.
+    #[test]
+    fn un_export_garde_les_adresses_materielles() {
+        let hidden = Hidden {
+            names: true,
+            addresses: true,
+        };
+        let mut mask = Mask::new(&Document::new("", Vec::new(), Vec::new()).unwrap(), hidden);
+        for text in ["SW 02:00:5e:10:00:01", "SW 02005e-100001", "SW 02005e100001"] {
+            assert_eq!(mask.text(text), text);
+        }
+    }
+
+    /// Un mot, une date, un numéro de client ou de téléphone restent.
+    #[test]
+    fn un_mot_ou_un_nombre_de_douze_signes_reste() {
+        for text in [
+            "202701011230",
+            "Sauvegarde 202701011230",
+            "Client 450122880012",
+            "Client 450122-880012",
+            "+33 612345678901",
+            "Baie12345678901",
+            "2027010112Echo",
+            "Café20270101",
+            "Façade-202701",
+            "Façade 202701",
+            "abcdefabcdef",
+            "Façade-Décade",
+            "distribution",
+            "SW-Etage12-B2",
+            "Baie 1200 1300 1400",
+            "à 10:20:30",
+            // Une empreinte est plus longue qu'une adresse.
+            "d41d8cd98f00b204e9800998ecf8427e",
+        ] {
+            assert_eq!(veil(text), text);
         }
     }
 }

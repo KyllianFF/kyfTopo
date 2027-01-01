@@ -185,20 +185,23 @@ impl Presenting {
     }
 
     fn turn(&mut self, ctx: &Context) {
-        let before = self.deck.page();
-        if !self.deck.turn() {
-            return;
-        }
+        let Some(turn) = self.deck.turn() else { return };
         self.stage.leave();
         ctx.request_repaint();
-        if self.deck.page() == before {
-            return;
+        // Masquer, lui, garde la vue que l'on a choisie.
+        if turn.is_other_page || turn.is_other_schema {
+            (self.is_whole, self.framed) = (true, None);
         }
-        (self.is_whole, self.framed) = (true, None);
-        self.page = Some(Toast {
+        let until = if turn.is_other_page {
+            Some(ctx.input(|input| input.time) + STAYS.0)
+        } else {
+            self.page.as_ref().map(|toast| toast.until)
+        };
+        // Le nom qui passe encore suit aussi ce qui change : il peut contenir une adresse, que l'on vient de masquer.
+        self.page = until.map(|until| Toast {
             strong: self.deck.name(),
             text: texts::rank(self.deck.page(), self.deck.count()),
-            until: ctx.input(|input| input.time) + STAYS.0,
+            until,
         });
     }
 

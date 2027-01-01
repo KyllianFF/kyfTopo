@@ -23,6 +23,7 @@ use std::ops::Range;
 pub(crate) use veil::without_addresses;
 use written::{Plain, Starts, address_at, folded, humps, like_addresses};
 
+mod cards;
 mod details;
 mod drawn;
 mod inside;
@@ -393,6 +394,17 @@ impl Mask {
 
     /// La valeur masquée qui commence à ce signe, et où elle finit. Vrai si c'est un nom, même venu d'un champ d'adresse.
     fn found_at(&mut self, text: &[char], at: usize) -> Option<(Stand, usize, bool)> {
+        let found = self.value_at(text, at);
+        // « 10-20-30-40-50-60 » contient de quoi lire une adresse IP : la plus longue passe, sans quoi la fin resterait.
+        let card = self.veils.then(|| cards::card_end(text, at)).flatten();
+        match card {
+            Some(end) if found.is_none_or(|(_, last, _)| last < end) => Some((Stand::Address(0), end, false)),
+            _ => found,
+        }
+    }
+
+    /// La même chose, sans les adresses matérielles : un fichier exporté les garde.
+    fn value_at(&mut self, text: &[char], at: usize) -> Option<(Stand, usize, bool)> {
         let word = is_limit(text, at).then(|| self.word_at(text, at)).flatten();
         if self.hidden.addresses
             && let Some(found) = address_at(text, at)
