@@ -566,8 +566,12 @@ impl App {
                 Ask::Export => self.export(ui.ctx()),
                 Ask::Versions => self.show_history(ui.ctx()),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
-                Ask::Cables if self.tools.swaps().is_some() => self.tools.close_ports(),
-                Ask::Cables => {}
+                Ask::Cables => {
+                    if self.tools.swaps().is_some() {
+                        self.tools.close_ports();
+                    }
+                    self.cable_bar.close_list(ui.ctx(), None);
+                }
             }
             ui.ctx().request_repaint();
         }
@@ -745,7 +749,7 @@ impl App {
     fn leave_swap(&mut self, ui: &Ui, link: &ObjectId, side: Side) {
         let rings = self.ports.rings();
         self.ports.close();
-        if !self.cable_bar.take_keyboard(ui, side, rings) && self.session().link(link).is_some() {
+        if !self.cable_bar.take_keyboard(ui, (link, side), rings) && self.session().link(link).is_some() {
             self.session_mut().hold(link);
             self.canvas.take_keyboard(ui, link);
         }
@@ -803,15 +807,18 @@ impl App {
                 // Un appui, un effet : le plus proche. Un bouton disparu depuis n'avait plus le clavier.
                 let keyboard = self.keyboard.filter(|(id, _)| ctx.read_response(*id).is_some());
                 let elsewhere = keyboard.filter(|(id, _)| !self.catalog.holds(*id));
+                let is_in_field = elsewhere.is_some_and(|(id, is_field)| is_field || self.search.holds(id));
                 if let Some(device) = self.rename.close() {
                     self.give_keyboard(ui, &device, bars);
                 } else if self.insert.close() {
                     ctx.request_repaint();
                 } else if self.meter.running() {
                     self.finish(false);
-                } else if let Some((id, is_field)) = elsewhere {
+                } else if !is_in_field && self.cable_bar.close_list(ctx, keyboard.map(|(id, _)| id)) {
+                    // Les câbles restent choisis.
+                } else if elsewhere.is_some() {
                     // egui vient de reprendre le clavier. Quitter un champ, ou un résultat, ferme aussi la recherche.
-                    if is_field || self.search.holds(id) {
+                    if is_in_field {
                         self.search.close();
                     }
                 } else if !self.catalog.escape()
@@ -883,7 +890,7 @@ impl App {
         let (mut connects, mut change) = (false, None);
         let named = if is_free {
             let free = between(all, bars);
-            let open = self.tools.swaps().map(|(_, side)| side);
+            let open = self.tools.swaps().map(|(_, side)| (side, self.ports.cuts_bar()));
             change = self.cable_bar.show(ui, palette, session, (all.min, free), open);
             let bar = self.rename.bar(ui, palette, session, all.min, free);
             bar.and_then(|(named, asked)| {

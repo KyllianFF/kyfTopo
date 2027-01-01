@@ -21,7 +21,8 @@ pub use ids::Ids;
 pub use kyf_model::Counted;
 pub use paste::Clip;
 pub use ports::{
-    PortBlock, PortChoice, PortMenu, bundle_of, medium_between, port_changes, ports, reconnect_ports,
+    PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, ports,
+    reconnect_ports,
 };
 pub use shift::reach;
 
@@ -90,8 +91,8 @@ pub enum Command {
         /// Où le brancher.
         to: Plug,
     },
-    /// Change le port d'un bout de câble, sur le même équipement. On n'entre pas dans un agrégat et on n'en sort pas : ses câbles vont
-    /// ensemble.
+    /// Change le port d'un bout de câble, sur le même équipement. Un câble n'entre pas dans un agrégat et n'en sort pas : si son port est
+    /// dans un agrégat, le nouveau y prend sa place, en un seul pas.
     ChangePort {
         /// Le câble.
         link: ObjectId,

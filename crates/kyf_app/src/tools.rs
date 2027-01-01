@@ -345,9 +345,6 @@ impl Tools {
                 self.grips.hide();
                 Effect::None
             }
-            Err(refused @ Refused::Command(Refusal::PortBlocked { .. })) => {
-                Effect::Say(texts::refused(&refused))
-            }
             Err(refused) => Effect::Failed(refused),
         }
     }

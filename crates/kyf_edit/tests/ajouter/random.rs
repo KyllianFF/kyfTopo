@@ -135,7 +135,7 @@ impl Dice {
     }
 }
 
-/// Un schéma vide, un complet, des noms en double, et un vieux fichier aux interfaces absentes.
+/// Un schéma vide, un complet, des noms en double et un vieux fichier aux interfaces absentes, puis des agrégats.
 fn documents() -> Vec<Document> {
     let lost = |device: &str| End {
         device: id(device),
@@ -147,7 +147,7 @@ fn documents() -> Vec<Document> {
         .unwrap()
         .with_aggregates(vec![Aggregate::new(id("p"), id("n0"), "Po", ids("perdue"))])
         .unwrap();
-    vec![empty(), line(), old]
+    vec![empty(), line(), old, crate::reconnect::pair()]
 }
 
 fn dangling(document: &Document) -> HashSet<Dangling> {
@@ -158,6 +158,7 @@ fn dangling(document: &Document) -> HashSet<Dangling> {
 fn trois_cents_commandes_s_annulent_et_se_retablissent() {
     let mut dice = Dice(0x3c0d);
     let (mut refusals, mut idle, mut added, mut linked, mut moved) = (0, 0, 0, 0, 0);
+    let mut bundled = 0;
     for start in documents() {
         for round in 0..12 {
             let mut draw = Ids::seeded(round);
@@ -193,6 +194,10 @@ fn trois_cents_commandes_s_annulent_et_se_retablissent() {
                         };
                         let (patch, report) = (transaction.patch, transaction.report);
                         let next = check(&document, &patch, &command);
+                        if let Command::ChangePort { .. } = command {
+                            check_bundles(&document, &next);
+                            bundled += patch.aggregates.len();
+                        }
                         assert_eq!(
                             next.devices().len() + report.devices.len(),
                             document.devices().len() + report.added.len()
@@ -239,11 +244,39 @@ fn trois_cents_commandes_s_annulent_et_se_retablissent() {
             assert_eq!(document, last);
         }
     }
-    let counts = [refusals, idle, added, linked, moved];
+    let counts = [refusals, idle, added, linked, moved, bundled];
     assert!(
-        refusals > 100 && idle > 100 && added > 2_000 && linked > 500 && moved > 200,
+        refusals > 100 && idle > 100 && added > 2_000 && linked > 500 && moved > 200 && bundled > 5,
         "{counts:?}"
     );
+}
+
+/// Changer un port laisse chaque bout de câble dans le même agrégat, ou hors de tous. Un agrégat garde tout, sauf un port.
+fn check_bundles(before: &Document, after: &Document) {
+    let bundles = |document: &Document| {
+        let ends = document.links().iter().flat_map(|link| [&link.a, &link.b]);
+        let bundle = |end: &End| {
+            let port = end.interface.as_ref()?;
+            let mut all = document.aggregates().iter();
+            all.position(|one| one.device == end.device && one.members.contains(port))
+        };
+        ends.map(bundle).collect::<Vec<_>>()
+    };
+    assert_eq!(bundles(before), bundles(after));
+    for (old, new) in before.aggregates().iter().zip(after.aggregates()) {
+        let kept = old
+            .members
+            .iter()
+            .filter(|port| new.members.contains(port))
+            .count();
+        let more = new.members.len() - kept;
+        assert!(more <= 1 && (kept == old.members.len() || kept + 1 == old.members.len() && more == 1));
+        let same = Aggregate {
+            members: old.members.clone(),
+            ..new.clone()
+        };
+        assert_eq!(same, *old);
+    }
 }
 
 /// Un câble neuf ou rebranché va d'un équipement à un autre, sur des ports que nul autre n'avait, sauf s'ils sont partagés.

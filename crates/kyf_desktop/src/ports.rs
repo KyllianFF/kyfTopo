@@ -13,7 +13,8 @@ use crate::widgets::{
 };
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, Id, Key, Modifiers,
-    PointerButton, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    PointerButton, Rect, RectAlign, Response, ScrollArea, Sense, Stroke, StrokeKind, Tooltip, Ui, Vec2,
+    WidgetInfo,
     accesskit::Role,
     pos2,
     text::{LayoutJob, TextFormat, TextWrapping},
@@ -55,7 +56,7 @@ const FILTER: &str = "Filtrer (1/5, eth0…)";
 const FREE_ONLY: &str = "Libres seulement";
 const ADD: &str = "Ajouter un port et y brancher";
 const NONE_FREE: &str = "Aucun port libre : ajouter un port et y brancher";
-const NO_PORT: &str = "Cet équipement n'a pas encore d'interface.";
+const NO_PORT: &str = "Cet équipement n'a pas encore de port.";
 const NOBODY: &str = "Aucun port ne correspond.";
 const CLOSE: &str = "Fermer le menu des ports";
 
@@ -127,6 +128,8 @@ pub struct Ports {
     glide: Option<Glide>,
     /// Où commence le menu, s'il est posé en bas.
     low: Option<f32>,
+    /// Il couvre la barre du câble là où le plan s'arrête, puis là où il est.
+    cuts: [bool; 2],
 }
 
 impl Ports {
@@ -192,6 +195,12 @@ impl Ports {
     /// Vrai si le cadre du clavier se voit dans le menu.
     pub fn rings(&self) -> bool {
         self.is_moved
+    }
+
+    /// Vrai si le menu couvre la barre du câble, même en partie. Elle se cache alors jusqu'à ce qu'il se ferme : coupée en deux, elle se
+    /// lirait mal.
+    pub fn cuts_bar(&self) -> bool {
+        self.cuts.contains(&true)
     }
 
     /// Où commence le menu, s'il est posé en bas.
@@ -361,6 +370,11 @@ impl Ports {
             self.wants = Some((rest, at_once));
         }
         self.low = spot.is_low.then_some(spot.menu.top());
+        let covers = |bar: Option<Rect>| bar.is_some_and(|bar| bar.intersects(spot.menu));
+        // Une fois cachée, elle ne revient pas parce que le plan bouge : elle clignoterait.
+        let was_cut = self.cuts[0] && !slides;
+        let last = scene.bar.map(|bar| bar.translate(spot.slide));
+        self.cuts = [was_cut || covers(last), covers(near.bar)];
         // Tant que le plan glisse, le trait n'aurait pas de bout.
         if let Some(tie) = spot.tie.filter(|_| rest.length() < 0.5) {
             ui.painter().line_segment(tie, Stroke::new(TIE, palette.ink));
@@ -819,20 +833,23 @@ fn port_at(
         // Au bord du port : le bord épais reste entier dedans.
         focus_ring(ui, &response, rect.shrink(1.0), palette);
     }
-    if is_free {
-        response
-    } else {
-        let Some(taken) = texts::port_taken(port) else {
-            return response.on_hover_text(name);
-        };
-        response.on_hover_ui(|ui| {
+    if !is_free {
+        // Au-dessus : dessous, elle couvrirait le bouton qui ajoute un port.
+        let mut tip = Tooltip::for_enabled(&response);
+        tip.popup = tip.popup.align(RectAlign::TOP_START);
+        tip.show(|ui| {
             let mut job = LayoutJob::default();
             job.wrap.max_width = TAKEN;
-            let start = taken.name.as_deref().unwrap_or_default();
-            for (text, font) in [(start, strong(TEXT)), (&*taken.text, regular(TEXT))] {
+            let taken = texts::port_taken(port);
+            let (start, rest) = match &taken {
+                Some(taken) => (taken.name.as_deref().unwrap_or_default(), &*taken.text),
+                None => ("", &*name),
+            };
+            for (text, font) in [(start, strong(TEXT)), (rest, regular(TEXT))] {
                 job.append(text, 0.0, TextFormat::simple(font, palette.ink));
             }
             ui.label(job);
-        })
+        });
     }
+    response
 }

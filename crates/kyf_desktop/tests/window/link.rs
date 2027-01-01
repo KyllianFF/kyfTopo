@@ -162,7 +162,7 @@ fn le_menu_des_ports_se_filtre_se_parcourt_et_se_ferme() {
     let floor = at(&window, "SW-Etage2");
     click(&mut window, floor, Modifiers::NONE);
     window.run();
-    window.get_by_label("25 interfaces libres sur 28");
+    window.get_by_label("25 ports libres sur 28");
     assert!(focused(&window).unwrap().starts_with("Port 1/3, "));
     key(&mut window, Key::ArrowRight);
     assert!(focused(&window).unwrap().starts_with("Port 1/4, "));
@@ -1268,7 +1268,7 @@ fn le_menu_des_ports_garde_le_clavier() {
             window.get_by_label(&name).rect().center()
         }),
         ("compte", |window| {
-            window.get_by_label("25 interfaces libres sur 28").rect().center()
+            window.get_by_label("25 ports libres sur 28").rect().center()
         }),
         ("fond", |window| {
             area(window, "Ports").left_bottom() + vec2(4.0, -4.0)
@@ -1555,7 +1555,7 @@ fn le_menu_montre_les_equipements_extremes() {
             (1, "1/1 est pris par le câble vers PC. Déplacez d'abord ce câble."),
             (
                 2,
-                "Interface source « 1/2 » : membre de l'agrégat « Po1 », déjà câblé.",
+                "Port source « 1/2 » : membre de l'agrégat « Po1 », déjà câblé.",
             ),
         ] {
             let name = named(&window, &format!("Port 1/{rank}, "));
@@ -1565,7 +1565,7 @@ fn le_menu_montre_les_equipements_extremes() {
         }
         // Sans aucun port : rien à filtrer, et Entrée en ajoute un.
         reach(&mut window, "Baie");
-        window.get_by_label("Cet équipement n'a pas encore d'interface.");
+        window.get_by_label("Cet équipement n'a pas encore de port.");
         assert!(window.query_by_label("Filtrer les ports").is_none());
         letters(&mut window, "s1");
         window.key_press(Key::Tab);

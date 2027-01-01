@@ -382,7 +382,7 @@ fn un_schema_plein_refuse_en_une_phrase() {
     let text = kyf_app::texts::refused(&refused).to_string();
     assert_eq!(
         text,
-        "Rien n'a été ajouté : un schéma a 500\u{202f}000 interfaces au plus."
+        "Rien n'a été ajouté : un schéma a 500\u{202f}000 ports au plus."
     );
     session.select_only(ids("d0"));
     let mut clipboard = Clipboard::default();

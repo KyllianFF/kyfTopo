@@ -1,7 +1,9 @@
 //! Les ports d'un équipement, vus par un câble en main : lesquels sont libres, et lequel proposer.
 
 use crate::{Refusal, Side, connect, device};
-use kyf_model::{Device, Document, End, Interface, Medium, ObjectId, PortKind, PortNature, PortRole, Speed};
+use kyf_model::{
+    Aggregate, Device, Document, End, Interface, Medium, ObjectId, PortKind, PortNature, PortRole, Speed,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Pourquoi un port ne prend pas de câble de plus.
@@ -72,14 +74,13 @@ pub fn ports(
 }
 
 /// Le menu des ports de l'équipement où est le bout `side` de `link`, pour en changer : voir [`crate::Command::ChangePort`]. Les ports
-/// d'un agrégat et celui de l'autre bout ne s'y choisissent pas.
+/// d'un autre agrégat et celui de l'autre bout ne s'y choisissent pas.
 ///
 /// # Errors
-/// Un câble ou un équipement inconnu, ou un bout dans un agrégat.
+/// Un câble ou un équipement inconnu.
 pub fn port_changes(document: &Document, link: &ObjectId, side: Side) -> Result<PortMenu, Refusal> {
     let (_, held) = connect::link(document, link)?;
     let (own, other) = connect::ends(held, side);
-    connect::check_bundle(document, own, side)?;
     let port = port_of(document, other);
     menu(
         document,
@@ -91,12 +92,16 @@ pub fn port_changes(document: &Document, link: &ObjectId, side: Side) -> Result<
     )
 }
 
+/// L'agrégat où est ce bout de câble, et son rang.
+pub fn aggregate_of<'a>(document: &'a Document, end: &End) -> Option<(usize, &'a Aggregate)> {
+    let port = end.interface.as_ref()?;
+    let mut all = document.aggregates().iter().enumerate();
+    all.find(|(_, one)| one.device == end.device && one.members.contains(port))
+}
+
 /// Le nom de l'agrégat où est ce bout de câble.
 pub fn bundle_of<'a>(document: &'a Document, end: &End) -> Option<&'a str> {
-    let port = end.interface.as_ref()?;
-    let mut all = document.aggregates().iter();
-    let own = all.find(|one| one.device == end.device && one.members.contains(port));
-    own.map(|one| one.name.as_str())
+    aggregate_of(document, end).map(|(_, one)| one.name.as_str())
 }
 
 /// Le port de ce bout de câble.
@@ -139,7 +144,13 @@ fn menu(
     stays: Option<&End>,
 ) -> Result<PortMenu, Refusal> {
     let (_, device) = device(document, id)?;
-    let state = Usage::new(document, device, held.map(|(link, _)| link));
+    let held_in = |(link, end)| Held {
+        link,
+        bundle: stays
+            .and_then(|_| aggregate_of(document, end))
+            .map(|(rank, _)| rank),
+    };
+    let state = Usage::new(document, device, held.map(held_in));
     let own = held.map(|(_, end)| end).filter(|end| end.device == *id);
     let own = own.and_then(|end| end.interface.as_ref());
     let block = |port: &Interface| {
@@ -147,7 +158,7 @@ fn menu(
             if other.device == *id && other.interface.as_ref() == Some(&port.id) {
                 return Some(PortBlock::OtherEnd);
             }
-            if let Some(name) = state.bundle(&port.id) {
+            if let Some(name) = state.bundle(&port.id).filter(|_| !state.is_mine(&port.id)) {
                 return Some(PortBlock::Bundled(name.to_owned()));
             }
         }
@@ -258,19 +269,29 @@ fn go_together(a: PortKind, b: PortKind) -> bool {
     suits(medium, a) && suits(medium, b)
 }
 
+/// Un câble en main, ou dont un bout change de port : il n'occupe plus rien.
+#[derive(Clone, Copy)]
+pub struct Held<'a> {
+    pub link: &'a ObjectId,
+    /// Le rang de l'agrégat où il reste, quel que soit le port choisi.
+    pub bundle: Option<usize>,
+}
+
 /// Ce qui occupe les ports d'un équipement.
 pub struct Usage<'a> {
     /// Par port, l'équipement au bout de chacun de ses câbles.
     cables: HashMap<&'a ObjectId, Vec<&'a ObjectId>>,
-    /// Par port, le nom de son premier agrégat, et s'il est câblé.
-    aggregates: HashMap<&'a ObjectId, (&'a str, bool)>,
+    /// Par port, le rang et le nom de son premier agrégat, et s'il est câblé.
+    aggregates: HashMap<&'a ObjectId, (usize, &'a str, bool)>,
+    /// Le rang de l'agrégat où reste le câble en main.
+    mine: Option<usize>,
 }
 
 impl<'a> Usage<'a> {
-    /// `held` : un câble en main, qui n'occupe rien.
-    pub fn new(document: &'a Document, device: &Device, held: Option<&ObjectId>) -> Self {
+    pub fn new(document: &'a Document, device: &Device, held: Option<Held<'_>>) -> Self {
         let mut cables: HashMap<_, Vec<_>> = HashMap::new();
-        for link in document.links().iter().filter(|link| Some(&link.id) != held) {
+        let own = held.map(|held| held.link);
+        for link in document.links().iter().filter(|link| Some(&link.id) != own) {
             for (end, other) in [(&link.a, &link.b), (&link.b, &link.a)] {
                 if end.device == device.id
                     && let Some(port) = &end.interface
@@ -282,28 +303,44 @@ impl<'a> Usage<'a> {
         let elsewhere = device.interfaces.iter().filter(|port| port.wired_elsewhere);
         let elsewhere: HashSet<&ObjectId> = elsewhere.map(|port| &port.id).collect();
         let mut aggregates = HashMap::new();
-        for aggregate in document.aggregates() {
+        for (rank, aggregate) in document.aggregates().iter().enumerate() {
             if aggregate.device == device.id {
                 let is_wired = |port| cables.contains_key(port) || elsewhere.contains(port);
                 let is_wired = aggregate.members.iter().any(is_wired);
                 for port in &aggregate.members {
                     aggregates
                         .entry(port)
-                        .or_insert((aggregate.name.as_str(), is_wired));
+                        .or_insert((rank, aggregate.name.as_str(), is_wired));
                 }
             }
         }
-        Self { cables, aggregates }
+        Self {
+            cables,
+            aggregates,
+            mine: held.and_then(|held| held.bundle),
+        }
     }
 
     /// Le nom de l'agrégat de ce port.
     pub fn bundle(&self, port: &ObjectId) -> Option<&'a str> {
-        self.aggregates.get(port).map(|(name, _)| *name)
+        self.aggregates.get(port).map(|(_, name, _)| *name)
+    }
+
+    /// Vrai si ce port est dans l'agrégat où reste le câble en main.
+    pub fn is_mine(&self, port: &ObjectId) -> bool {
+        self.mine.is_some() && self.aggregates.get(port).map(|(rank, ..)| *rank) == self.mine
+    }
+
+    /// Vrai si un autre câble du schéma est sur ce port.
+    pub fn has_cable(&self, port: &ObjectId) -> bool {
+        self.cables.contains_key(port)
     }
 
     /// Les raisons viennent dans l'ordre de kyfRev.
     pub fn block(&self, port: &Interface) -> Option<PortBlock> {
-        if port.shared {
+        // Un port partagé qui entre dans l'agrégat donnerait les VLAN de l'agrégat à ses autres câbles.
+        let enters = self.mine.is_some() && !self.is_mine(&port.id);
+        if port.shared && !(enters && (self.has_cable(&port.id) || port.wired_elsewhere)) {
             return None;
         }
         if port.kind == PortKind::Radio {
@@ -312,14 +349,16 @@ impl<'a> Usage<'a> {
         if matches!(port.nature, PortNature::Vlan | PortNature::Loopback) {
             return Some(PortBlock::Logical);
         }
-        if self.cables.contains_key(&port.id) {
+        if self.has_cable(&port.id) {
             return Some(PortBlock::Taken);
         }
         if port.wired_elsewhere {
             return Some(PortBlock::OnOtherPage);
         }
         match self.aggregates.get(&port.id) {
-            Some((name, true)) => Some(PortBlock::InAggregate((*name).to_owned())),
+            Some((_, name, true)) if !self.is_mine(&port.id) => {
+                Some(PortBlock::InAggregate((*name).to_owned()))
+            }
             _ => None,
         }
     }
