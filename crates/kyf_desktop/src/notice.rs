@@ -132,6 +132,7 @@ impl Notices {
             name: phrase.name,
             text: phrase.text,
             undoes: None,
+            removes: false,
         };
         let button = phrase.button.map(|button| Pressed::File(button, work));
         self.put(notice, button, None, turn, about);
@@ -143,6 +144,7 @@ impl Notices {
             name: phrase.name,
             text: phrase.text,
             undoes: None,
+            removes: false,
         };
         self.put(notice, Some(Pressed::Reveal), None, Turn::Now, None);
     }
@@ -412,9 +414,9 @@ fn content(
         Pressed::Reveal => Button::text(exporting::texts::REVEAL, Look::Framed).small(),
     });
     let button = shown.as_ref().map_or(0.0, |button| button.needs(ui) + GAP);
-    let undoes = matches!(does, Some(Pressed::Undo | Pressed::PutBack));
+    let removes = does == Some(Pressed::PutBack) || does == Some(Pressed::Undo) && notice.removes;
     let is_done = does == Some(Pressed::Reveal);
-    let icon = if undoes || is_done { 16.0 + GAP } else { 0.0 };
+    let icon = if removes || is_done { 16.0 + GAP } else { 0.0 };
     let room = room - 2.0 * EDGE - 26.0 - button - icon;
     let mut job = LayoutJob::default();
     job.wrap.max_width = room.min(WIDTH);
@@ -430,7 +432,7 @@ fn content(
     let width = icon + galley.size().x + button;
     let (rect, text) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     text.widget_info(|| WidgetInfo::labeled(Role::Label, true, notice.to_string()));
-    if undoes || is_done {
+    if removes || is_done {
         let place = pos2(rect.left() + 8.0, rect.center().y);
         let glyph = if is_done { Glyph::Check } else { Glyph::Trash };
         glyph.paint(ui.painter(), place, palette.second);
@@ -487,6 +489,7 @@ mod tests {
                     name: None,
                     text: text.to_owned(),
                     undoes: None,
+                    removes: false,
                 };
                 match all.next() {
                     Some(Come::File(said)) => {
@@ -535,6 +538,7 @@ mod tests {
                     name: None,
                     text: text.to_owned(),
                     undoes: None,
+                    removes: false,
                 };
                 notices.removed(notice, true);
             }

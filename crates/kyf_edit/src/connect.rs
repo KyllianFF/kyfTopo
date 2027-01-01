@@ -1,8 +1,8 @@
 //! Relier.
 
 use crate::add::room;
-use crate::ports::{Usage, medium_between};
-use crate::{Counted, Ids, Linked, Refusal, Report, Side, Transaction, device};
+use crate::ports::{Usage, bundle_of, medium_between, port_of};
+use crate::{Counted, Ids, Linked, PortBlock, Refusal, Report, Side, Transaction, device};
 use kyf_model::{
     Change, Device, Document, End, Interface, Link, MAX_INTERFACES, Medium, ObjectId, Patch, PortKind, Speed,
 };
@@ -38,7 +38,83 @@ struct Ready {
     change: Option<Change<Device>>,
 }
 
-/// Branche un bout d'un câble ailleurs. L'autre bout, le support, le débit et le tracé restent, comme dans kyfRev.
+impl Ready {
+    /// Le câble change de port sur le même équipement. Ses VLAN sont écrits sur ses ports : un port libre qui n'en dit rien prend ceux du
+    /// port `left`, qui les garde aussi. Un port qui a les siens ne change pas, ni un port partagé : un autre câble les lirait. Un port
+    /// déjà pris s'est refusé avant. Ceux d'un agrégat sont les siens, pas ceux de ses ports : on n'en prend pas et on n'y écrit rien.
+    fn keep_vlans(&mut self, (rank, device): (usize, &Device), left: Option<&ObjectId>, usage: &Usage<'_>) {
+        let find = |id: Option<&ObjectId>| device.interfaces.iter().find(|port| Some(&port.id) == id);
+        let left = find(left).filter(|port| usage.bundle(&port.id).is_none());
+        let Some(vlans) = left.and_then(|port| port.vlans.clone()) else {
+            return;
+        };
+        let own = find(self.end.interface.as_ref());
+        if own.is_some_and(|port| port.shared || usage.bundle(&port.id).is_some()) {
+            return;
+        }
+        let added = self.change.as_ref().and_then(|change| change.after.as_ref());
+        let mut after = added.map_or_else(|| device.clone(), |(_, after)| after.clone());
+        let mut ports = after.interfaces.iter_mut();
+        let own = ports.find(|port| Some(&port.id) == self.end.interface.as_ref());
+        if let Some(own) = own.filter(|port| port.vlans.is_none()) {
+            own.vlans = Some(vlans);
+            self.change = Some(Change::replaced(rank, device.clone(), after));
+        }
+    }
+}
+
+/// Le bout de ce côté, puis l'autre.
+pub fn ends(link: &Link, side: Side) -> (&End, &End) {
+    match side {
+        Side::Source => (&link.a, &link.b),
+        Side::Destination => (&link.b, &link.a),
+    }
+}
+
+/// Refuse un port qui est dans un agrégat.
+pub fn check_bundle(document: &Document, end: &End, side: Side) -> Result<(), Refusal> {
+    let Some(name) = bundle_of(document, end) else {
+        return Ok(());
+    };
+    Err(Refusal::PortBlocked {
+        side,
+        port: port_of(document, end).map_or_else(String::new, |port| port.name.clone()),
+        block: PortBlock::Bundled(name.to_owned()),
+    })
+}
+
+/// Change le port d'un bout de câble, sans changer d'équipement. Refusé si l'un des deux ports est dans un agrégat.
+pub fn change_port(
+    document: &Document,
+    id: &ObjectId,
+    side: Side,
+    port: &PlugPort,
+    ids: &mut Ids,
+) -> Result<Transaction, Refusal> {
+    let (own, other) = ends(link(document, id)?.1, side);
+    check_bundle(document, own, side)?;
+    let device = own.device.clone();
+    if let PlugPort::Existing(port) = port {
+        let wanted = End {
+            device: device.clone(),
+            interface: Some(port.clone()),
+        };
+        if wanted == *other {
+            return Err(Refusal::PortBlocked {
+                side,
+                port: port_of(document, other).map_or_else(String::new, |port| port.name.clone()),
+                block: PortBlock::OtherEnd,
+            });
+        }
+        check_bundle(document, &wanted, side)?;
+    }
+    let port = port.clone();
+    move_end(document, id, side, &Plug { device, port }, ids)
+}
+
+/// Branche un bout d'un câble ailleurs. L'autre bout, le support, le débit et le tracé restent, comme dans kyfRev. Sur le même
+/// équipement, les VLAN aussi : voir [`Ready::keep_vlans`]. Un câble qui faisait déjà une boucle peut en rester une, entre deux ports
+/// différents.
 pub fn move_end(
     document: &Document,
     id: &ObjectId,
@@ -47,10 +123,7 @@ pub fn move_end(
     ids: &mut Ids,
 ) -> Result<Transaction, Refusal> {
     let (rank, link) = link(document, id)?;
-    let (old, other) = match side {
-        Side::Source => (&link.a, &link.b),
-        Side::Destination => (&link.b, &link.a),
-    };
+    let (old, other) = ends(link, side);
     let target = device(document, &to.device)?;
     let port = match &to.port {
         PlugPort::Existing(port) => Some(port),
@@ -61,12 +134,18 @@ pub fn move_end(
         return Ok(Transaction::default());
     }
     if other.device == to.device {
-        let is_same_port = port.is_some() && other.interface.as_ref() == port;
-        return Err(on_itself(is_same_port));
+        let is_same_end = !is_new && other.interface.as_ref() == port;
+        if is_same_end || old.device != other.device {
+            return Err(on_itself(is_same_end && port.is_some()));
+        }
     }
     let mut taken = Ids::taken(document);
     taken.extend(target.1.interfaces.iter().map(|port| port.id.clone()));
-    let new = ready(document, target, &to.port, side, Some(id), ids, &mut taken)?;
+    let mut new = ready(document, target, &to.port, side, Some(id), ids, &mut taken)?;
+    if old.device == to.device {
+        let usage = Usage::new(document, target.1, Some(id));
+        new.keep_vlans(target, old.interface.as_ref(), &usage);
+    }
     room(document, &[(Counted::Interfaces, usize::from(is_new))])?;
 
     let (_, facing) = device(document, &other.device)?;

@@ -1,11 +1,11 @@
 //! Des suites d'événements au hasard, à graine fixe : les invariants 11 et 12 du plan, et le critère 10.
 
 use crate::{Bench, Buttons, trio};
-use kyf_app::PlugPort;
 use kyf_app::catalog;
 use kyf_app::samples::{self, Template};
 use kyf_app::shortcuts::{Action, Arrow, Key, Mods};
-use kyf_app::tools::{Button, Cable, Effect, Input};
+use kyf_app::tools::{Button, Effect, Input};
+use kyf_app::{PlugPort, Side};
 use kyf_model::{Device, Document, ObjectId};
 use kyf_scene::Point;
 
@@ -122,6 +122,15 @@ fn step(bench: &mut Bench, dice: &mut Dice) {
             Effect::None
         }
         _ => {
+            // Un port se change depuis la barre d'un câble, qui se cache tant qu'un autre est en main.
+            let links = bench.session.document().links();
+            if dice.roll(9) == 0 && !links.is_empty() && bench.tools.cable().is_none() {
+                let link = links[dice.roll(links.len())].id.clone();
+                let side = [Side::Source, Side::Destination][dice.roll(2)];
+                let effect = bench.tools.swap_port(&link, side, &mut bench.session);
+                // Dans un agrégat, il ne change pas de port, et le dit.
+                assert!(matches!(effect, Effect::None | Effect::Say(_)), "{effect:?}");
+            }
             if dice.roll(4) == 0 {
                 bench.settle();
             }
@@ -133,7 +142,7 @@ fn step(bench: &mut Bench, dice: &mut Dice) {
     // Les poignées suivent chaque image, et un menu ouvert reçoit souvent un port, libre ou non.
     bench.session.hover_at(Some(at));
     bench.tools.look(&bench.session);
-    let asked = bench.tools.cable().and_then(Cable::asks);
+    let asked = bench.tools.asks();
     let ports = asked.map(|(_, menu)| (menu.ports.clone(), menu.new_kind));
     if let Some((ports, kind)) = ports.filter(|_| dice.roll(2) == 0) {
         let port = match dice.roll(ports.len() + 1) {
@@ -238,11 +247,29 @@ fn chaque_etape_de_chaque_geste_s_abandonne() {
     }
 }
 
+/// Un équipement verrouillé n'a ni bougé ni disparu. Il prend des câbles : il n'a pu gagner que des ports, à la suite des siens, et des
+/// VLAN sur un port qui n'en avait pas.
+fn only_gained(before: &Device, last: &Document) -> bool {
+    let Some(mut own) = last.device(&before.id).cloned() else {
+        return false;
+    };
+    if own.interfaces.len() < before.interfaces.len() {
+        return false;
+    }
+    own.interfaces.truncate(before.interfaces.len());
+    for (port, old) in own.interfaces.iter_mut().zip(&before.interfaces) {
+        if old.vlans.is_none() {
+            port.vlans = None;
+        }
+    }
+    own == *before
+}
+
 /// Critère 10, et l'historique : quoi qu'il se passe, tout annuler rend le document de départ, et tout rétablir le dernier. Aucun
 /// câble ni agrégat ne désigne un absent.
 #[test]
 fn tout_s_annule_et_se_retablit() {
-    let mut dice = Dice(0x3b10);
+    let mut dice = Dice(0x3b14);
     let (mut steps, mut deleted, mut added, mut linked) = (0, 0, 0, 0);
     for start in documents() {
         let locked: Vec<Device> = start
@@ -259,12 +286,7 @@ fn tout_s_annule_et_se_retablit() {
             bench.act(Action::Cancel);
             let last = bench.session.document().clone();
             assert!(last.dangling().len() <= start.dangling().len());
-            // Un équipement verrouillé n'a ni bougé ni disparu.
-            assert!(
-                locked
-                    .iter()
-                    .all(|device| last.device(&device.id) == Some(device))
-            );
+            assert!(locked.iter().all(|device| only_gained(device, &last)));
             deleted += missing(&start, &last);
             added += missing(&last, &start);
             let known = |id: &ObjectId| start.links().iter().any(|link| link.id == *id);

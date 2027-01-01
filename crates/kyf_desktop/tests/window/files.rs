@@ -647,6 +647,52 @@ fn ouvrir_modifier_enregistrer_se_fait_au_clavier() {
     });
 }
 
+/// Le port changé dans la barre du câble, un port ajouté compris, se retrouve dans le fichier relu, avec tout le reste.
+#[test]
+fn un_port_change_se_retrouve_dans_le_fichier() {
+    let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Siege);
+    let path = bench.folder.at("Siege.kyftopo");
+    let window = &mut bench.window;
+    swap::choose(window, "SW-Core", "SW-Etage2");
+    let before = swap::link(window);
+    swap::open_ports(window, "SW-Core");
+    letters(window, "1/7");
+    window.run();
+    // Du champ aux ports, puis le port.
+    for _ in 0..2 {
+        window.key_press(Key::Enter);
+        window.run();
+    }
+    settle(window);
+    swap::open_ports(window, "SW-Etage2");
+    window
+        .get_by_label_contains("Ajouter un port et y brancher")
+        .click();
+    window.run();
+    settle(window);
+    let added = swap::port(window, "SW-Etage2").unwrap();
+    bench.save_as(&path);
+    let saved = read(&path);
+    assert_eq!(saved, *bench.window.state().session().document());
+    let link = saved.links().iter().find(|link| link.id == before.id).unwrap();
+    let port = |end: &kyf_app::model::End| {
+        let mut ports = saved.device(&end.device).unwrap().interfaces.iter();
+        let port = ports.find(|port| Some(&port.id) == end.interface.as_ref());
+        port.unwrap().name.clone()
+    };
+    let mut names = [port(&link.a), port(&link.b)];
+    names.sort_unstable();
+    let mut wanted = ["1/7".to_owned(), added.name];
+    wanted.sort_unstable();
+    assert_eq!(names, wanted);
+    let same = kyf_app::model::Link {
+        a: before.a.clone(),
+        b: before.b.clone(),
+        ..link.clone()
+    };
+    assert_eq!(same, before);
+}
+
 /// Critères 22 à 25.
 #[test]
 fn rien_ne_s_ecrit_sans_raison() {

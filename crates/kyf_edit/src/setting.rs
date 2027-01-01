@@ -4,7 +4,7 @@ use crate::{LinkSetting, Transaction};
 use kyf_model::{Change, Document, Link, ObjectId, Patch};
 use std::collections::HashSet;
 
-/// Rien d'autre ne change : ni le débit, ni le tracé posé à la main, comme dans kyfRev.
+/// Rien d'autre ne change : le tracé posé à la main reste, comme dans kyfRev, et le débit ne suit pas le support.
 pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>, setting: LinkSetting) -> Transaction {
     let links = document.links().iter().enumerate();
     let links = links.filter(|(_, link)| chosen.contains(&link.id));
@@ -21,6 +21,14 @@ pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>, setting: LinkSetti
                     ..link.clone()
                 })
             }
+            LinkSetting::OwnShape(shape) => (shape != link.shape).then(|| Link {
+                shape,
+                ..link.clone()
+            }),
+            LinkSetting::Speed(speed) => (speed != link.speed).then(|| Link {
+                speed,
+                ..link.clone()
+            }),
         };
         Some(Change::replaced(rank, link.clone(), after?))
     });
