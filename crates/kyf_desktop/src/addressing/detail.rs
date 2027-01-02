@@ -96,7 +96,11 @@ impl Panel {
 
     /// Ses lignes.
     pub(super) fn detail(&mut self, ui: &mut Ui, palette: &Palette, rect: Rect, asks: &mut Vec<Ask>) {
-        let enters = self.enters.take_if(|enter| *enter == Enter::Detail).is_some();
+        let waits = eframe::egui::Popup::is_any_open(ui.ctx());
+        let enters = self
+            .enters
+            .take_if(|enter| *enter == Enter::Detail && !waits)
+            .is_some();
         let Some(lines) = &self.lines else { return };
         let (own, all) = (&lines.of, &lines.all);
         let asked = match &lines.what {
