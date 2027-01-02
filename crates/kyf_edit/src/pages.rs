@@ -174,6 +174,10 @@ pub fn plan_on(
         | Command::SetLacp { .. }
         | Command::Unbundle { .. }
         | Command::SetView(_)
+        // Celle-ci dit elle-même sa page.
+        | Command::Place { .. }
+        | Command::SetVoice { .. }
+        | Command::SetIgnored(_)
         | Command::Pages(_) => crate::plan(document, command, ids),
     }
 }

@@ -1,26 +1,36 @@
 //! Importer le dessin d'un autre programme : le lire hors du fil de la fenêtre, dire ce qui en est repris, puis le garder.
 //!
-//! Rien n'est posé avant « Garder ». Le fichier d'origine se lit, et ne s'écrit jamais. Les phrases sont dans [`texts`].
+//! Un fichier donne un seul schéma, avec les pages que l'on coche. Rien n'est posé avant « Garder ». Le fichier d'origine se lit, et ne
+//! s'écrit jamais. Les phrases sont dans [`texts`].
 
+mod keep;
 pub mod texts;
 
 use crate::files::Foreign;
 use crate::session::Session;
 use crate::texts::named;
-use kyf_exchange::drawio::{self, ImportError, Progress, Reason, Report, Taken};
+use keep::Keep;
+use kyf_exchange::drawio::{self, ImportError, Numbers, Progress, Reason, Report, Taken};
 use kyf_exchange::{kyfrev, visio};
-use kyf_model::{Document, MAX_TITLE, ModelError, ObjectId, shorten};
+use kyf_model::{
+    Document, MAX_ALL_INTERFACES, MAX_OBJECTS, MAX_SIZE, MAX_TITLE, ObjectId, Vlan, VlanId, shorten,
+};
 use kyf_storage::{OpenFile, SystemDisk, Work};
 pub use kyf_storage::{Secrecy, StorageError};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Au-delà de ce nombre de pages avec des équipements, seule la première est cochée.
-const MOST_KEPT: usize = 8;
+/// Équipements et câbles de tous les aperçus réunis, au plus. Un petit fichier peut poser les mêmes sur deux cents pages : au-delà, une page
+/// n'a plus d'aperçu, et se garde comme les autres.
+const MOST_DRAWN: usize = 2 * MAX_OBJECTS;
+/// Leurs interfaces, au plus.
+const MOST_PORTS: usize = MAX_ALL_INTERFACES;
+/// Ce qu'ils pèsent, au plus : chacun a sa copie des VLAN et de la description du schéma.
+const MOST_BYTES: usize = MAX_SIZE;
 
 /// D'où viennent les octets d'un fichier, et si le système le chiffre. Appelé hors du fil de la fenêtre.
 pub type Source = Arc<dyn Fn(&Path) -> Result<(Vec<u8>, Secrecy), StorageError> + Send + Sync>;
@@ -154,6 +164,49 @@ impl Reading {
     }
 }
 
+/// Le schéma des pages cochées se refait, sur son fil : voir [`Draft::order`]. L'abandonner l'arrête.
+pub struct Making {
+    stopped: Arc<AtomicBool>,
+    answer: Receiver<Result<Kept, Refused>>,
+}
+
+impl Making {
+    /// Commence. `wake` est appelé à la fin.
+    pub fn start(order: Order, wake: impl Fn() + Send + 'static) -> Self {
+        let (sender, answer) = channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let this = Self {
+            stopped: Arc::clone(&stopped),
+            answer,
+        };
+        // Sans fil, la réponse est abandonnée avec lui : voir [`Self::answer`].
+        let _ = std::thread::Builder::new()
+            .name("garder".to_owned())
+            .spawn(move || {
+                let goes_on = || !stopped.load(Ordering::Relaxed);
+                let answer = catch_unwind(AssertUnwindSafe(|| order.make(goes_on)));
+                let _ = sender.send(answer.unwrap_or(Err(Refused::Crash)));
+                wake();
+            });
+        this
+    }
+
+    /// Ce qu'il a donné, une fois fini.
+    pub fn answer(&self) -> Option<Result<Kept, Refused>> {
+        match self.answer.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(Refused::Crash)),
+        }
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Drop for Reading {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
@@ -191,55 +244,106 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
         }),
     }?;
     drop(bytes);
-    let has_devices = |page: &&drawio::Page| page.report.taken.devices > 0;
-    let full = import.pages.iter().filter(has_devices).count();
     // Un schéma de kyfRev a un titre à lui ; son fichier, dans un coffre, n'a pour nom qu'un identifiant.
-    let own = import.pages.first().map(|page| page.document.title());
+    let own = Some(import.document.title());
     let own = own.filter(|title| program == Program::KyfRev && *title != kyfrev::DEFAULT_TITLE);
-    let name = own.map_or_else(|| stem(path), str::to_owned);
-    let mut pages = Vec::with_capacity(import.pages.len());
-    for page in import.pages {
-        // Le tracé des câbles prend du temps, lui aussi.
-        if !last.as_ref().is_none_or(&mut goes_on) {
-            return Err(Refused::Content(program, ImportError::Stopped));
-        }
-        let title = if full > 1 {
-            format!("{name}, {}", page.name)
-        } else {
-            name.clone()
-        };
-        let title = shorten(&title, MAX_TITLE).0;
-        let document = remade(&page.document, title.clone(), |_, _| None);
-        let document = document.map_err(|error| Refused::Content(program, ImportError::Model(error)))?;
-        pages.push(Page {
-            name: page.name,
-            title,
-            session: Session::new(document),
-            report: page.report,
-            is_kept: false,
-        });
-    }
+    let title = own.map_or_else(|| shorten(&stem(path), MAX_TITLE).0, str::to_owned);
+    let all = vec![true; import.pages.len()];
+    let is_by_page = program != Program::KyfRev;
+    let whole = Keep {
+        document: &import.document,
+        pages: &all,
+        vlans: import.document.vlans(),
+        is_by_page,
+    };
+    let document = whole.build(title.clone(), &HashMap::new());
+    let document = document.map_err(|error| Refused::Content(program, ImportError::Model(error)))?;
+    let document = Arc::new(document);
+    // Le tracé des câbles prend du temps, lui aussi.
+    let mut goes_on = || {
+        let goes_on = last.as_ref().is_none_or(&mut goes_on);
+        let stopped = || Refused::Content(program, ImportError::Stopped);
+        goes_on.then_some(()).ok_or_else(stopped)
+    };
+    goes_on()?;
+    let previews = previews(&document, &mut goes_on)?;
+    goes_on()?;
+    let whole = Session::new(Arc::unwrap_or_clone(document));
+    let pages = import.pages.into_iter().zip(previews);
+    let pages = pages.map(|(page, session)| Page {
+        name: page.name,
+        session,
+        report: page.report,
+        vlans: page.vlans,
+        uses: page.uses,
+        is_kept: true,
+    });
     let mut draft = Draft {
         path: path.to_owned(),
         program,
         secrecy,
-        pages,
+        title,
+        is_empty: whole.document().devices().is_empty(),
+        is_by_page,
+        whole,
+        pages: pages.collect(),
+        shared: import.shared,
         apart: import.apart,
         chosen: HashMap::new(),
         shapes: Vec::new(),
+        vlans: Vec::new(),
+        renamed: Vec::new(),
+        unkept: 0,
+        twins: Vec::new(),
+        unused: (0, Vec::new()),
+        taken: Taken::default(),
+        cut: 0,
         told: Told::default(),
     };
-    let first = draft.pages.iter().position(Page::has_devices);
-    let Some(first) = first else {
-        draft.gather();
+    draft.gather();
+    if draft.is_empty {
         return Err(Refused::Empty(Box::new(draft)));
-    };
-    if full <= MOST_KEPT {
-        draft.keep_all();
-    } else {
-        draft.keep(first, true);
     }
     Ok(draft)
+}
+
+/// Chaque page vue seule, pour son aperçu. `None` : celle d'un schéma qui n'en a qu'une, qui se voit lui-même, ou une page de trop.
+fn previews(
+    document: &Arc<Document>,
+    goes_on: &mut dyn FnMut() -> Result<(), Refused>,
+) -> Result<Vec<Option<Session>>, Refused> {
+    let count = document.page_count();
+    if count < 2 {
+        return Ok(vec![None]);
+    }
+    // Ce que chaque page demande se compte avant de rien copier.
+    let mut needs = vec![(0, 0); count];
+    for device in document.devices() {
+        for page in document.pages_of(device) {
+            if let Some((objects, ports)) = needs.get_mut(page) {
+                *objects += 1;
+                *ports += device.interfaces.len();
+            }
+        }
+    }
+    let (mut drawn, mut ports, mut bytes) = (0, 0, 0);
+    let mut all = Vec::with_capacity(count);
+    for (rank, (devices, own_ports)) in needs.into_iter().enumerate() {
+        goes_on()?;
+        let mut session = None;
+        if drawn + devices <= MOST_DRAWN && ports + own_ports <= MOST_PORTS && bytes < MOST_BYTES {
+            let page = document.on_page(rank);
+            let objects = devices + page.links().len();
+            bytes += page.size();
+            if drawn + objects <= MOST_DRAWN {
+                drawn += objects;
+                ports += own_ports;
+                session = Some(Session::new(Arc::unwrap_or_clone(page)));
+            }
+        }
+        all.push(session);
+    }
+    Ok(all)
 }
 
 /// Le nom du fichier, sans « .drawio », « .drawio.xml », « .vsdx » ni « .json ».
@@ -265,55 +369,24 @@ fn is_picture(bytes: &[u8]) -> bool {
         || head.windows(4).any(|part| part == b"<svg")
 }
 
-/// Le même schéma, sous ce titre, avec d'autres types là où `kind` en donne un.
-fn remade(
-    document: &Document,
-    title: String,
-    kind: impl Fn(&ObjectId, &str) -> Option<&'static str>,
-) -> Result<Document, ModelError> {
-    let mut devices = document.devices().to_vec();
-    for device in &mut devices {
-        if let Some(kind) = kind(&device.id, &device.kind) {
-            device.kind = kind.into();
-        }
-    }
-    let (pages, links) = (document.pages().to_vec(), document.links().to_vec());
-    let made = Document::paged(title, pages, devices, links)?;
-    let made = made.with_aggregates(document.aggregates().to_vec())?;
-    let made = made.with_cabling(document.cabling());
-    Ok(made
-        .with_vlans(document.vlans().to_vec())?
-        .with_description(document.description())?
-        .with_ignored(document.ignored().to_vec())?
-        .with_view(document.view())
-        .with_labels(document.labels()))
-}
-
 /// Une page du dessin.
 pub struct Page {
     /// Son nom dans le dessin.
     pub name: String,
-    title: String,
-    /// Son schéma.
-    session: Session,
+    /// Elle seule, pour la regarder. Voir [`Draft::session`].
+    session: Option<Session>,
     report: Report,
+    /// Les VLAN qu'elle nomme, comme elle les nomme.
+    vlans: Vec<Vlan>,
+    /// Ceux du fichier dont elle se sert, s'il les donne pour toutes.
+    uses: Numbers,
     is_kept: bool,
 }
 
 impl Page {
-    /// Vrai si elle peut devenir un schéma.
-    pub fn has_devices(&self) -> bool {
-        self.report.taken.devices > 0
-    }
-
     /// Vrai si elle est cochée.
     pub fn is_kept(&self) -> bool {
         self.is_kept
-    }
-
-    /// Son schéma, tel que lu.
-    pub fn session(&self) -> &Session {
-        &self.session
     }
 }
 
@@ -337,11 +410,31 @@ pub struct Draft {
     path: PathBuf,
     program: Program,
     secrecy: Secrecy,
+    title: String,
+    /// Aucun équipement : il ne s'importe pas.
+    is_empty: bool,
+    /// Le schéma, avec toutes ses pages.
+    whole: Session,
     pages: Vec<Page>,
+    /// Ce qui se dit d'objets de plusieurs pages, dès que l'une d'elles est cochée.
+    shared: Vec<drawio::Shared>,
     /// Ce qui n'est d'aucune page, et se dit quelles que soient celles qui sont cochées.
     apart: Report,
     chosen: HashMap<(String, &'static str), &'static str>,
     shapes: Vec<Shape>,
+    /// Vrai si chaque page nomme ses VLAN et dessine ses câbles à sa façon. Faux si c'est le fichier qui le dit, pour toutes.
+    is_by_page: bool,
+    /// Ceux des pages cochées, les autres noms qu'elles leur donnent, et combien de VLAN ne servent qu'à des pages laissées.
+    vlans: Vec<Vlan>,
+    renamed: Vec<String>,
+    unkept: usize,
+    /// Ceux du fichier que l'on garde dans le doute, si l'on laisse une page : les numéros que plusieurs portent, et ceux dont aucune ne
+    /// se sert, avec le nombre de ces VLAN.
+    twins: Vec<String>,
+    unused: (usize, Vec<String>),
+    /// Ce que gardent les pages cochées, et combien de câbles y perdent un bout.
+    taken: Taken,
+    cut: usize,
     told: Told,
 }
 
@@ -412,42 +505,98 @@ impl Draft {
         &self.pages
     }
 
-    fn kept(&self) -> impl Iterator<Item = &Page> {
-        self.pages.iter().filter(|page| page.is_kept)
+    /// Les comptes rendus des pages cochées, chacun avec le rang d'une page cochée où ses objets se voient. Celui de toutes les pages
+    /// n'y est pas.
+    fn reports(&self) -> impl Iterator<Item = (usize, &Report)> {
+        let is_kept = |rank: &usize| self.pages.get(*rank).is_some_and(Page::is_kept);
+        let pages = self.pages.iter().enumerate();
+        let own = pages.filter_map(|(rank, page)| page.is_kept.then_some((rank, &page.report)));
+        let shared = self.shared.iter();
+        let shared =
+            shared.filter_map(move |one| Some((*one.pages.iter().find(|rank| is_kept(rank))?, &one.report)));
+        own.chain(shared)
     }
 
     /// Combien de pages sont cochées.
     pub fn count(&self) -> usize {
-        self.kept().count()
+        self.pages.iter().filter(|page| page.is_kept).count()
     }
 
-    /// Coche ou décoche une page. Une page sans équipement ne se coche pas.
+    /// Coche ou décoche une page.
     pub fn keep(&mut self, rank: usize, is_kept: bool) {
         if let Some(page) = self.pages.get_mut(rank) {
-            page.is_kept = is_kept && page.has_devices();
+            page.is_kept = is_kept;
         }
         self.gather();
     }
 
-    /// Coche toutes celles qui ont des équipements.
+    /// Les coche toutes.
     pub fn keep_all(&mut self) {
         for page in &mut self.pages {
-            page.is_kept = page.has_devices();
+            page.is_kept = true;
         }
         self.gather();
     }
 
     /// Vrai s'il reste une page à cocher.
     pub fn can_keep_more(&self) -> bool {
-        self.pages.iter().any(|page| page.has_devices() && !page.is_kept)
+        self.pages.iter().any(|page| !page.is_kept)
     }
 
-    /// Réunit les formes à confirmer des pages cochées.
+    /// Les VLAN des pages cochées. Ceux du fichier restent s'ils leur servent, ou s'ils ne servent à personne.
+    fn join(&mut self) {
+        if self.is_by_page {
+            let kept = self.pages.iter().filter(|page| page.is_kept);
+            let joined = drawio::Joined::of(kept.map(|page| &*page.vlans));
+            (self.vlans, self.renamed) = (joined.vlans, joined.renamed);
+            return;
+        }
+        let all = self.whole.document().vlans();
+        let (mut kept, mut left) = (Numbers::default(), Numbers::default());
+        for page in &self.pages {
+            let own = if page.is_kept { &mut kept } else { &mut left };
+            own.join(&page.uses);
+        }
+        let stays = |vlan: &&Vlan| kept.has(vlan.number) || !left.has(vlan.number);
+        self.vlans = all.iter().filter(stays).cloned().collect();
+        self.unkept = all.len() - self.vlans.len();
+        (self.twins, self.unused) = (Vec::new(), (0, Vec::new()));
+        if self.count() == 0 {
+            (self.vlans, self.unkept) = (Vec::new(), 0);
+        }
+        if !self.can_keep_more() {
+            return;
+        }
+        let mut times: BTreeMap<u16, usize> = BTreeMap::new();
+        for vlan in &self.vlans {
+            *times.entry(vlan.number.number()).or_default() += 1;
+        }
+        for (number, times) in times {
+            let Some(id) = VlanId::new(number) else { continue };
+            if !kept.has(id) {
+                self.unused.0 += times;
+                self.unused.1.push(number.to_string());
+            } else if left.has(id) && times > 1 {
+                self.twins.push(number.to_string());
+            }
+        }
+    }
+
+    /// Réunit ce que donnent les pages cochées, et ce qui s'en dit.
     fn gather(&mut self) {
+        self.join();
+        let pages: Vec<bool> = self.pages.iter().map(Page::is_kept).collect();
+        let keep = Keep {
+            document: self.whole.document(),
+            pages: &pages,
+            vlans: &self.vlans,
+            is_by_page: self.is_by_page,
+        };
+        (self.taken, self.cut) = keep.count();
         let mut shapes: Vec<Shape> = Vec::new();
         let mut ranks = HashMap::new();
-        for page in self.kept() {
-            for unsure in page.report.unsure() {
+        for (_, report) in self.reports() {
+            for unsure in report.unsure() {
                 let key = (unsure.name.clone(), unsure.kind);
                 let rank = *ranks.entry(key).or_insert_with_key(|key| {
                     shapes.push(Shape {
@@ -464,7 +613,7 @@ impl Draft {
                 };
                 shape.count += unsure.devices.len();
                 let left = CITED.saturating_sub(shape.devices.len());
-                let document = page.session.document();
+                let document = self.whole.document();
                 let devices = unsure.devices.iter().take(left);
                 let names = devices.filter_map(|id| Some(document.device(id)?.name.clone()));
                 shape.devices.extend(names);
@@ -487,10 +636,10 @@ impl Draft {
         &self.told.left
     }
 
-    /// Les objets à regarder, dans l'ordre des pages cochées.
+    /// Les objets à regarder, dans l'ordre des pages cochées. Ceux d'une page sans aperçu n'y sont pas.
     pub fn stops(&self, seen: Seen) -> Vec<Stop> {
         let mut stops = Vec::new();
-        for (rank, page) in self.pages.iter().enumerate().filter(|(_, page)| page.is_kept) {
+        for (rank, report) in self.reports().filter(|(rank, _)| self.session(*rank).is_some()) {
             let mut push = |id: &ObjectId| {
                 stops.push(Stop {
                     page: rank,
@@ -498,14 +647,13 @@ impl Draft {
                 });
             };
             match seen {
-                Seen::Shapes => page
-                    .report
+                Seen::Shapes => report
                     .unsure()
                     .iter()
                     .flat_map(|shape| &shape.devices)
                     .for_each(&mut push),
                 Seen::Reason(reason) => {
-                    let notes = page.report.note(reason).into_iter();
+                    let notes = report.note(reason).into_iter();
                     let objects = notes
                         .flat_map(|note| &note.items)
                         .filter_map(|item| item.object.as_ref());
@@ -513,15 +661,14 @@ impl Draft {
                 }
             }
         }
+        // Les objets de plusieurs pages viennent après les autres : chaque page se regarde en une fois.
+        stops.sort_by_key(|stop| stop.page);
         stops
     }
 
     /// Le nom d'un objet : celui de l'équipement, ou des deux bouts du câble.
     pub fn name(&self, stop: &Stop) -> String {
-        let page = self.pages.get(stop.page);
-        let Some(document) = page.map(|page| page.session.document()) else {
-            return String::new();
-        };
+        let document = self.whole.document();
         let name = |id: &ObjectId| document.device(id).map(|device| named(&device.name).to_owned());
         let link = || {
             let link = document.links().iter().find(|link| link.id == stop.id)?;
@@ -530,9 +677,20 @@ impl Draft {
         name(&stop.id).or_else(link).unwrap_or_default()
     }
 
-    /// Le schéma d'une page, pour en changer la vue. Son contenu, lui, ne change pas ici.
+    /// Une page vue seule. `None` si le dessin a trop d'objets pour que celle-ci ait un aperçu.
+    pub fn session(&self, rank: usize) -> Option<&Session> {
+        if let [_] = &self.pages[..] {
+            return Some(&self.whole);
+        }
+        self.pages.get(rank)?.session.as_ref()
+    }
+
+    /// La même, pour en changer la vue. Son contenu, lui, ne change pas ici.
     pub fn session_mut(&mut self, rank: usize) -> Option<&mut Session> {
-        self.pages.get_mut(rank).map(|page| &mut page.session)
+        if let [_] = &self.pages[..] {
+            return Some(&mut self.whole);
+        }
+        self.pages.get_mut(rank)?.session.as_mut()
     }
 
     /// Les formes à confirmer, dans l'ordre du dessin.
@@ -550,30 +708,46 @@ impl Draft {
 
     /// Ce qui est repris des pages cochées.
     pub fn taken(&self) -> Taken {
-        let mut all = Taken::default();
-        for page in self.kept() {
-            let own = page.report.taken;
-            all.devices += own.devices;
-            all.links += own.links;
-            all.ports += own.ports;
-            all.addresses += own.addresses;
-            all.port_vlans += own.port_vlans;
-            all.vlans += own.vlans;
-        }
-        if self.count() > 0 {
-            // Les VLAN de kyfRev sont ceux de toutes ses pages : ils ne se comptent qu'une fois.
-            all.vlans += self.apart.taken.vlans;
-        }
-        all
+        self.taken
     }
 
     /// Combien d'objets pour une raison, et les textes de quelques-uns, sans répétition.
     fn tally(&self, reason: Reason) -> (usize, Vec<&str>) {
-        // Sans page cochée, c'est un dessin sans équipement : son compte rendu parle de tout.
-        let is_told = |page: &&Page| page.is_kept || !self.pages.iter().any(Page::has_devices);
-        let pages = self.pages.iter().filter(is_told).map(|page| &page.report);
+        let pages = self.reports().map(|(_, report)| report);
         let reports = pages.chain([&self.apart]);
         let (mut count, mut texts) = (0, Vec::new());
+        match reason {
+            Reason::CableToOtherPage => count += self.cut,
+            Reason::VlanOfOtherPage => count += self.unkept,
+            Reason::TwinVlan => {
+                count += self.twins.len();
+                texts.extend(self.twins.iter().map(String::as_str));
+            }
+            Reason::UnusedVlan => {
+                count += self.unused.0;
+                texts.extend(self.unused.1.iter().map(String::as_str));
+            }
+            Reason::OtherVlanName => {
+                count += self.renamed.len();
+                let mut seen = HashSet::new();
+                let names = self.renamed.iter().map(String::as_str);
+                texts.extend(names.filter(|name| seen.insert(*name)).take(TOLD));
+            }
+            _ => {}
+        }
+        // Un dessin sans équipement ne s'importe pas : ce qui en aurait été repris reste au fichier, et se dit aussi.
+        if self.is_empty {
+            match reason {
+                Reason::Zone => {
+                    let areas = self.whole.document().areas();
+                    count += areas.len();
+                    let names = areas.iter().map(|area| area.name.trim());
+                    texts.extend(names.filter(|name| !name.is_empty()).take(TOLD));
+                }
+                Reason::FreeText => count += self.whole.document().notes().len(),
+                _ => {}
+            }
+        }
         for note in reports.filter_map(|report| report.note(reason)) {
             count += note.count;
             for item in &note.items {
@@ -590,35 +764,97 @@ impl Draft {
         (count, texts)
     }
 
-    /// Les pages cochées, chacune avec le nom de son onglet et les types choisis.
-    pub fn finish(self) -> Kept {
+    /// Ce qu'il faut pour refaire le schéma des pages cochées, avec les types choisis : c'est long, et se fait hors du fil de la
+    /// fenêtre. `None` s'il est gardé tel quel : [`Self::finish`] le donne alors tout de suite.
+    pub fn order(&self) -> Option<Order> {
         let is_other = |kind: &&'static str, first: &'static str| **kind != *first;
         let chosen: HashMap<_, _> = self
             .chosen
-            .into_iter()
+            .iter()
             .filter(|((_, first), kind)| is_other(kind, first))
             .collect();
-        let kept = self.pages.into_iter().filter(|page| page.is_kept);
-        let schemas = kept.map(|page| {
-            let mut kinds: HashMap<&ObjectId, &'static str> = HashMap::new();
-            for unsure in page.report.unsure() {
-                if let Some(kind) = chosen.get(&(unsure.name.clone(), unsure.kind)) {
-                    kinds.extend(unsure.devices.iter().map(|id| (id, *kind)));
-                }
+        let mut kinds: HashMap<ObjectId, &'static str> = HashMap::new();
+        for unsure in self.reports().flat_map(|(_, report)| report.unsure()) {
+            if let Some(kind) = chosen.get(&(unsure.name.clone(), unsure.kind)) {
+                kinds.extend(unsure.devices.iter().map(|id| (id.clone(), **kind)));
             }
-            if kinds.is_empty() {
-                return (page.title, page.session);
-            }
-            let document = page.session.document();
-            let made = remade(document, page.title.clone(), |id, _| kinds.get(id).copied());
-            // Une clé du catalogue ne peut pas faire refuser un schéma qui existe déjà.
-            (page.title, made.map_or(page.session, Session::new))
-        });
-        Kept {
-            path: self.path,
-            schemas: schemas.collect(),
-            secrecy: self.secrecy,
         }
+        let pages: Vec<bool> = self.pages.iter().map(Page::is_kept).collect();
+        if kinds.is_empty() && !pages.contains(&false) {
+            return None;
+        }
+        let mut kept = self.pages.iter().filter(|page| page.is_kept);
+        let title = match (kept.next(), kept.next()) {
+            // D'un dessin de plusieurs pages, une seule : son nom dit laquelle.
+            (Some(page), None) if self.pages.len() > 1 => {
+                shorten(&format!("{}, {}", self.title, page.name), MAX_TITLE).0
+            }
+            _ => self.title.clone(),
+        };
+        Some(Order {
+            document: self.whole.saving().document,
+            pages,
+            vlans: self.vlans.clone(),
+            is_by_page: self.is_by_page,
+            kinds,
+            program: self.program,
+            path: self.path.clone(),
+            title,
+            secrecy: self.secrecy,
+        })
+    }
+
+    /// Le schéma des pages cochées, avec les types choisis. Long si [`Self::order`] rend quelque chose.
+    ///
+    /// # Errors
+    /// Le schéma ne tient pas dans les bornes d'un document.
+    pub fn finish(self) -> Result<Kept, Refused> {
+        if let Some(order) = self.order() {
+            return order.make(|| true);
+        }
+        Ok(Kept {
+            path: self.path,
+            session: Box::new(self.whole),
+            title: self.title,
+            secrecy: self.secrecy,
+        })
+    }
+}
+
+/// Un schéma à refaire : ses pages gardées, ses VLAN et ses types. Ne tient plus au compte rendu, qui reste à l'écran.
+pub struct Order {
+    document: Arc<Document>,
+    pages: Vec<bool>,
+    vlans: Vec<Vlan>,
+    is_by_page: bool,
+    kinds: HashMap<ObjectId, &'static str>,
+    program: Program,
+    path: PathBuf,
+    title: String,
+    secrecy: Secrecy,
+}
+
+impl Order {
+    /// Refait le schéma. S'il est refusé, rien n'est gardé : le schéma entier, lui, a ce que l'on a décoché.
+    fn make(self, goes_on: impl Fn() -> bool) -> Result<Kept, Refused> {
+        let keep = Keep {
+            document: &self.document,
+            pages: &self.pages,
+            vlans: &self.vlans,
+            is_by_page: self.is_by_page,
+        };
+        let refused = |error| Refused::Content(self.program, error);
+        let made = keep.build(self.title.clone(), &self.kinds);
+        let made = made.map_err(|error| refused(ImportError::Model(error)))?;
+        if !goes_on() {
+            return Err(refused(ImportError::Stopped));
+        }
+        Ok(Kept {
+            path: self.path,
+            session: Box::new(Session::new(made)),
+            title: self.title,
+            secrecy: self.secrecy,
+        })
     }
 }
 
@@ -629,8 +865,10 @@ const TOLD: usize = 200;
 pub struct Kept {
     /// Le dessin.
     pub path: PathBuf,
-    /// Le nom de chaque onglet, et son schéma.
-    pub schemas: Vec<(String, Session)>,
+    /// Le nom de l'onglet.
+    pub title: String,
+    /// Le schéma.
+    pub session: Box<Session>,
     /// Si le système chiffrait le dessin : les brouillons doivent l'être autant.
     pub secrecy: Secrecy,
 }

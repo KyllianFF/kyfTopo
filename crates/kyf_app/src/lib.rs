@@ -28,6 +28,7 @@ pub mod settings;
 pub mod shortcuts;
 pub mod tabs;
 pub mod texts;
+pub mod tidy;
 pub mod tools;
 pub mod trial;
 
@@ -42,7 +43,7 @@ pub use kyf_edit::{AreaCommand, AreaSetting};
 /// Ce qui se demande à un schéma, et ce que l'action en rend.
 pub use kyf_edit::{Command, Refusal, Report};
 /// Les réglages d'un équipement, d'un port et des VLAN.
-pub use kyf_edit::{DeviceSetting, PortSetting, VlanChange, VlanSetting};
+pub use kyf_edit::{DeviceSetting, PortSetting, VlanChange, VlanChoice, VlanSetting};
 /// Ce que propose le menu des ports, et où un câble se branche.
 pub use kyf_edit::{LinkSetting, PlugPort, PortChoice, PortMenu, Side};
 /// Ce qui se fait aux pages d'un schéma.

@@ -23,7 +23,7 @@ impl Lacks {
         let all = match format {
             Format::Svg | Format::Png | Format::Pdf => on_plan(document, closer),
             Format::Csv => in_table(document),
-            Format::Kyftopo | Format::DrawIo | Format::Visio => return None,
+            Format::Kyftopo | Format::KyfRev | Format::DrawIo | Format::Visio => return None,
         };
         let all: Vec<&str> = all
             .iter()

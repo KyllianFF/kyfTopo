@@ -149,6 +149,7 @@ mod system {
             Wanted::Export(_, _, format) => {
                 let name = match format {
                     Format::Kyftopo => "Schéma kyfTopo",
+                    Format::KyfRev => "Schéma kyfRev",
                     Format::DrawIo => "Dessin draw.io",
                     Format::Visio => "Dessin Visio",
                     Format::Svg => "Image SVG",

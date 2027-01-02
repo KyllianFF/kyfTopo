@@ -187,7 +187,7 @@ impl Session {
         let is_here = |id: &ObjectId| self.sheet.rank(id).is_some();
         let mut seen = HashSet::new();
         let mut known: Vec<ObjectId> = ids.into_iter().filter(|id| seen.insert(id.clone())).collect();
-        seen.retain(|id| !is_here(id));
+        seen.retain(|id| !is_here(id) && self.known_area(id).is_none());
         if !seen.is_empty() {
             for area in self.sheet.areas() {
                 seen.remove(&area.id);

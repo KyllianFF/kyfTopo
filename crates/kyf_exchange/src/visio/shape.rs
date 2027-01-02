@@ -302,7 +302,10 @@ impl Shape {
             let rows = || elements(section, "Row").filter(|row| row.attribute("Del") != Some("1"));
             match section.attribute("N") {
                 Some("Geometry") => shape.geometries.push(Geometry::read(section)),
-                Some("Hyperlink") => shape.links += rows().count(),
+                // Un renvoi porte le nôtre, vers une autre page du fichier. Ceux que quelqu'un y ajoute se comptent.
+                Some("Hyperlink") => {
+                    shape.links += rows().filter(|row| row.attribute("N") != Some("kyfTopo")).count();
+                }
                 Some("Property") => shape.properties.extend(rows().map(|row| {
                     let cells = Cells::read(row);
                     Property {

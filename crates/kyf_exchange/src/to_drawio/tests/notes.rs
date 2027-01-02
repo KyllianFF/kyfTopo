@@ -102,7 +102,7 @@ fn les_notes_relues_ne_sont_pas_des_equipements_et_cela_se_dit() {
     let document = noted();
     let text = export(&document, &Options::default()).text;
     let bytes = visio_of(&document);
-    for page in [read_back(&text), visio::read(&bytes).unwrap().pages.remove(0)] {
+    for page in [read_back(&text), visio::read(&bytes).unwrap().split().remove(0)] {
         assert_eq!(page.document.devices().len(), 2);
         assert_eq!(page.document.links().len(), 1);
         let notes = page.report.notes();

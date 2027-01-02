@@ -1,19 +1,20 @@
-//! Une page, traduite en schéma.
+//! Une page, traduite en objets d'un schéma.
 //!
-//! D'abord ce qu'est chaque forme, puis où mènent les traits, puis les équipements, les câbles, et le compte de tout ce qui reste.
+//! D'abord ce qu'est chaque forme, puis où mènent les traits, puis les équipements, les câbles, les zones, les textes, et le compte de tout
+//! ce qui reste.
 
+use super::ImportError;
 use super::cells::{Area, Cell, Cells, Sort};
 use super::report::{Reason, Report};
 use super::shapes::{self, Look};
 use super::text::{self, CableText};
-use super::{ImportError, Page};
 use crate::kyfrev::{known_medium, round};
 use crate::to_drawio::{dash_pattern, legend_text};
 use kyf_model::{
-    CableShape, Cabling, Color, Counted, Device, DeviceSize, Document, End, Interface, LineStyle, Link,
-    MAX_ALL_INTERFACES, MAX_ALL_WAYPOINTS, MAX_COORDINATE, MAX_INTERFACES, MAX_NAME, MAX_OBJECTS,
-    MAX_SHORT_TEXT, MAX_VLANS, MAX_WAYPOINTS, Medium, ObjectId, PortKind, PortNature, PortVlans, Position,
-    Speed, Vlan, VlanId, fold, one_line, shorten,
+    Area as Zone, AreaShape, CableShape, Color, Counted, Device, DeviceSize, End, Extent, Interface,
+    LineStyle, Link, MAX_ALL_INTERFACES, MAX_ALL_WAYPOINTS, MAX_AREA_NAME, MAX_COORDINATE, MAX_INTERFACES,
+    MAX_NAME, MAX_NOTE, MAX_OBJECTS, MAX_SHORT_TEXT, MAX_VLANS, MAX_WAYPOINTS, Medium, Note, NoteKind,
+    ObjectId, PortKind, PortNature, PortVlans, Position, Speed, Vlan, VlanId, fold, one_line, shorten,
 };
 use std::cell::{Cell as Remaining, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -24,6 +25,8 @@ const TOUCH: f64 = 5.0;
 const PLATE: f64 = 1.0;
 /// Une part de la longueur d'un câble, depuis son milieu, où une étiquette ne dit pas de quel bout elle parle.
 const MIDDLE: f64 = 0.1;
+/// Les formes de draw.io et de Visio qui sont un simple rectangle.
+const RECTANGLES: [&str; 4] = ["rectangle", "rounded rectangle", "rectangle arrondi", "square"];
 /// Les données où draw.io, kyfRev ou un auteur écrivent l'adresse d'un équipement.
 const ADDRESS_DATA: [&str; 6] = [
     "ip",
@@ -40,6 +43,10 @@ const NAME_DATA: [&str; 3] = ["nom", "name", "hostname"];
 pub struct Left {
     devices: usize,
     links: usize,
+    areas: usize,
+    notes: usize,
+    ports: usize,
+    points: usize,
     /// Comparaisons entre deux formes. Un vrai dessin en demande cent fois moins : ses formes ne sont pas toutes l'une sur l'autre.
     pub(super) compared: usize,
     /// Octets que les repères comme `%nom%` peuvent ajouter aux étiquettes : une donnée citée partout multiplierait le fichier par cent.
@@ -53,6 +60,10 @@ impl Default for Left {
         Self {
             devices: MAX_OBJECTS,
             links: MAX_OBJECTS,
+            areas: MAX_OBJECTS,
+            notes: MAX_OBJECTS,
+            ports: MAX_ALL_INTERFACES,
+            points: MAX_ALL_WAYPOINTS,
             compared: 1_000_000_000,
             replaced: 8 * 1024 * 1024,
             lines: 1_000_000,
@@ -136,6 +147,17 @@ struct Cable {
     ends: [Reached; 2],
 }
 
+/// Une page lue. Ses objets ne disent pas encore leur page, et chaque câble dit sa forme.
+pub struct Read {
+    pub name: String,
+    pub devices: Vec<Device>,
+    pub links: Vec<Link>,
+    pub vlans: Vec<Vlan>,
+    pub areas: Vec<Zone>,
+    pub notes: Vec<Note>,
+    pub report: Report,
+}
+
 /// Traduit une page. `number` : son rang dans le fichier, à partir de 1. `shapes` compte ce qui est lu. `watch` est appelé pendant les
 /// longues comparaisons ; s'il rend faux, la lecture s'arrête.
 pub fn read(
@@ -145,7 +167,7 @@ pub fn read(
     left: &mut Left,
     shapes: &mut usize,
     watch: &mut dyn FnMut() -> bool,
-) -> Result<Page, ImportError> {
+) -> Result<Read, ImportError> {
     let cells = super::cells(model).ok_or(ImportError::BrokenPage(number))?;
     let background = model.attribute("backgroundImage");
     let has_background = background.is_some_and(|image| !image.is_empty());
@@ -162,7 +184,7 @@ pub fn read_cells(
     left: &mut Left,
     shapes: &mut usize,
     watch: &mut dyn FnMut() -> bool,
-) -> Result<Page, ImportError> {
+) -> Result<Read, ImportError> {
     *shapes += cells.all.iter().filter(|cell| cell.sort != Sort::Layer).count();
     let work = Work {
         left: Remaining::new(left.compared),
@@ -175,8 +197,8 @@ pub fn read_cells(
     reader.find_devices();
     let cables = reader.follow_cables(left)?;
     let mut devices = reader.build_devices(left)?;
-    let links = reader.build_links(&cables, &mut devices);
-    reader.count_the_rest();
+    let links = reader.build_links(&cables, &mut devices, left);
+    reader.take_the_rest(left);
     reader.report.taken.add_ports(&devices);
     if reader.work.is_stopped.get() {
         return Err(ImportError::Stopped);
@@ -186,34 +208,21 @@ pub fn read_cells(
     }
     left.compared = reader.work.left.get();
 
-    let vlans = std::mem::take(&mut reader.vlans);
     let mut report = reader.report;
     report.taken.devices = devices.len();
     report.taken.links = links.len();
-    report.taken.vlans = vlans.len();
-    let shape = main_shape(&links);
-    let links = links.into_iter().map(|mut link| {
-        link.shape = link.shape.filter(|own| *own != shape);
-        link
-    });
-    let document = Document::new(name.clone(), devices, links.collect()).map_err(ImportError::Model)?;
-    let document = document.with_vlans(vlans).map_err(ImportError::Model)?;
-    let document = document.with_cabling(Cabling { shape, combed: false });
-    Ok(Page {
+    report.taken.vlans = reader.vlans.len();
+    report.taken.areas = reader.zones.len();
+    report.taken.notes = reader.texts.len();
+    Ok(Read {
         name,
-        document,
+        devices,
+        links,
+        vlans: reader.vlans,
+        areas: reader.zones,
+        notes: reader.texts,
         report,
     })
-}
-
-/// La forme de câble la plus fréquente : elle devient celle du schéma.
-fn main_shape(links: &[Link]) -> CableShape {
-    let count = |shape| links.iter().filter(|link| link.shape == Some(shape)).count();
-    let shapes = [CableShape::Curved, CableShape::Angled, CableShape::Straight];
-    shapes
-        .into_iter()
-        .max_by_key(|shape| count(*shape))
-        .unwrap_or_default()
 }
 
 struct Reader<'a, 'w> {
@@ -239,6 +248,9 @@ struct Reader<'a, 'w> {
     ranks: HashMap<usize, usize>,
     vlans: Vec<Vlan>,
     vlan_names: HashMap<VlanId, String>,
+    /// Les cadres et les textes libres repris.
+    zones: Vec<Zone>,
+    texts: Vec<Note>,
     work: Work<'w>,
     report: Report,
 }
@@ -275,6 +287,8 @@ impl<'a, 'w> Reader<'a, 'w> {
             ranks: HashMap::new(),
             vlans: Vec::new(),
             vlan_names: HashMap::new(),
+            zones: Vec::new(),
+            texts: Vec::new(),
             work,
             report,
             cells,
@@ -642,14 +656,13 @@ impl<'a, 'w> Reader<'a, 'w> {
         let mut sides: Vec<f64> = shapes.iter().map(|rank| self.side(*rank)).collect();
         sides.sort_by(f64::total_cmp);
         let usual = sides.get(sides.len() / 2).copied().unwrap_or_default();
-        let mut ports_left = MAX_ALL_INTERFACES;
 
         let mut devices = Vec::with_capacity(shapes.len());
         for shape in shapes {
             let id = ObjectId::new(format!("d{}-{}", self.number, devices.len() + 1));
             self.ranks.insert(shape, devices.len());
             let captions = captions.remove(&shape).unwrap_or_default();
-            devices.push(self.device(shape, id, &captions, usual, &mut ports_left));
+            devices.push(self.device(shape, id, &captions, usual, &mut left.ports));
         }
         Ok(devices)
     }
@@ -795,15 +808,14 @@ impl<'a, 'w> Reader<'a, 'w> {
         }
     }
 
-    fn build_links(&mut self, cables: &[Cable], devices: &mut [Device]) -> Vec<Link> {
+    fn build_links(&mut self, cables: &[Cable], devices: &mut [Device], left: &mut Left) -> Vec<Link> {
         let mut labels: HashMap<usize, Vec<usize>> = HashMap::new();
         for rank in self.all().filter(|rank| self.looks[*rank].is_some()) {
             if let Some(cable) = self.cable_of(rank) {
                 labels.entry(cable).or_default().push(rank);
             }
         }
-        let mut ports = Ports::new(devices);
-        let mut points_left = MAX_ALL_WAYPOINTS;
+        let mut ports = Ports::new(devices, left.ports);
         let mut links = Vec::with_capacity(cables.len());
         for cable in cables {
             let labels = labels.remove(&cable.cell).unwrap_or_default();
@@ -827,11 +839,12 @@ impl<'a, 'w> Reader<'a, 'w> {
                 speed: text.speed,
                 ..Link::new(id, a, b, medium)
             };
-            let link = self.with_route(link, cable.cell, points_left);
+            let link = self.with_route(link, cable.cell, left.points);
             self.count_doubts(&link, cable);
-            points_left -= link.waypoints.len();
+            left.points -= link.waypoints.len();
             links.push(link);
         }
+        left.ports = ports.left;
         links
     }
 
@@ -1110,8 +1123,8 @@ impl<'a, 'w> Reader<'a, 'w> {
         self.report.add_data(cell, &taken_data, None);
     }
 
-    /// Tout ce que le schéma ne porte pas : zones, textes, dessins, images.
-    fn count_the_rest(&mut self) {
+    /// Les zones et les textes libres, puis le compte de ce que le schéma ne porte pas : dessins, images, et le reste.
+    fn take_the_rest(&mut self, left: &mut Left) {
         let known = self.all().filter(|rank| self.kinds[*rank].is_some());
         let areas = Areas::new(known.map(|rank| (rank, self.area(rank))));
         for rank in self.all() {
@@ -1145,12 +1158,24 @@ impl<'a, 'w> Reader<'a, 'w> {
                 }
                 continue;
             }
-            // « VLAN 10 : Voix » dans une légende nomme un VLAN. Le texte, lui, n'est pas repris.
+            // « VLAN 10 : Voix » dans une légende nomme un VLAN.
             let lines = std::mem::take(&mut self.lines[rank]);
             for line in &lines {
                 self.name_vlan(text::vlans(line).and_then(|found| found.name));
             }
             self.lines[rank] = lines;
+            let has_own_reason = matches!(look, Look::Frame(_) | Look::Text | Look::Picture | Look::Object);
+            let is_around = !has_own_reason
+                && (self.has_shapes[rank] || areas.has_one_inside(self.frame(rank), &self.work));
+            let is_taken = match look {
+                Look::Frame(false) => self.take_zone(rank, left),
+                Look::Text if self.owners[rank].is_none() => self.take_text(rank, left),
+                Look::Drawing if is_around && self.is_rectangle(rank) => self.take_zone(rank, left),
+                _ => false,
+            };
+            if is_taken {
+                continue;
+            }
             let reason = match look {
                 Look::Frame(true) => Reason::Grouping,
                 Look::Frame(false) => Reason::Zone,
@@ -1159,14 +1184,108 @@ impl<'a, 'w> Reader<'a, 'w> {
                 Look::Text => Reason::FreeText,
                 Look::Picture => Reason::Picture,
                 Look::Object => Reason::EmbeddedObject,
-                _ if self.has_shapes[rank] || areas.has_one_inside(self.frame(rank), &self.work) => {
-                    Reason::Zone
-                }
+                _ if is_around => Reason::Zone,
                 _ if self.names[rank] => continue,
                 _ => Reason::Drawing,
             };
             self.note(reason, rank);
         }
+    }
+
+    /// Vrai pour un rectangle dessiné à la main, sans autre tracé.
+    fn is_rectangle(&self, rank: usize) -> bool {
+        let cell = self.cell(rank);
+        if let Some(given) = &cell.given {
+            return !given.is_label && RECTANGLES.contains(&fold(given.name).as_str());
+        }
+        // Une autre forme se nomme toujours : par « shape= », ou par un mot seul au début du style.
+        let named = cell
+            .style
+            .get("shape")
+            .is_none_or(|shape| shape == "rect" || shape == "rectangle");
+        let other = cell
+            .style
+            .words()
+            .find(|word| !["rounded", "whitespace", "html"].contains(&fold(word).as_str()));
+        named && other.is_none()
+    }
+
+    /// Vrai pour une forme tournée. Un quart de tour, lui, échangerait ses côtés.
+    fn is_turned(&self, rank: usize) -> bool {
+        let angle = self.cell(rank).style.get("rotation");
+        angle.is_some_and(|angle| {
+            angle
+                .trim()
+                .parse::<f64>()
+                .is_ok_and(|angle| angle % 360.0 != 0.0)
+        })
+    }
+
+    /// Le coin et la taille d'une forme droite qui tient dans le plan.
+    fn extent(&self, rank: usize) -> Option<(Area, Extent)> {
+        let area = self.area(rank);
+        let sides = [area.width, area.height].map(|side| round(side, 100.0));
+        let size = Extent {
+            width: sides[0],
+            height: sides[1],
+        };
+        let mut is_moved = self.cell(rank).is_wrong;
+        placed(area.corner, &mut is_moved);
+        placed(area.center(), &mut is_moved);
+        (!is_moved && size.is_valid() && !self.is_turned(rank)).then_some((area, size))
+    }
+
+    /// Un cadre devient une zone. Faux s'il n'a pas de place sûre.
+    fn take_zone(&mut self, rank: usize, left: &mut Left) -> bool {
+        let Some((area, size)) = self.extent(rank).filter(|_| left.areas > 0) else {
+            return false;
+        };
+        left.areas -= 1;
+        let id = ObjectId::new(format!("z{}-{}", self.number, self.zones.len() + 1));
+        let text = self.lines[rank].join(" ");
+        let (name, is_cut) = shorten(&text, MAX_AREA_NAME);
+        if is_cut {
+            self.report.add(Reason::ShortenedText, || text, None, Some(area));
+        }
+        let is_round = self.cell(rank).style.is_on("rounded");
+        self.zones.push(Zone {
+            name,
+            shape: if is_round {
+                AreaShape::Rounded
+            } else {
+                AreaShape::Rectangle
+            },
+            ..Zone::new(id, placed(area.center(), &mut false), size)
+        });
+        true
+    }
+
+    /// Un texte que rien ne range avec un équipement ni un câble. Faux s'il est vide, ou sans place sûre.
+    fn take_text(&mut self, rank: usize, left: &mut Left) -> bool {
+        let lines = &self.lines[rank];
+        if lines.is_empty() || left.notes == 0 || self.is_turned(rank) {
+            return false;
+        }
+        let area = self.area(rank);
+        let mut is_moved = self.cell(rank).is_wrong;
+        let corner = placed(area.corner, &mut is_moved);
+        if is_moved {
+            return false;
+        }
+        left.notes -= 1;
+        let id = ObjectId::new(format!("n{}-{}", self.number, self.texts.len() + 1));
+        let text = lines.join("\n");
+        let end = text.char_indices().nth(MAX_NOTE).map(|(end, _)| end);
+        let kept = end.and_then(|end| text.get(..end)).unwrap_or(&text).to_owned();
+        if end.is_some() {
+            self.report.add(Reason::ShortenedText, || text, None, Some(area));
+        }
+        let size = self.extent(rank).map(|(_, size)| size);
+        self.texts.push(Note {
+            size,
+            ..Note::new(id, NoteKind::Text, kept, corner)
+        });
+        true
     }
 }
 
@@ -1179,18 +1298,14 @@ struct Ports {
 }
 
 impl Ports {
-    fn new(devices: &[Device]) -> Self {
+    fn new(devices: &[Device], left: usize) -> Self {
         let mut known = HashMap::new();
         for (rank, device) in devices.iter().enumerate() {
             for (at, port) in device.interfaces.iter().enumerate() {
                 known.insert((rank, fold(&port.name)), (at, 0));
             }
         }
-        Self {
-            // Chaque port dessiné a son nom à lui.
-            left: MAX_ALL_INTERFACES - known.len(),
-            known,
-        }
+        Self { known, left }
     }
 }
 

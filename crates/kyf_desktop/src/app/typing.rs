@@ -245,6 +245,7 @@ impl App {
                 Ask::Erase => self.erase(ui.ctx()),
                 Ask::Deed(deed) => self.do_deed(ui, deed, bars),
                 Ask::Vlans => self.open_vlans(ui),
+                Ask::Review { by_key } => self.back_to_review(ui, by_key),
                 Ask::Go(id) => {
                     self.keep_field(ui.ctx());
                     self.page_of(&id, ui.ctx());
@@ -404,8 +405,10 @@ impl App {
 
     /// Le port dont ce champ écrit une valeur.
     fn port_of(&self, typed: &Typed) -> Option<details::PortDetails> {
-        use details::Field::{PortName, PortSpeed, PortTagged, PortUntagged};
-        let (PortName(port) | PortSpeed(port) | PortUntagged(port) | PortTagged(port)) = &typed.field else {
+        use details::Field::{PortName, PortSpeed, PortTagged, PortUntagged, PortVoice};
+        let (PortName(port) | PortSpeed(port) | PortUntagged(port) | PortTagged(port) | PortVoice(port)) =
+            &typed.field
+        else {
             return None;
         };
         details::port_details(self.session().document(), &typed.device, port)
@@ -413,9 +416,11 @@ impl App {
 
     /// Des VLAN viennent de s'écrire : ce qui se déclare ensuite s'y joint, et un changement de mode se dit.
     fn after_vlans(&mut self, typed: &Typed, before: Option<details::PortDetails>) {
-        use details::Field::{NewVlan, PortTagged, PortUntagged, PortsAccess, PortsTrunk};
+        use details::Field::{
+            NewVlan, PortTagged, PortUntagged, PortVoice, PortsAccess, PortsBoth, PortsTrunk,
+        };
         let after = match &typed.field {
-            PortsAccess(_) => None,
+            PortsAccess(_) | PortsBoth(..) => None,
             PortsTrunk(ports) => {
                 let notice = details::untagged_notice(self.session().document(), &typed.device, ports);
                 if let Some(notice) = notice {
@@ -423,7 +428,7 @@ impl App {
                 }
                 None
             }
-            PortTagged(_) | PortUntagged(_) => {
+            PortTagged(_) | PortUntagged(_) | PortVoice(_) => {
                 let pair = before.zip(self.port_of(typed));
                 pair.and_then(|(before, after)| details::mode_notice(&before, &after))
             }
@@ -456,7 +461,12 @@ impl App {
                 details::Field::PortName(_) => self.port_of(&typed).map(|port| port.name),
                 details::Field::PortSpeed(_) => self.port_of(&typed).map(|port| port.speed),
                 details::Field::PortUntagged(_) => self.port_of(&typed).map(|port| port.untagged),
+                details::Field::PortVoice(_) => self.port_of(&typed).map(|port| port.voice),
                 details::Field::PortTagged(_) => self.port_of(&typed).map(|port| port.tagged),
+                details::Field::Voice(_) => {
+                    let own = details::cable(document, &typed.device);
+                    own.and_then(|own| own.voice).map(|voice| voice.value.text())
+                }
                 details::Field::BundleName(bundle) => {
                     let mut all = document.aggregates().iter();
                     all.find(|one| one.id == *bundle).map(|one| one_line(&one.name))

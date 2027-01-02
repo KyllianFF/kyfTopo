@@ -2,7 +2,8 @@
 
 use crate::device::{port, replaced};
 use crate::{
-    Ids, PortSetting, PortUse, Refusal, Report, Side, Transaction, VlanSetting, add, device, free_name,
+    Ids, PortSetting, PortUse, Refusal, Report, Side, Transaction, VlanChoice, VlanSetting, add, device,
+    free_name,
 };
 use kyf_model::{
     Aggregate, Change, Counted, Device, Document, End, Interface, MAX_INTERFACES, MAX_SHORT_TEXT, ObjectId,
@@ -223,7 +224,7 @@ impl<'a> Edit<'a> {
         }
     }
 
-    fn set_vlans(&mut self, (rank, device): (usize, &'a Device), port: usize, setting: &VlanSetting) {
+    pub fn set_vlans(&mut self, (rank, device): (usize, &'a Device), port: usize, setting: &VlanSetting) {
         let Some(id) = device.interfaces.get(port).map(|port| &port.id) else {
             return;
         };
@@ -262,7 +263,21 @@ impl<'a> Edit<'a> {
 
 /// Ce que le réglage ne dit pas reste : la liste taguée d'un port remis en accès revient avec le trunk.
 fn set(vlans: &mut Option<PortVlans>, setting: &VlanSetting) {
-    let is_empty = matches!(setting, VlanSetting::Untagged(None) | VlanSetting::Tagged(None));
+    // Sans VLAN pour le port, seule la voix se règle : son mode ne regarde pas ce réglage.
+    if let VlanSetting::AccessWith {
+        untagged: VlanChoice::Kept,
+        voice,
+    } = setting
+    {
+        if let VlanChoice::Is(voice) = voice {
+            set(vlans, &VlanSetting::Voice(*voice));
+        }
+        return;
+    }
+    let is_empty = matches!(
+        setting,
+        VlanSetting::Untagged(None) | VlanSetting::Tagged(None) | VlanSetting::Voice(None)
+    );
     if *setting == VlanSetting::Unset || is_empty && vlans.is_none() {
         *vlans = None;
         return;
@@ -282,6 +297,15 @@ fn set(vlans: &mut Option<PortVlans>, setting: &VlanSetting) {
                 own.mode = PortMode::Trunk;
             }
             own.tagged.clone_from(tagged);
+        }
+        VlanSetting::Voice(voice) => own.voice = *voice,
+        VlanSetting::AccessWith { untagged, voice } => {
+            own.mode = PortMode::Access;
+            for (own, choice) in [(&mut own.untagged, untagged), (&mut own.voice, voice)] {
+                if let VlanChoice::Is(vlan) = choice {
+                    *own = *vlan;
+                }
+            }
         }
     }
 }

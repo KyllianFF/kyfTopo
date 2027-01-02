@@ -11,6 +11,8 @@ use kyf_scene::theme::Theme;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read as _;
 
+mod sheets;
+
 /// Les fichiers d'une archive, dépliés sans l'aide de notre lecteur.
 fn files(bytes: &[u8]) -> BTreeMap<String, String> {
     let short = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
@@ -35,9 +37,9 @@ fn export(document: &Document, options: &Options) -> Export {
     write(document, &kyf_layout::layout(document), options).unwrap()
 }
 
-fn read_back(bytes: &[u8]) -> visio::Page {
+fn read_back(bytes: &[u8]) -> crate::drawio::OnePage {
     let import = visio::read(bytes).unwrap_or_else(|error| panic!("{error}"));
-    let [page] = <[_; 1]>::try_from(import.pages).unwrap();
+    let [page] = <[_; 1]>::try_from(import.split()).unwrap();
     page
 }
 
@@ -92,7 +94,16 @@ fn check_syntax(name: &str, bytes: &[u8]) {
             );
         }
     }
-    let xml = roxmltree::Document::parse(&files["visio/pages/page1.xml"]).unwrap();
+    for (_, page) in files
+        .iter()
+        .filter(|(file, _)| file.starts_with("visio/pages/page") && !file.ends_with("pages.xml"))
+    {
+        check_page(name, &files, page);
+    }
+}
+
+fn check_page(name: &str, files: &BTreeMap<String, String>, page: &str) {
+    let xml = roxmltree::Document::parse(page).unwrap();
     let mut shapes: HashMap<&str, Xml> = HashMap::new();
     for shape in xml.descendants().filter(|node| node.has_tag_name("Shape")) {
         assert!(
@@ -447,7 +458,7 @@ fn un_nom_corrige_dans_visio_se_relit() {
 }
 
 /// Deux switchs reliés, et la page de Visio où ils sont, changée par `change`.
-fn changed(change: impl Fn(&str) -> String) -> visio::Page {
+fn changed(change: impl Fn(&str) -> String) -> crate::drawio::OnePage {
     let devices = ["a", "b"].map(|name| {
         Device::new(
             id(name),

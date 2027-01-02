@@ -3,6 +3,7 @@
 use super::App;
 use crate::areas::Pick;
 use crate::bar::Bars;
+use crate::input;
 use crate::rename::AreaChange;
 use eframe::egui::{Context, Ui};
 use kyf_app::model::ObjectId;
@@ -22,6 +23,7 @@ impl App {
         match pick {
             Pick::Shape(shape) => self.tools.set_shape(shape),
             Pick::Surround | Pick::Kind(_, true) => {
+                input::spend_enter(ui.ctx());
                 self.keep_typing(ui.ctx());
                 self.put_away();
                 self.notices.clear();

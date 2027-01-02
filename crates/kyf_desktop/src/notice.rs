@@ -62,7 +62,9 @@ impl Turn {
         match notice {
             tabs::Notice::Saved(_) => Self::Polite,
             tabs::Notice::AlreadyOpen(_) => Self::Repeated,
-            tabs::Notice::VersionsStayed(..) | tabs::Notice::EraseCut(..) => Self::Last,
+            tabs::Notice::VersionsStayed(..) | tabs::Notice::EraseCut(..) | tabs::Notice::Unshown => {
+                Self::Last
+            }
             _ => Self::Now,
         }
     }
@@ -263,6 +265,15 @@ impl Notices {
             was_held: false,
         };
         if turn == Turn::Last {
+            // Plusieurs fichiers ouverts d'un coup : la même phrase ne se dit pas plusieurs fois de suite.
+            let waits = self
+                .last
+                .iter()
+                .chain(&self.shown)
+                .any(|own| own.turn == turn && own.about.is_none() && own.notice == shown.notice);
+            if waits {
+                return;
+            }
             for own in [&mut self.shown, &mut self.next] {
                 own.take_if(|own| own.turn == Turn::Repeated);
             }

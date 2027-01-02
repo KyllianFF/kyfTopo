@@ -1,6 +1,6 @@
 //! Le volet d'un PDF (planche 3J) : la feuille telle qu'elle sortira, un avis au plus, puis ce qui se règle.
 
-use super::{Exporting, Picture, SIZE, title, told};
+use super::{Exporting, Picture, SIZE, fold, title};
 use crate::asking::own_list;
 use crate::bar::menu_frame;
 use crate::importing::into_view;
@@ -31,7 +31,7 @@ const GROUND: f32 = 0.16;
 const NOTICE: f32 = 42.0;
 const PAD: f32 = 12.0;
 /// La largeur du bouton des pages, au plus, puis celle de sa liste.
-const PAGES: (f32, f32) = (150.0, 280.0);
+pub(super) const PAGES: (f32, f32) = (150.0, 280.0);
 /// La hauteur d'une page dans la liste, puis celle de la liste, au plus.
 const LINE: (f32, f32) = (30.0, 300.0);
 /// Le côté d'une case, ce qui la précède, et ce qui la sépare de son nom.
@@ -162,7 +162,7 @@ impl Exporting {
             && !(made.changes.is_empty() && made.lacks.is_none())
         {
             ui.add_space(4.0);
-            told(ui, palette, made, false);
+            fold::told(ui, palette, made, false, &mut self.place.fold);
         }
         ui.add_space(4.0);
     }
@@ -290,7 +290,7 @@ impl Exporting {
     }
 
     /// Le bouton des pages, et sa liste à cocher. Elle reste ouverte.
-    fn page_list(&mut self, ui: &mut Ui, palette: &Palette, place: Rect, is_entered: bool) {
+    pub(super) fn page_list(&mut self, ui: &mut Ui, palette: &Palette, place: Rect, is_entered: bool) {
         let apart = &mut self.wish.sheets.apart;
         let text = texts::chosen_pages(&self.pages, apart);
         let spoken = format!("{}\u{a0}: {text}", texts::PAGES);
@@ -420,7 +420,7 @@ fn named_width(ui: &Ui, text: &str) -> f32 {
 }
 
 /// Un nom devant ce qu'il règle. Rend où cela commence.
-fn named(ui: &Ui, palette: &Palette, text: &str, at: egui::Pos2) -> f32 {
+pub(super) fn named(ui: &Ui, palette: &Palette, text: &str, at: egui::Pos2) -> f32 {
     let width = named_width(ui, text);
     written(ui, text, strong(TEXT), palette.ink, at, vec2(width, SMALL_HEIGHT));
     at.x + width

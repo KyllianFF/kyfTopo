@@ -276,8 +276,12 @@ fn un_agregat_garde_son_identifiant_quand_un_cable_s_en_va() {
         let found = checked(document.with_aggregates(vec![group]).unwrap());
         found.into_iter().map(|finding| finding.id).collect::<Vec<_>>()
     };
-    assert_eq!(found(0..4), ["vlan:A/po1+B", "vlan:A/po1+B+l2"]);
-    assert_eq!(found(1..2), ["vlan:A/po1+B"]);
+    let all = found(0..4);
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|own| own.starts_with("vlan:A/po1+B+")), "{all:?}");
+    assert_eq!(found(1..2), all[..1]);
+    // Le premier corrigé, le second garde le sien.
+    assert_eq!(found(2..4), all[1..]);
 }
 
 /// Quatre câbles, le troisième tiré dans l'autre sens. `own` : les VLAN de chaque agrégat ; ceux des ports sont `ports`.
@@ -336,7 +340,7 @@ fn un_agregat_ne_fait_qu_un_point() {
         titles(&found),
         ["Câble « Po1 — 1/0 » : VLAN différents aux extrémités"]
     );
-    assert_eq!(found[0].id, "vlan:A/po1+B");
+    assert!(found[0].id.starts_with("vlan:A/po1+B+"), "{found:?}");
     // Les VLAN de l'agrégat remplacent ceux de ses ports, même s'il n'en a pas.
     assert!(grouped(["T 10", "T 10"], ["T 10", "T 20"], true).is_empty());
     assert!(grouped(["", ""], ["T 10", "T 20"], true).is_empty());

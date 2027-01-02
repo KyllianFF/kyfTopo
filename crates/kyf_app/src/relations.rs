@@ -5,8 +5,10 @@
 //! lecture seule, jusqu'à ce que l'écran les montre.
 //! Il restera alors à retirer `only_shown`, `unseen` et `NotYet::Relations`.
 
+use crate::note_texts;
 use kyf_format::{Access, NotYet, Opened};
 use kyf_model::Document;
+use std::sync::Arc;
 
 /// Ce fichier, en lecture seule s'il a des relations.
 pub fn only_shown(mut opened: Opened) -> Opened {
@@ -24,14 +26,15 @@ pub fn unseen(document: &Document) -> Option<String> {
     has.then(|| "Les relations entre équipements ne se montrent pas.".to_owned())
 }
 
-/// Ce qui manque à un dessin de cette page.
-pub fn left_out(document: &Document) -> Option<String> {
+/// Ce qui manque à un dessin de ces pages.
+pub fn left_out(pages: &[Arc<Document>]) -> Option<String> {
+    let has = |has: fn(&Document) -> bool| pages.iter().any(|page| has(page));
     let all = [
+        (has(note_texts::are_undrawn), note_texts::UNDRAWN),
         (
-            crate::note_texts::are_undrawn(document),
-            crate::note_texts::UNDRAWN,
+            has(|page| !page.relations().is_empty()),
+            "relations entre équipements",
         ),
-        (!document.relations().is_empty(), "relations entre équipements"),
     ];
     let all: Vec<&str> = all
         .iter()

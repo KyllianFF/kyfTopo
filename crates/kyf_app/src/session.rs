@@ -272,6 +272,7 @@ impl Session {
     /// La même, avec un plan qu'une autre montre peut-être aussi.
     fn with_plan(document: Arc<Document>, plan: Arc<Plan>, pages: Pages) -> Self {
         let version = plan.version();
+        let following = plan.following().cloned();
         Self {
             kept_as: Some(Arc::clone(&document)),
             document,
@@ -306,7 +307,7 @@ impl Session {
             plugged: None,
             named: Vec::new(),
             frame: None,
-            following: None,
+            following,
         }
     }
 
@@ -371,6 +372,11 @@ impl Session {
     /// Vrai si son fichier dit de cet agrégat une négociation que cette version ne connaît pas. Le document, lui, la dit non précisée.
     pub fn has_newer_negotiation(&self, bundle: &ObjectId) -> bool {
         !self.kept.unknown_negotiation(bundle).is_empty()
+    }
+
+    /// Vrai si son fichier a des réglages que cette version ne montre pas. Ses zones, ses notes, ses images et ses relations n'en sont pas.
+    pub fn has_unshown(&self) -> bool {
+        self.kept.has_unknown()
     }
 
     /// Son fichier contient maintenant ce document-là, qui n'est peut-être déjà plus le sien. `None` : il ne contient pas ce travail.

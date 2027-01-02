@@ -314,8 +314,8 @@ fn le_menu_se_suit_au_clavier() {
     window.run();
     key(&mut window, Key::Enter);
     assert!(is_shown(&window, MENU));
-    assert_eq!(focused(&window).as_deref(), Some(LINES[0]));
-    for name in &LINES[1..] {
+    assert_eq!(focused(&window).as_deref(), Some("Redresser…"));
+    for name in ["Ranger par rôle…"].iter().chain(&LINES) {
         key(&mut window, Key::ArrowDown);
         assert_eq!(focused(&window).as_deref(), Some(*name));
     }
@@ -347,7 +347,7 @@ fn dans_une_petite_fenetre_il_se_pose_en_bas() {
     );
     // La première flèche va à la première ligne : la croix vient en dernier.
     key(&mut window, Key::ArrowDown);
-    assert_eq!(focused(&window).as_deref(), Some(LINES[0]));
+    assert_eq!(focused(&window).as_deref(), Some("Redresser…"));
     press(&mut window, "Fermer");
     assert!(!is_shown(&window, MENU));
     show(&mut window);
@@ -372,7 +372,7 @@ fn dans_une_petite_fenetre_il_se_pose_en_bas() {
     key(&mut window, Key::Enter);
     window.run();
     assert!(is_shown(&window, MENU));
-    assert_eq!(focused(&window).as_deref(), Some(LINES[0]));
+    assert_eq!(focused(&window).as_deref(), Some("Redresser…"));
     key(&mut window, Key::Escape);
     assert_eq!(focused(&window).as_deref(), Some("Autres commandes du plan"));
 }

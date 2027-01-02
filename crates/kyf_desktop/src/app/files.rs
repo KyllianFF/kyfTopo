@@ -627,6 +627,7 @@ impl App {
 
     /// Le schéma que l'on regarde va peut-être changer : ce qui est en main est à lui. Un nom qui s'écrit est gardé.
     pub(super) fn leave_plan(&mut self, ctx: &Context) {
+        self.tidying.close();
         self.let_go();
         self.keep_typing(ctx);
         self.put_away();

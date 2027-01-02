@@ -15,6 +15,7 @@ pub(crate) mod notes;
 pub(crate) mod plan;
 pub(crate) mod random;
 pub(crate) mod secrets;
+pub(crate) mod sheets;
 
 use random::Random;
 
@@ -103,9 +104,9 @@ fn export(document: &Document, options: &Options) -> Export {
     write(document, &kyf_layout::layout(document), options).unwrap()
 }
 
-fn read_back(text: &str) -> drawio::Page {
+fn read_back(text: &str) -> drawio::OnePage {
     let import = drawio::read(text.as_bytes()).unwrap_or_else(|error| panic!("{error}\n{text}"));
-    let [page] = <[_; 1]>::try_from(import.pages).unwrap();
+    let [page] = <[_; 1]>::try_from(import.split()).unwrap();
     page
 }
 
@@ -406,7 +407,7 @@ pub(crate) fn check_read(
     document: &Document,
     options: &Options,
     report: &Report,
-    page: &drawio::Page,
+    page: &drawio::OnePage,
     is_moved: bool,
 ) {
     let shown = page.document.clone().with_labels(all_labels());
@@ -444,7 +445,12 @@ pub(crate) fn check_read(
     ];
     for note in page.report.notes() {
         let is_odd = note.reason == drawio::Reason::CableText && note.count == odd;
-        assert!(is_odd || sure.contains(&note.reason), "{name} : {note:?}");
+        // Une zone ne se relit pas encore de draw.io ni de Visio : chacune se dit.
+        let is_zone = note.reason == drawio::Reason::Zone && note.count == document.areas().len();
+        assert!(
+            is_odd || is_zone || sure.contains(&note.reason),
+            "{name} : {note:?}"
+        );
     }
     assert_eq!(shown.devices, before.devices.len());
     assert_eq!(shown.links, before.links.len());
@@ -456,12 +462,19 @@ pub(crate) fn check_read(
 }
 
 /// Ce que draw.io exige, et ce qui le ferait mal lire.
-fn check_syntax(name: &str, text: &str) {
+pub(crate) fn check_syntax(name: &str, text: &str) {
     let xml = roxmltree::Document::parse(text).unwrap_or_else(|error| panic!("{name} : {error}"));
     let file = xml.root_element();
     assert_eq!(file.tag_name().name(), "mxfile");
-    let path = ["diagram", "mxGraphModel", "root"];
-    let root = path.iter().fold(file, |node, wanted| {
+    for diagram in file.children().filter(roxmltree::Node::is_element) {
+        assert!(diagram.has_tag_name("diagram"));
+        check_diagram(name, diagram);
+    }
+}
+
+fn check_diagram(name: &str, diagram: roxmltree::Node) {
+    let path = ["mxGraphModel", "root"];
+    let root = path.iter().fold(diagram, |node, wanted| {
         let children: Vec<_> = node.children().filter(roxmltree::Node::is_element).collect();
         assert_eq!(children.len(), 1, "{name}");
         assert_eq!(children[0].tag_name().name(), *wanted);
@@ -587,7 +600,7 @@ fn un_dessin_draw_io_repris_se_reecrit() {
         include_str!("../../../../testdata/drawio/siege-compresse.drawio"),
         include_str!("../../../../testdata/drawio/rectangles.xml"),
     ] {
-        for page in drawio::read(source.as_bytes()).unwrap().pages {
+        for page in drawio::read(source.as_bytes()).unwrap().split() {
             let document = page.document.with_labels(all_labels());
             check(&page.name, &document, &Options::default());
         }

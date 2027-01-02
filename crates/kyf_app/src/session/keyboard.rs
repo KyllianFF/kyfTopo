@@ -10,6 +10,7 @@ use crate::focus::Target;
 use crate::texts;
 use kyf_model::{Device, ObjectId};
 use kyf_scene::{Item, MIN_ZOOM, Point, Rect, Shape, View};
+use std::collections::HashMap;
 
 /// Un objet que le clavier atteint.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,8 +42,8 @@ impl Session {
         self.current.as_ref()
     }
 
-    /// L'objet courant et ses deux voisins. On entre dans le plan par ce qui est choisi, sinon par le premier équipement à
-    /// l'écran, sinon par le tout premier objet.
+    /// L'objet courant et ses deux voisins. On entre dans le plan par ce qui est choisi, sinon par la première zone ou le premier
+    /// équipement à l'écran, dans l'ordre où l'on lit, sinon par le tout premier objet.
     pub fn spots(&self) -> Spots {
         self.stops(false)
     }
@@ -64,14 +65,10 @@ impl Session {
             let entry = self.selection.first().and_then(|id| self.place_in_order(id));
             let entry = entry.or_else(|| {
                 order.iter().position(|target| match target {
-                    Target::Device(_) => self
+                    Target::Device(_) | Target::Area(_) if stops(&target) => self
                         .place_of(*target)
                         .is_some_and(|place| screen.intersects(&place)),
-                    Target::Cable(_)
-                    | Target::Cables(_)
-                    | Target::Exit(_)
-                    | Target::Area(_)
-                    | Target::Note(_) => false,
+                    _ => false,
                 })
             });
             let first = order[entry.unwrap_or(0).min(order.len())..].iter();
@@ -94,8 +91,8 @@ impl Session {
         }
     }
 
-    /// Tout ce qu'un lecteur d'écran trouve sur le plan, dans l'ordre où l'on lit : les arrêts de Tab, que désigne `true`, et tous
-    /// les autres équipements à l'écran.
+    /// Tout ce qu'un lecteur d'écran trouve sur le plan, dans l'ordre où l'on lit : les arrêts de Tab, que désigne `true`, et toutes
+    /// les autres zones et tous les autres équipements à l'écran.
     pub fn in_sight(&self, stops: Spots) -> Vec<(Spot, bool)> {
         let screen = Rect::from_points(Point::default(), self.size);
         let mut stops: Vec<Spot> = [stops.previous, stops.current, stops.next]
@@ -103,6 +100,9 @@ impl Session {
             .flatten()
             .collect();
         let mut all = Vec::new();
+        // Comptés une fois pour toutes les zones.
+        let areas = self.sheet.areas().iter().map(|area| &area.id);
+        let held: HashMap<&ObjectId, usize> = areas.zip(kyf_edit::held(&self.sheet)).collect();
         for target in &self.plan.order {
             let shown = self.plan.document();
             let id = match target {
@@ -120,7 +120,7 @@ impl Session {
                     .place_of(*target)
                     .is_some_and(|place| screen.intersects(&place))
             {
-                all.extend(self.spot(*target).map(|spot| (spot, false)));
+                all.extend(self.spot_among(*target, &held).map(|spot| (spot, false)));
             }
         }
         // Le plan ne montre pas encore celui qui vient d'arriver.
@@ -309,8 +309,9 @@ impl Session {
             return Some(texts::spoken_device(device, chosen));
         }
         if let Some(area) = self.area(id) {
-            let inside = self.inside(std::slice::from_ref(id));
-            return Some(area_texts::spoken(area, &self.sheet, &inside, chosen));
+            let devices = self.sheet.devices().iter();
+            let held = devices.filter(|device| area.holds(device.position)).count();
+            return Some(area_texts::spoken(area, held, chosen));
         }
         if let Some(note) = self.note(id) {
             return Some(self.spoken_note(note, chosen));
@@ -359,9 +360,17 @@ impl Session {
 
     /// `None` si l'objet n'est plus dans le document.
     fn spot(&self, target: Target) -> Option<Spot> {
+        self.spot_among(target, &HashMap::new())
+    }
+
+    /// La même chose. `held` : ce que contiennent les zones, si c'est déjà compté.
+    fn spot_among(&self, target: Target, held: &HashMap<&ObjectId, usize>) -> Option<Spot> {
         let id = self.objects(target).into_iter().next()?;
         let chosen = self.is_selected(&id);
-        let name = self.spoken(&id, chosen)?;
+        let name = match (held.get(&id), self.area(&id)) {
+            (Some(held), Some(area)) => area_texts::spoken(area, *held, chosen),
+            _ => self.spoken(&id, chosen)?,
+        };
         Some(Spot {
             name,
             chosen,

@@ -4,7 +4,7 @@ use crate::{Bench, device, document, id, ids, trio};
 use kyf_app::area_texts;
 use kyf_app::focus::{Mark, Target};
 use kyf_app::session::Session;
-use kyf_app::session::{Handle, Refused};
+use kyf_app::session::{Handle, Insets, Refused};
 use kyf_app::shortcuts::{Action, Arrow, Key, Mods};
 use kyf_app::texts;
 use kyf_app::tools::{Button, Cursor, Effect, Input, ORDINARY, Tools};
@@ -656,4 +656,84 @@ fn un_fichier_de_plusieurs_pages_avec_des_zones_se_modifie() {
     assert_eq!(document, session.document());
     let count = |page: usize| session.shared().on_page(page).areas().len();
     assert_eq!([count(0), count(1)], [2, 3]);
+}
+
+#[test]
+fn une_zone_etroite_garde_sa_largeur_quand_sa_hauteur_change() {
+    let narrow = area("fin", (0.0, 0.0), (12.0, 200.0));
+    let own = document(Vec::new(), Vec::new()).with_areas(vec![narrow]).unwrap();
+    let mut bench = bench(own);
+    bench.select("fin");
+    sweep(&mut bench, (0.0, 100.0), (0.0, 150.0));
+    assert_eq!(place(&bench, "fin"), (0.0, 30.0, 12.0, 260.0));
+    bench.arrow(Mods::CTRL, Arrow::Down);
+    let (x, _, width, height) = place(&bench, "fin");
+    assert_eq!((x, width), (0.0, 12.0));
+    assert!(height > 260.0);
+}
+
+/// Tab entre dans le plan par où l'on commence à lire, et Maj+Tab refait le chemin à l'envers.
+#[test]
+fn tab_entre_par_les_zones_puis_va_aux_equipements() {
+    let mut bench = bench(rooms());
+    let spots = bench.session.spots();
+    let read = bench.session.in_sight(spots);
+    let read: Vec<ObjectId> = read.into_iter().map(|(spot, _)| spot.id).collect();
+    let is_area = |id: &ObjectId| bench.session.area(id).is_some();
+    let areas = read.iter().take_while(|id| is_area(id)).count();
+    assert!(areas > 0 && read[areas..].iter().all(|id| !is_area(id)));
+    // Un câble à la main ne va qu'aux équipements.
+    let held = bench.session.stops(true).current.unwrap();
+    assert_eq!(held.id, read[areas]);
+    let mut met = Vec::new();
+    let mut spot = bench.session.spots().current;
+    while let Some(here) = spot {
+        bench.session.go_to(Some(&here.id), Insets::default());
+        met.push(here.id);
+        spot = bench.session.spots().next;
+    }
+    assert_eq!(met[..read.len()], read);
+    let mut back = vec![met[met.len() - 1].clone()];
+    while let Some(here) = bench.session.spots().previous {
+        bench.session.go_to(Some(&here.id), Insets::default());
+        back.push(here.id);
+    }
+    back.reverse();
+    assert_eq!(back, met);
+}
+
+/// Ce que lit le lecteur d'écran ne coûte pas un parcours du schéma par zone, et compte comme pour une seule.
+#[test]
+fn cinq_mille_zones_se_disent_sans_attendre() {
+    let areas = (0..5000).map(|rank| {
+        let side = 100.0 + f64::from(rank);
+        area(&format!("z{rank}"), (f64::from(rank % 7), 0.0), (side, side))
+    });
+    let devices = (0..5000).map(|rank| {
+        let (x, y) = (f64::from(rank % 100) * 50.0, f64::from(rank / 100) * 50.0);
+        device(&format!("d{rank}"), x - 2_500.0, y - 1_250.0)
+    });
+    let own = document(devices.collect(), Vec::new());
+    let bench = bench(own.with_areas(areas.collect()).unwrap());
+    let start = std::time::Instant::now();
+    let read = bench.session.in_sight(bench.session.spots());
+    let spent = start.elapsed();
+    println!("5 000 zones dites : {spent:?}");
+    let areas = read
+        .iter()
+        .filter(|(spot, _)| bench.session.area(&spot.id).is_some());
+    let areas: Vec<_> = areas.collect();
+    assert_eq!(areas.len(), 5000);
+    for (spot, _) in areas.iter().step_by(97) {
+        let inside = bench.session.inside(std::slice::from_ref(&spot.id));
+        let inside = inside
+            .iter()
+            .filter(|id| bench.session.sheet().rank(id).is_some());
+        let count = inside.count();
+        let said = spot.name.split(", ").nth(2).unwrap();
+        let said: String = said.chars().filter(char::is_ascii_digit).collect();
+        assert_eq!(said.parse::<usize>().unwrap_or(0), count, "{}", spot.name);
+        assert_eq!(bench.session.name(&spot.id).as_ref(), Some(&spot.name));
+    }
+    assert!(spent.as_millis() < 1_500, "{spent:?}");
 }

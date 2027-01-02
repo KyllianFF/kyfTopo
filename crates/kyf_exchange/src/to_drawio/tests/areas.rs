@@ -115,7 +115,8 @@ fn une_zone_relue_n_est_pas_un_equipement_et_cela_se_dit() {
     let bytes = to_visio::write(&document, &layout, &Options::default())
         .unwrap()
         .bytes;
-    let pages = [read_back(&text), visio::read(&bytes).unwrap().pages.remove(0)];
+    let [visio] = <[_; 1]>::try_from(visio::read(&bytes).unwrap().split()).unwrap();
+    let pages = [read_back(&text), visio];
     for (page, names) in pages
         .iter()
         .zip([["Site de Lyrane", "Salle <serveurs> & co", ""], [""; 3]])
@@ -184,4 +185,84 @@ fn cinq_mille_zones_s_ecrivent() {
     let layout = kyf_layout::layout(&document);
     assert!(to_visio::write(&document, &layout, &Options::default()).is_ok());
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+/// Trois pages, un équipement et deux zones sur chacune, et un câble de la première à la deuxième.
+pub(crate) fn zoned_pages() -> Document {
+    let mut areas = Vec::new();
+    let mut devices = Vec::new();
+    for page in ["p1", "p2", "p3"] {
+        // La petite d'abord : l'ordre du schéma n'est pas celui du dessin.
+        for (name, width) in [("Salle", 300.0), ("Site", 700.0)] {
+            let size = Extent { width, height: 300.0 };
+            let mut area = Area::new(id(&format!("{name}-{page}")), at(0.0), size);
+            (area.name, area.page) = (format!("{name} de {page}"), Some(id(page)));
+            areas.push(area);
+        }
+        devices.push(Device {
+            page: Some(id(page)),
+            ..Device::new(id(&format!("sw-{page}")), "switch", format!("SW-{page}"), at(0.0))
+        });
+    }
+    let link = Link {
+        page: Some(id("p1")),
+        ..Link::new(id("l"), id("sw-p1"), id("sw-p2"), Medium::Copper)
+    };
+    let pages = ["p1", "p2", "p3"].map(|own| kyf_model::Page {
+        id: id(own),
+        name: format!("Page {own}"),
+    });
+    Document::paged("Zones", pages.into(), devices, vec![link])
+        .and_then(|own| own.with_areas(areas))
+        .unwrap()
+}
+
+/// Ce que dit une page de `zoned_pages` : dans quel ordre viennent ses formes, et ses deux zones seulement.
+pub(crate) fn check_order(page: &str, body: &str, marks: &[(&str, char)], expected: &str) {
+    let all = marks
+        .iter()
+        .flat_map(|(mark, sign)| body.match_indices(mark).map(|(place, _)| (place, *sign)));
+    let mut all: Vec<(usize, char)> = all.collect();
+    all.sort_unstable();
+    let order: String = all.into_iter().map(|(_, sign)| sign).collect();
+    assert_eq!(order, expected, "{page}");
+    for other in ["p1", "p2", "p3"] {
+        let places = ["Site", "Salle"].map(|kind| body.rfind(&format!("{kind} de {other}")));
+        assert_eq!(
+            places.map(|place| place.is_some()),
+            [other == page; 2],
+            "{page}, {other}"
+        );
+        // La grande est dessous.
+        assert!(other != page || places[0] < places[1], "{page}");
+    }
+}
+
+#[test]
+fn chaque_page_a_ses_zones_dessous_et_dans_l_ordre() {
+    let document = zoned_pages();
+    let ready = sheets::Ready::of(&document, &[0, 1, 2]);
+    let text = write_pages(&ready.sheets(), sheets::LOOK).unwrap().text;
+    let bodies: Vec<&str> = text.split("<diagram ").skip(1).collect();
+    assert_eq!(bodies.len(), 3);
+    // Deux cadres, leurs titres, le trait et le cadre du renvoi, puis l'équipement.
+    let marks = [
+        ("decor=\"zone\"", 'z'),
+        ("decor=\"titre\"", 't'),
+        ("decor=\"renvoi\"", 'r'),
+        ("id=\"d1\"", 'd'),
+    ];
+    for ((page, body), expected) in ["p1", "p2", "p3"]
+        .into_iter()
+        .zip(bodies)
+        .zip(["zzttrrd", "zzttrrd", "zzttd"])
+    {
+        check_order(page, body, &marks, expected);
+        let frames = cells(&text)
+            .into_iter()
+            .filter(|(id, ..)| ["z1", "z2"].contains(&id.as_str()));
+        let places: Vec<[f64; 4]> = frames.map(|(.., place)| place).collect();
+        let pair = [[-350.0, -150.0, 700.0, 300.0], [-150.0, -150.0, 300.0, 300.0]];
+        assert_eq!(places, [pair, pair, pair].concat());
+    }
 }

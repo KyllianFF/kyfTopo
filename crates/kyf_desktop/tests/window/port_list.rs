@@ -34,7 +34,7 @@ fn port(window: &Window, name: &str) -> Interface {
     own.into_iter().find(|port| port.name == name).unwrap()
 }
 
-fn vlans(window: &Window, name: &str) -> (Option<PortMode>, String, String) {
+pub(crate) fn vlans(window: &Window, name: &str) -> (Option<PortMode>, String, String) {
     let Some(own) = port(window, name).vlans else {
         return (None, String::new(), String::new());
     };
@@ -78,7 +78,7 @@ fn press_at(window: &mut Window, place: egui::Pos2) {
 }
 
 /// Déplie ce port, d'un clic sur son nom.
-fn unfold(window: &mut Window, name: &str) {
+pub(crate) fn unfold(window: &mut Window, name: &str) {
     bring(window, name);
     let row = row(window, name);
     press_at(window, row.left_center() + vec2(50.0, 0.0));
@@ -302,7 +302,7 @@ fn un_port_se_regle_et_chaque_geste_s_annule_d_un_coup() {
     assert!(!port(&window, "1/6").disabled);
 }
 
-/// Écrire des VLAN tagués sur un port en accès le passe en trunk, et c'est dit.
+/// Écrire un VLAN sur un port sans réglage le passe en accès, et des VLAN tagués en trunk : c'est dit.
 #[test]
 fn des_vlan_tagues_passent_le_port_en_trunk_et_c_est_dit() {
     let mut window = wide();
@@ -316,13 +316,18 @@ fn des_vlan_tagues_passent_le_port_en_trunk_et_c_est_dit() {
         vlans(&window, "1/6"),
         (Some(PortMode::Access), "10".into(), String::new())
     );
-    assert_eq!(focused(&window).as_deref(), Some(TAGGED));
+    assert!(message(&window).contains("passe en accès"));
+    // Le port n'a plus qu'un VLAN : à côté vient celui du téléphone.
+    assert_eq!(focused(&window).as_deref(), Some("VLAN voix"));
+    assert!(!has_field(&window, TAGGED));
+    undo(&mut window);
+    enter(&mut window, TAGGED);
     retype(&mut window, "20");
     key(&mut window, Key::Enter);
     settle(&mut window);
     assert_eq!(
         vlans(&window, "1/6"),
-        (Some(PortMode::Trunk), "10".into(), "20".into())
+        (Some(PortMode::Trunk), String::new(), "20".into())
     );
     assert!(
         message(&window).contains("passe en trunk"),
@@ -694,7 +699,7 @@ fn typed_for_two(button: &str, text: &str) -> Window {
     window
 }
 
-fn has_field(window: &Window, name: &str) -> bool {
+pub(crate) fn has_field(window: &Window, name: &str) -> bool {
     window.query_by_role_and_label(Role::TextInput, name).is_some()
 }
 
@@ -719,7 +724,7 @@ fn changer_le_choix_garde_la_saisie_sans_rien_ecrire() {
                 key(&mut window, Key::Enter);
                 settle(&mut window);
             } else {
-                press(&mut window, "Appliquer");
+                press(&mut window, "Régler");
             }
             assert_eq!(untagged(&window), written, "{name}");
             assert!(!has_field(&window, ACCESS), "{name}");
@@ -730,7 +735,7 @@ fn changer_le_choix_garde_la_saisie_sans_rien_ecrire() {
     }
     // Un texte refusé reste aussi, et vaut encore une fois corrigé.
     let mut window = typed_for_two("Accès VLAN…", "abc");
-    press(&mut window, "Appliquer");
+    press(&mut window, "Régler");
     assert!(shown(&window, "« abc » n'est pas un numéro de VLAN."));
     assert_eq!(focused(&window).as_deref(), Some(ACCESS));
     check(&mut window, "1/7");
@@ -830,7 +835,7 @@ fn un_reglage_perdu_sans_le_vouloir_se_dit() {
         ("Trunk", |window| press(window, "Trunk…"), false),
         ("Annuler", |window| press(window, "Annuler"), false),
         ("fermeture", ask_to_close, false),
-        ("valider", |window| press(window, "Appliquer"), false),
+        ("valider", |window| press(window, "Régler"), false),
     ];
     for (name, act, is_said) in cases {
         // Le clavier dans le champ, puis ailleurs : la saisie attend alors sous les ports.
@@ -864,7 +869,7 @@ fn un_reglage_perdu_sans_le_vouloir_se_dit() {
 /// Un champ blanc n'efface pas les VLAN de tous les ports choisis.
 #[test]
 fn un_champ_blanc_ne_change_aucun_port() {
-    for (button, name) in [("Accès VLAN…", ACCESS), ("Trunk…", TRUNK)] {
+    for (button, name, apply) in [("Accès VLAN…", ACCESS, "Régler"), ("Trunk…", TRUNK, "Appliquer")] {
         for text in ["", " ", "   "] {
             let mut window = wide();
             ports(&mut window, "SW-Core");
@@ -878,7 +883,7 @@ fn un_champ_blanc_ne_change_aucun_port() {
             settle(&mut window);
             assert_eq!(back(&window), start, "{name} {text:?}");
             assert!(has_field(&window, name), "{name} {text:?}");
-            press(&mut window, "Appliquer");
+            press(&mut window, apply);
             assert_eq!(back(&window), start, "{name} {text:?}");
         }
     }

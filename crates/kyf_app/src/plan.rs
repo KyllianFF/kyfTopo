@@ -6,7 +6,8 @@
 use crate::focus::{Target, Ties};
 use crate::following::{Passing, Shown};
 use crate::index::SpatialIndex;
-use kyf_layout::{Hints, Labels, Shortcuts, Texts};
+use kyf_layout::tiers::{self, Fault, Flaws, Written};
+use kyf_layout::{Hints, Labels, Layout, Shortcuts, Texts};
 use kyf_model::{DeviceSize, Document, ObjectId, fold};
 use kyf_scene::{Item, Scene, Shape};
 use std::collections::HashMap;
@@ -73,6 +74,11 @@ impl Plan {
             Some(memory) => kyf_layout::layout_after(&document, memory),
             None => kyf_layout::layout(&document),
         };
+        Self::drawn(version, document, texts, layout)
+    }
+
+    /// Le plan de ce tracé.
+    fn drawn(version: Version, document: Arc<Document>, texts: &Texts, layout: Layout) -> Self {
         let memory = Hints::new(&document, &layout);
         let bundles = Ties::bundles(&document, &layout);
         let drawing = layout.write(&document, texts);
@@ -319,11 +325,32 @@ impl Draft {
 
     /// Le calcul : quelques dizaines de millisecondes pour 2 000 équipements. Le résultat se rend à la session.
     pub fn compute(self) -> Plan {
+        let layout = kyf_layout::layout_after(&self.document, &self.memory);
+        self.drawn(layout)
+    }
+
+    /// Le calcul, et ce qui gêne la lecture de ce plan à 100 %.
+    pub(crate) fn measure(self) -> (Plan, Flaws, Vec<Fault>) {
+        let layout = kyf_layout::layout_after(&self.document, &self.memory);
+        let document = Arc::clone(&self.document);
+        let plan = self.drawn(layout.clone());
+        let labels = plan.labels();
+        let written = Written::new(&labels, &plan.scene);
+        let (mut flaws, faults) = tiers::examine(&document, &layout, written, 1.0);
+        if !document.areas().is_empty() {
+            let occupied = tiers::occupied(&document, &labels, &plan.scene);
+            flaws.spilled = tiers::spills(&document, &occupied);
+        }
+        drop(labels);
+        (plan, flaws, faults)
+    }
+
+    fn drawn(self, layout: Layout) -> Plan {
         let texts = Texts {
             signs: self.following.as_ref().map(|own| Arc::clone(own.signs())),
             ..Texts::of(&self.document)
         };
-        let mut plan = Plan::new(self.version, self.document, &texts, Some(&self.memory));
+        let mut plan = Plan::drawn(self.version, self.document, &texts, layout);
         plan.following = self.following.map(|own| Shown::new(own, &plan.ties));
         plan.halts = halts(&plan.scene);
         plan

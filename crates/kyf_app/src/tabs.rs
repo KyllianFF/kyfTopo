@@ -30,6 +30,7 @@ use crate::plan::Version;
 use crate::session::Session;
 use crate::settings::NewLook;
 use kyf_edit::MAX_WEIGHT;
+use kyf_format::Access;
 use kyf_model::{Cabling, Document};
 use kyf_storage::{Cause, Erased, Fingerprint, Secrecy, Step, StorageError, Weight, safe_stem};
 use std::collections::{HashSet, VecDeque};
@@ -209,12 +210,12 @@ pub enum Notice {
     ClosedUnsaved(String, Failure),
     /// Le fichier s'ouvre, mais un onglet fermé garde un travail qui n'y est pas : [`Tabs::reopen`] le rend.
     Waiting(String),
+    /// Le fichier qui s'ouvre a des réglages que cette version ne montre pas. Dit une fois par ouverture ; rien ne l'attend.
+    Unshown,
     /// Revenu, sans fichier.
     Back(String),
     /// Un dessin d'un autre programme est devenu ce schéma.
     Imported(String),
-    /// Un dessin est devenu autant de schémas.
-    AllImported(usize),
     /// Une demande a échoué ; rien n'a changé.
     Failed(String, Failure),
     /// Windows refuse encore d'écrire, alors que l'utilisateur vient de le demander.
@@ -634,31 +635,18 @@ impl Tabs {
         self.add_work(spare.session, &title, spare.secrecy, now)
     }
 
-    /// Des schémas lus dans un dessin, chacun dans son onglet et sans fichier. Le premier se voit ; un schéma vide intact, si c'est lui que
-    /// l'on regarde, leur laisse sa place.
+    /// Un schéma lu dans un dessin, dans son onglet et sans fichier. Il se voit tout de suite ; un schéma vide intact, si c'est lui que l'on
+    /// regarde, lui laisse sa place.
     pub fn import(&mut self, kept: Kept, now: Duration) {
-        let count = kept.schemas.len();
-        if count == 0 {
-            return;
-        }
         let rank = self.make_room();
-        let mut first = None;
-        for (place, (title, mut session)) in kept.schemas.into_iter().enumerate() {
-            session.set_kept(None);
-            let work = Work::start();
-            let title = self.unique(&title);
-            let keeping = Keeping::loose(work, title.clone(), &session, kept.secrecy, now);
-            self.insert(rank + place, Tab::new(session, keeping));
-            first = first.or(Some((work, title)));
-        }
-        let Some((work, title)) = first else { return };
+        let mut session = *kept.session;
+        session.set_kept(None);
+        let work = Work::start();
+        let title = self.unique(&kept.title);
+        let keeping = Keeping::loose(work, title.clone(), &session, kept.secrecy, now);
+        self.insert(rank, Tab::new(session, keeping));
         self.show(work, now);
-        let notice = if count == 1 {
-            Notice::Imported(title)
-        } else {
-            Notice::AllImported(count)
-        };
-        self.events.push_back(Event::Said(work, notice));
+        self.events.push_back(Event::Said(work, Notice::Imported(title)));
     }
 
     /// Un travail qui n'est dans aucun fichier : sa copie de reprise s'écrit tout de suite.
@@ -1391,8 +1379,13 @@ impl Tabs {
                 keeping.show_file(session.saving());
                 let place = keeping.path().map(Path::to_owned);
                 let print = keeping.known().map(ToOwned::to_owned);
+                // En lecture seule à cause de ce qu'il contient, son bandeau le dit déjà.
+                let has_unshown = session.has_unshown() && *session.access() == Access::Write;
                 self.add_tab(Tab::new(session, keeping));
                 self.announce(work, place.as_deref());
+                if has_unshown {
+                    self.say(work, Notice::Unshown);
+                }
                 // D'abord dans la liste : c'est là que l'autre ligne lui laisse son épingle.
                 self.follow(work, now);
                 if let (Some(home::From::Sought(id)), Some(place)) = (from, &place) {

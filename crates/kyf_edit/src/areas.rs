@@ -86,6 +86,57 @@ pub fn inside(document: &Document, objects: &[ObjectId]) -> Vec<ObjectId> {
     held.map(|(id, ..)| id.clone()).collect()
 }
 
+/// Combien d'équipements contient chaque zone, dans l'ordre du document : le même compte que [`inside`], pour toutes d'un coup, sans
+/// parcourir les équipements à chaque zone.
+pub fn held(document: &Document) -> Vec<usize> {
+    let areas = document.areas();
+    if areas.is_empty() {
+        return Vec::new();
+    }
+    let mut devices: Vec<Position> = document.devices().iter().map(|one| one.position).collect();
+    devices.sort_by(|one, other| one.x.total_cmp(&other.x));
+    let mut heights: Vec<f64> = devices.iter().map(|one| one.y).collect();
+    heights.sort_by(f64::total_cmp);
+    // Ce qui est avant la gauche d'une zone se retire de ce qui est avant sa droite.
+    let mut edges = Vec::with_capacity(2 * areas.len());
+    let mut rows = Vec::with_capacity(areas.len());
+    for (rank, area) in areas.iter().enumerate() {
+        let (at, half) = (area.position, area.size.width / 2.0);
+        edges.push((devices.partition_point(|one| one.x - at.x < -half), rank, false));
+        edges.push((devices.partition_point(|one| one.x - at.x <= half), rank, true));
+        let half = area.size.height / 2.0;
+        let above = heights.partition_point(|y| y - at.y < -half);
+        rows.push((above, heights.partition_point(|y| y - at.y <= half)));
+    }
+    edges.sort_unstable();
+    // Les équipements déjà passés, comptés par hauteur : un arbre de Fenwick.
+    let mut tree = vec![0_usize; heights.len() + 1];
+    let before = |tree: &[usize], mut row: usize| {
+        let mut sum = 0;
+        while row > 0 {
+            sum += tree[row];
+            row &= row - 1;
+        }
+        sum
+    };
+    let (mut passed, mut counts) = (0, vec![0; areas.len()]);
+    for (edge, rank, is_right) in edges {
+        while passed < edge {
+            let mut row = heights.partition_point(|y| *y < devices[passed].y) + 1;
+            while row < tree.len() {
+                tree[row] += 1;
+                row += row.isolate_lowest_one();
+            }
+            passed += 1;
+        }
+        let (above, below) = rows[rank];
+        let found = before(&tree, below) - before(&tree, above);
+        // La gauche d'une zone passe toujours avant sa droite.
+        counts[rank] = if is_right { found - counts[rank] } else { found };
+    }
+    counts
+}
+
 /// La taille d'une note qui n'en dit pas, à peu près : une ligne.
 const NOTE: Extent = Extent {
     width: NOTE_WIDTH,
@@ -119,7 +170,11 @@ pub(crate) fn plan(
             size,
         } => {
             shift::readable(*at)?;
-            let (name, size) = (named(name)?, bounded(*size)?);
+            let least = Extent {
+                width: SMALLEST_AREA,
+                height: SMALLEST_AREA,
+            };
+            let (name, size) = (named(name)?, bounded(*size, least)?);
             add::room(document, &[(Counted::Areas, 1)])?;
             let area = Area {
                 kind: *kind,
@@ -145,7 +200,7 @@ pub(crate) fn plan(
         AreaCommand::Place { area, at, size } => {
             shift::readable(*at)?;
             let (rank, before) = find(document, area)?;
-            let size = bounded(*size)?;
+            let size = bounded(*size, before.size)?;
             if before.locked {
                 return Ok(Transaction::default());
             }
@@ -217,15 +272,24 @@ fn named(name: &str) -> Result<String, Refusal> {
     Ok(name)
 }
 
-/// La taille ramenée à ses bornes, au millionième, comme une place.
-fn bounded(size: Extent) -> Result<Extent, Refusal> {
+/// La taille ramenée à ses bornes, au millionième, comme une place. Un côté de `before` reste tel quel s'il ne change pas, et garde le droit
+/// d'être aussi petit qu'il est.
+fn bounded(size: Extent, before: Extent) -> Result<Extent, Refusal> {
     if !(size.width.is_finite() && size.height.is_finite()) {
         return Err(Refusal::InvalidShift);
     }
-    let side = |side: f64| (side.clamp(SMALLEST_AREA, MAX_SIDE) * 1e6).round() / 1e6;
+    let side = |side: f64, before: f64| {
+        let least = SMALLEST_AREA.min(before);
+        let rounded = (side.clamp(least, MAX_SIDE) * 1e6).round() / 1e6;
+        if (rounded - before).abs() < 1e-6 {
+            before
+        } else {
+            rounded
+        }
+    };
     Ok(Extent {
-        width: side(size.width),
-        height: side(size.height),
+        width: side(size.width, before.width),
+        height: side(size.height, before.height),
     })
 }
 

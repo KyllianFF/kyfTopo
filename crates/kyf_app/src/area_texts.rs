@@ -175,8 +175,7 @@ pub fn is_locked(area: &Area) -> Notice {
 }
 
 /// Une zone, telle que la dit le lecteur d'écran : « Salle serveurs, salle, 3 équipements, verrouillée, choisie ».
-pub(crate) fn spoken(area: &Area, document: &Document, inside: &[ObjectId], chosen: bool) -> String {
-    let devices = inside.iter().filter(|id| document.rank(id).is_some()).count();
+pub(crate) fn spoken(area: &Area, devices: usize, chosen: bool) -> String {
     let devices = match devices {
         0 => "vide".to_owned(),
         1 => "1 équipement".to_owned(),

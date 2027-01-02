@@ -880,11 +880,12 @@ const OURS: [&str; 11] = [
 ];
 
 /// Les décors que kyfTopo écrit.
-const DECORS: [&str; 8] = [
+const DECORS: [&str; 9] = [
     "fond",
     "etiquette",
     "cercle",
     "brin",
+    "renvoi",
     "zone",
     "titre",
     "note",

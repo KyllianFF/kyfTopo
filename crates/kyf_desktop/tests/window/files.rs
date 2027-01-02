@@ -2906,7 +2906,14 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 28] = [
+        let scenes: [(&str, Act); 29] = [
+            ("29-pas-montre", |bench| {
+                let path = bench.folder.at("Reseau.kyftopo");
+                let network = include_bytes!("../../../../testdata/format/format-1-reseau-a-venir.kyftopo");
+                std::fs::write(&path, network).unwrap();
+                bench.open(&[&path]);
+                bench.until("la phrase", |window| message(window).contains("Ils sont gardés."));
+            }),
             ("01-onglets", three),
             ("02-enregistre", |bench| {
                 three(bench);
@@ -3357,4 +3364,16 @@ fn l_etat_du_fichier_se_lit_en_entier() {
         let open = bench.window.get_by_label("Ouvrir…").rect();
         assert!(row.bottom() <= open.top(), "{size:?} {row:?} {open:?}");
     }
+}
+
+/// Un fichier qui a des réglages que cette version ne montre pas s'ouvre, le dit une fois, et se modifie.
+#[test]
+fn des_reglages_que_l_on_ne_montre_pas_se_disent() {
+    let network = include_bytes!("../../../../testdata/format/format-1-reseau-a-venir.kyftopo");
+    let mut bench = Bench::new();
+    let path = bench.folder.at("Reseau.kyftopo");
+    std::fs::write(&path, network).unwrap();
+    bench.open(&[&path]);
+    bench.until("la phrase", |window| message(window).contains("Ils sont gardés."));
+    bench.change();
 }

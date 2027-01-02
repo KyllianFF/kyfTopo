@@ -14,17 +14,20 @@ mod detail;
 mod device;
 mod history;
 mod ids;
+mod ignore;
 mod notes;
 mod pages;
 mod paste;
+mod place;
 mod port;
 mod ports;
 mod rename;
 mod setting;
 mod shift;
 mod view;
+mod voice;
 
-pub use areas::{AreaCommand, AreaSetting, SMALLEST_AREA, inside, surface};
+pub use areas::{AreaCommand, AreaSetting, SMALLEST_AREA, held, inside, surface};
 pub use arrange::{Arrange, side};
 pub use attach::{Junction, junction};
 pub use bundle::{
@@ -46,9 +49,9 @@ pub use ports::{
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Color, Criticality, Device, DeviceSize, Document, LabelSettings, Lacp, MAX_AREA_NAME,
-    MAX_MEMBERS, MAX_NAME, MAX_NOTE, MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch,
-    PortMode, Position, Speed, Status, VlanId, VlanList,
+    CableShape, Color, Criticality, Device, DeviceSize, Document, Extent, Ignored, LabelSettings, Lacp,
+    MAX_AREA_NAME, MAX_IGNORED, MAX_MEMBERS, MAX_NAME, MAX_NOTE, MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_VLANS,
+    Medium, ObjectId, Patch, PortMode, Position, Speed, Status, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -72,6 +75,19 @@ pub enum Command {
         objects: Vec<ObjectId>,
         /// Comment.
         how: Arrange,
+    },
+    /// Pose des équipements à des places déjà calculées, sur une seule page : rien ne bouge ailleurs. Un verrouillé reste où il est, et une
+    /// zone suit ce qu'elle contient. Un câble plié à la main suit si ses deux bouts bougent d'autant ; sinon il se retrace, et le compte
+    /// rendu le compte.
+    Place {
+        /// La page ; `None` : la première.
+        page: Option<ObjectId>,
+        /// La nouvelle place de chacun. Hors du plan, elle est ramenée au bord.
+        places: Vec<(ObjectId, Position)>,
+        /// Le milieu et les côtés de zones de cette page, déjà calculés. Une verrouillée reste ; les autres suivent ce qu'elles contiennent.
+        areas: Vec<(ObjectId, Position, Extent)>,
+        /// La forme des câbles du plan, changée du même pas ; `None` : elle reste.
+        shape: Option<CableShape>,
     },
     /// Retire des équipements, avec leurs câbles et leurs agrégats, des câbles, des zones et des notes. Ce qui est verrouillé reste, ce que
     /// contenait une zone aussi.
@@ -246,6 +262,13 @@ pub enum Command {
         /// Le réglage.
         setting: VlanSetting,
     },
+    /// Le VLAN voix de ports, chacun de son équipement, d'un seul pas. Leur mode ne change pas.
+    SetVoice {
+        /// L'équipement et son port.
+        ends: Vec<(ObjectId, ObjectId)>,
+        /// Le VLAN ; `None` : aucun.
+        voice: Option<VlanId>,
+    },
     /// Réunit des ports en agrégat, à un bout ou à plusieurs, d'un seul pas. Leurs câbles restent. L'agrégat prend les VLAN du premier
     /// de ses ports qui en a, et ils n'en gardent aucun.
     Bundle {
@@ -286,6 +309,8 @@ pub enum Command {
     Notes(NoteCommand),
     /// Règle le plan entier, d'un seul pas.
     SetView(ViewSetting),
+    /// Remplace les points de la revue que l'on ne veut plus voir.
+    SetIgnored(Vec<Ignored>),
     /// Ajoute, range ou retire des pages, ou ce qu'elles montrent.
     Pages(PageCommand),
 }
@@ -379,6 +404,25 @@ pub enum VlanSetting {
     Untagged(Option<VlanId>),
     /// Les VLAN tagués seuls. Un port sans réglage, ou en accès, passe en trunk : sinon ils ne compteraient pas.
     Tagged(Option<VlanList>),
+    /// Le VLAN voix seul. Il ne compte qu'en accès ; le mode ne change pas.
+    Voice(Option<VlanId>),
+    /// En accès, avec l'un de ces VLAN ou les deux. Avec la voix seule, chacun garde son mode, comme [`Self::Voice`].
+    AccessWith {
+        /// Celui du port.
+        untagged: VlanChoice,
+        /// Celui du téléphone.
+        voice: VlanChoice,
+    },
+}
+
+/// Ce que devient un VLAN.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VlanChoice {
+    /// Il reste.
+    #[default]
+    Kept,
+    /// Il devient celui-ci ; `None` : aucun.
+    Is(Option<VlanId>),
 }
 
 /// Un réglage d'un câble.
@@ -430,6 +474,8 @@ pub struct Report {
     pub linked: Option<Linked>,
     /// Le port arrivé seul, sans câble.
     pub port: Option<ObjectId>,
+    /// Câbles pliés à la main qui ont perdu leurs coudes : voir [`Command::Place`].
+    pub retraced: usize,
     /// Ce qui s'est fait sur une page. `None` dans un schéma qui n'en a qu'une, sauf si elle vient d'être nommée.
     pub paged: Option<Paged>,
 }
@@ -622,6 +668,8 @@ pub enum Refusal {
         /// Combien il en a.
         count: usize,
     },
+    /// Un schéma garde [`kyf_model::MAX_IGNORED`] points ignorés au plus.
+    TooManyIgnored,
 }
 
 impl Refusal {
@@ -674,6 +722,7 @@ impl Refusal {
             Self::DetailTooLong { .. } => "EDT-044",
             Self::AreaNameTooLong => "EDT-045",
             Self::NoteTooLong { .. } => "EDT-046",
+            Self::TooManyIgnored => "EDT-050",
         }
     }
 }
@@ -763,6 +812,7 @@ impl fmt::Display for Refusal {
             Self::LinksApart => write!(f, "{} : câbles entre des équipements différents", self.code()),
             Self::UnknownVlan(number) => write!(f, "{} : VLAN {number} pas déclaré", self.code()),
             Self::TooManyVlans => write!(f, "{} : plus de {MAX_VLANS} VLAN", self.code()),
+            Self::TooManyIgnored => write!(f, "{} : plus de {MAX_IGNORED} points ignorés", self.code()),
             Self::DetailTooLong { most } => write!(f, "{} : texte de plus de {most} caractères", self.code()),
             Self::VlanNameTooLong => {
                 write!(
@@ -804,6 +854,18 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
     match command {
         Command::Move { objects, by } => shift::plan(document, &chosen(document, objects)?, *by),
         Command::Arrange { objects, how } => arrange::plan(document, &chosen(document, objects)?, *how),
+        Command::Place {
+            page,
+            places,
+            areas,
+            shape,
+        } => {
+            let mut done = place::plan(document, page.as_ref(), places, areas)?;
+            if let Some(shape) = shape {
+                done.patch.settings = view::plan(document, ViewSetting::Shape(*shape)).patch.settings;
+            }
+            Ok(done)
+        }
         Command::Delete { objects } => Ok(delete::plan(document, &chosen(document, objects)?)),
         Command::Add { kind, at } => add::plan(document, kind, *at, ids),
         Command::Attach { kind, at, from } => attach::plan(document, kind, *at, from, ids),
@@ -832,6 +894,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::Areas(command) => areas::plan(document, command, ids),
         Command::Notes(command) => notes::plan(document, command, ids),
         Command::SetView(setting) => Ok(view::plan(document, *setting)),
+        Command::SetIgnored(points) => ignore::plan(document, points),
         Command::Pages(command) => pages::plan(document, command, ids),
         Command::SetAddress {
             device,
@@ -858,6 +921,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::RenameBundle { bundle, name } => bundle::rename(document, bundle, name),
         Command::SetMembers { bundle, ports } => bundle::set_members(document, bundle, ports),
         Command::Unbundle { bundle } => bundle::undo(document, bundle),
+        Command::SetVoice { ends, voice } => voice::plan(document, ends, *voice),
         Command::SetLinkVlans { objects, setting } => {
             port::set_link_vlans(document, &chosen(document, objects)?, setting)
         }

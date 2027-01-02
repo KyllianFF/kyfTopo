@@ -13,10 +13,10 @@ mod cables;
 mod curve;
 mod names;
 
-pub(crate) use board::crosses;
-
 #[cfg(test)]
 mod tests;
+
+pub(crate) use board::crosses;
 
 use crate::Layout;
 use crate::areas::Grounds;
