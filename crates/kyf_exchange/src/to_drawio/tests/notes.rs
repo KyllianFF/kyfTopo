@@ -121,6 +121,54 @@ fn les_notes_relues_ne_sont_pas_des_equipements_et_cela_se_dit() {
     }
 }
 
+/// Chaque page a sa note et aucune autre, à la même distance de son équipement qu'à l'écran. La place change d'une page à l'autre.
+#[test]
+fn chaque_page_a_sa_note_a_sa_place() {
+    use drawio::Reason::FreeText;
+    let pages = ["p1", "p2", "p3"];
+    let places = [(120.0, -260.0), (-340.0, 180.0), (260.0, 320.0)];
+    let notes = pages.iter().zip(places).map(|(page, (x, y))| Note {
+        page: Some(id(page)),
+        ..Note::new(
+            id(&format!("note-{page}")),
+            NoteKind::Info,
+            format!("Note de {page}"),
+            Position { x, y },
+        )
+    });
+    let document = areas::zoned_pages().with_notes(notes.collect()).unwrap();
+    for ranks in [&[0, 1, 2][..], &[0, 2], &[1]] {
+        let ready = sheets::Ready::of(&document, ranks);
+        let text = write_pages(&ready.sheets(), sheets::LOOK).unwrap().text;
+        let bytes = to_visio::write_pages(&ready.sheets(), sheets::LOOK)
+            .unwrap()
+            .bytes;
+        for import in [
+            drawio::read(text.as_bytes()).unwrap(),
+            visio::read(&bytes).unwrap(),
+        ] {
+            let read = import.split();
+            assert_eq!(read.len(), ranks.len());
+            for (page, rank) in read.iter().zip(ranks) {
+                let free = page.report.notes().iter().filter(|note| note.reason == FreeText);
+                let free: Vec<_> = free.flat_map(|note| &note.items).collect();
+                let [own] = free[..] else {
+                    panic!("{ranks:?} : {free:?}")
+                };
+                assert_eq!(own.text, format!("Note de {}", pages[*rank]));
+                let (corner, device) = (own.area.unwrap().corner, page.document.devices()[0].position);
+                // L'équipement est au centre du plan.
+                let (x, y) = (corner.x - device.x, corner.y - device.y);
+                let (left, top) = places[*rank];
+                assert!(
+                    (x - left).abs() < 0.01 && (y - top).abs() < 0.01,
+                    "{rank} : {x} {y}"
+                );
+            }
+        }
+    }
+}
+
 /// Masquer ne perd pas les notes, et ce qui y reste en clair se compte.
 #[test]
 fn le_texte_d_une_note_est_cherche_comme_les_autres() {

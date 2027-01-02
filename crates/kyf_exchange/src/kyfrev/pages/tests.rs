@@ -281,7 +281,7 @@ fn les_zones_et_les_notes_sont_reprises() {
     };
     assert_eq!(
         (&*note.text, note.kind, note.angle),
-        ("Accès\n\nde nuit", NoteKind::Note, 15.0)
+        (" Accès\n\n de nuit", NoteKind::Note, 15.0)
     );
     assert_eq!((note.position.x, note.size.unwrap().width), (5.0, 200.0));
     assert_eq!((&*text.text, text.kind, text.size), ("Rue", NoteKind::Text, None));

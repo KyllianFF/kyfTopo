@@ -27,7 +27,7 @@ mod shift;
 mod view;
 mod voice;
 
-pub use areas::{AreaCommand, AreaSetting, SMALLEST_AREA, held, inside, surface};
+pub use areas::{AreaCommand, AreaSetting, SMALLEST_AREA, held, inside, middle, surface};
 pub use arrange::{Arrange, side};
 pub use attach::{Junction, junction};
 pub use bundle::{
@@ -78,7 +78,7 @@ pub enum Command {
     },
     /// Pose des équipements à des places déjà calculées, sur une seule page : rien ne bouge ailleurs. Un verrouillé reste où il est, et une
     /// zone suit ce qu'elle contient. Un câble plié à la main suit si ses deux bouts bougent d'autant ; sinon il se retrace, et le compte
-    /// rendu le compte.
+    /// rendu le compte. Une note ne bouge que si on le dit ici.
     Place {
         /// La page ; `None` : la première.
         page: Option<ObjectId>,
@@ -86,6 +86,8 @@ pub enum Command {
         places: Vec<(ObjectId, Position)>,
         /// Le milieu et les côtés de zones de cette page, déjà calculés. Une verrouillée reste ; les autres suivent ce qu'elles contiennent.
         areas: Vec<(ObjectId, Position, Extent)>,
+        /// De combien bougent des notes de cette page, déjà calculé. Celles qui n'y sont pas restent.
+        notes: Vec<(ObjectId, Position)>,
         /// La forme des câbles du plan, changée du même pas ; `None` : elle reste.
         shape: Option<CableShape>,
     },
@@ -858,9 +860,10 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
             page,
             places,
             areas,
+            notes,
             shape,
         } => {
-            let mut done = place::plan(document, page.as_ref(), places, areas)?;
+            let mut done = place::plan(document, page.as_ref(), places, areas, notes)?;
             if let Some(shape) = shape {
                 done.patch.settings = view::plan(document, ViewSetting::Shape(*shape)).patch.settings;
             }

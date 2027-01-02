@@ -193,10 +193,10 @@ impl Order {
         if stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        Ok(Some(match (best, angled) {
+        let made = match (best, angled) {
             (Some(best), angled) => Preview {
                 angled: angled.map(Box::new),
-                ..self.preview(&sheet, best, &before)
+                ..self.preview(&sheet, best, &before, stop)?
             },
             (None, Some(angled)) => angled,
             // Redresser n'essaie jamais l'angle : rien à en dire.
@@ -206,7 +206,8 @@ impl Order {
                 self.still(&sheet, Still::Kept)
             }
             (None, None) => self.still(&sheet, Still::Unfound),
-        }))
+        };
+        Ok((!stop.load(Ordering::Relaxed)).then_some(made))
     }
 
     /// Vrai si les câbles ne sont pas déjà à angle.
@@ -236,7 +237,7 @@ impl Order {
         }
         let sheet = Sheet::new(self, Some(CableShape::Angled));
         let bent = self.settled(&sheet, bent, stop)?;
-        Ok(Some(self.preview(&sheet, bent, plan)))
+        self.preview(&sheet, bent, plan, stop).map(Some)
     }
 
     /// Vrai si ce plan se propose à la place de l'autre. Redresser retouche un plan qui convient : il ne l'abîme en rien, sauf pour
@@ -350,7 +351,7 @@ impl Order {
             let (one, other) = (&best.laid, &drawn.laid);
             let held = (one.areas.max(other.areas), one.is_held || other.is_held);
             let areas = resized(&sheet.page, &drawn.laid.after);
-            let laid = sheet.place(places, areas, held)?;
+            let laid = sheet.place(places, areas, &[], held)?;
             if laid.after != drawn.laid.after {
                 break;
             }
@@ -365,6 +366,7 @@ impl Order {
             page: None,
             places: Vec::new(),
             areas: Vec::new(),
+            notes: Vec::new(),
             shape: None,
         };
         Preview {
@@ -372,6 +374,7 @@ impl Order {
             of: self.version,
             command,
             moves: Vec::new(),
+            notes: Vec::new(),
             sides: HashMap::new(),
             locked: sheet.locked(),
             areas: 0,
@@ -388,18 +391,64 @@ impl Order {
         }
     }
 
-    fn preview(&self, sheet: &Sheet, drawn: Drawn, before: &Arc<Plan>) -> Preview {
+    /// Le même, avec ses notes à leur place. Elles viennent en dernier : rien d'autre ne dépend d'elles.
+    fn noted(&self, sheet: &Sheet, best: Drawn, stop: &AtomicBool) -> Result<Drawn, Refused> {
+        let (page, laid) = (&sheet.page, &best.laid);
+        if page.notes().is_empty() {
+            return Ok(best);
+        }
+        let middles: Vec<Position> = page.notes().iter().map(kyf_edit::middle).collect();
+        let rooms = tiers::occupied(&laid.after, &best.plan.labels(), best.plan.scene());
+        let found = tiers::notes([page, &laid.after], &middles, &rooms, best.plan.scene(), stop);
+        let Some(found) = found.filter(|found| !found.shifts.is_empty()) else {
+            return Ok(best);
+        };
+        let mut areas = resized(page, &laid.after);
+        let grown = found.areas.iter();
+        let grown: Vec<_> = grown
+            .map(|(rank, frame)| framed(&page.areas()[*rank], frame))
+            .collect();
+        areas.retain(|(area, ..)| grown.iter().all(|(other, ..)| other != area));
+        areas.extend(grown);
+        let places = moved(page, &laid.after);
+        let laid = sheet.place(places, areas, &found.shifts, (laid.areas, laid.is_held))?;
+        let draft = Draft {
+            version: Version::next(),
+            document: Arc::clone(&laid.after),
+            memory: Arc::clone(&best.plan.memory),
+            following: self.following.clone(),
+        };
+        let (plan, flaws, faults) = draft.measure();
+        Ok(Drawn {
+            laid,
+            plan,
+            flaws,
+            faults,
+        })
+    }
+
+    fn preview(
+        &self,
+        sheet: &Sheet,
+        drawn: Drawn,
+        before: &Arc<Plan>,
+        stop: &AtomicBool,
+    ) -> Result<Preview, Refused> {
         let Drawn {
             laid, plan, flaws, ..
-        } = drawn;
+        } = self.noted(sheet, drawn, stop)?;
         let sides = laid.moves.iter().enumerate();
         let held = |area: &&Area| {
             let mut moves = laid.moves.iter();
             area.locked && moves.any(|own| area.holds(own.from))
         };
         let fixed = sheet.page.areas().iter().filter(held).count();
-        Preview {
+        let notes = sheet.page.notes().iter().zip(laid.after.notes());
+        let notes = notes.filter(|(from, to)| from != to);
+        let notes = notes.map(|(from, to)| (from.id.clone(), shift(from.position, to.position)));
+        Ok(Preview {
             fixed,
+            notes: notes.collect(),
             wish: self.wish.clone(),
             of: self.version,
             command: laid.command,
@@ -416,7 +465,7 @@ impl Order {
             wholes: [Arc::clone(&self.document), laid.whole],
             before: Arc::clone(before),
             after: Arc::new(plan),
-        }
+        })
     }
 }
 
@@ -622,19 +671,9 @@ impl<'a> Sheet<'a> {
                 return Ok(None);
             };
 
-            let frames = places.areas.iter().map(|(rank, frame)| {
-                let size = Extent {
-                    width: frame.width(),
-                    height: frame.height(),
-                };
-                let middle = frame.center();
-                let at = Position {
-                    x: middle.x,
-                    y: middle.y,
-                };
-                (areas[*rank].id.clone(), at, size)
-            });
-            let mut laid = self.place(places.devices, frames.collect(), (0, !kept.is_empty()))?;
+            let frames = places.areas.iter();
+            let frames = frames.map(|(rank, frame)| framed(&areas[*rank], frame));
+            let mut laid = self.place(places.devices, frames.collect(), &[], (0, !kept.is_empty()))?;
             let is_still = |area: &&usize| {
                 let mut moves = laid.moves.iter();
                 is_full(area) && !moves.any(|own| areas[**area].holds(own.from))
@@ -671,9 +710,11 @@ impl<'a> Sheet<'a> {
         &self,
         places: Vec<(ObjectId, Position)>,
         frames: Vec<(ObjectId, Position, Extent)>,
+        notes: &[(usize, Position)],
         (areas, is_held): (usize, bool),
     ) -> Result<Laid, Refused> {
         let document = &self.order.document;
+        let on_page = self.page.notes();
         let moves = places.iter().filter_map(|(id, to)| {
             Some(Move {
                 id: id.clone(),
@@ -686,6 +727,10 @@ impl<'a> Sheet<'a> {
             page: document.pages().get(self.order.rank).map(|page| page.id.clone()),
             places,
             areas: frames,
+            notes: notes
+                .iter()
+                .map(|(rank, by)| (on_page[*rank].id.clone(), *by))
+                .collect(),
             shape: self.shape,
         };
         // Aucun identifiant ne se tire pour déplacer.
@@ -748,6 +793,28 @@ fn guilty(page: &Document, faults: &[Fault], known: &HashSet<Fault>, moves: &[Mo
     }
     let ends = new().flat_map(|(_, link)| [&links[*link].a.device, &links[*link].b.device]);
     ends.filter(|id| moved.contains(id)).cloned().collect()
+}
+
+/// Le chemin d'une place à l'autre.
+fn shift(from: Position, to: Position) -> Position {
+    Position {
+        x: to.x - from.x,
+        y: to.y - from.y,
+    }
+}
+
+/// Cette zone, avec le milieu et les côtés de ce cadre.
+fn framed(area: &Area, frame: &Rect) -> (ObjectId, Position, Extent) {
+    let size = Extent {
+        width: frame.width(),
+        height: frame.height(),
+    };
+    let middle = frame.center();
+    let at = Position {
+        x: middle.x,
+        y: middle.y,
+    };
+    (area.id.clone(), at, size)
 }
 
 /// Les places qui ont changé d'un état de la page à l'autre.

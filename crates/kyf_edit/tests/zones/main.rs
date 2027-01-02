@@ -246,6 +246,7 @@ fn une_zone_prend_le_cadre_calcule_avec_ses_equipements() {
         page: None,
         places: vec![(id("a"), at(-70.0, 0.0))],
         areas,
+        notes: Vec::new(),
         shape: None,
     };
     let framed = (id("salle"), at(-10.0, 15.0), size(320.0, 210.0));

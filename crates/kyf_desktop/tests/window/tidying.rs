@@ -7,7 +7,8 @@ use super::ports::{id, key};
 use super::*;
 use kyf_app::Command;
 use kyf_app::model::{
-    Area, CableShape, Cabling, Device, Document, Extent, Link, Medium, ObjectId, Page, Position, Presence,
+    Area, CableShape, Cabling, Device, Document, Extent, Link, Medium, Note, NoteKind, ObjectId, Page,
+    Position, Presence,
 };
 use kyf_app::plan::Version;
 use kyf_app::session::Refused;
@@ -173,6 +174,35 @@ fn zoned(locked: bool) -> Document {
         combed: false,
     });
     document.with_areas(vec![floor, room]).unwrap()
+}
+
+/// Le même, avec une note dans la salle, une autre là où un équipement arrive, et une troisième à l'écart.
+fn noted() -> Document {
+    let note = |name: &str, kind, x: f64, y: f64, text: &str| Note {
+        size: Some(Extent {
+            width: 190.0,
+            height: 50.0,
+        }),
+        ..Note::new(ObjectId::new(name), kind, text, Position { x, y })
+    };
+    let notes = vec![
+        note(
+            "salle",
+            NoteKind::Warning,
+            260.0,
+            10.0,
+            "Ne pas couper sans prévenir",
+        ),
+        note(
+            "milieu",
+            NoteKind::Info,
+            -60.0,
+            120.0,
+            "Un seul câble vers le cœur",
+        ),
+        note("loin", NoteKind::Text, -700.0, -330.0, "Plan à revoir"),
+    ];
+    zoned(false).with_notes(notes).unwrap()
 }
 
 /// Cadre le schéma entre les îles.
@@ -454,6 +484,36 @@ fn les_zones_se_voient_a_leur_place_future() {
         window.run();
         assert!(is_drawn(titles(&window), &before), "{how}");
         assert_eq!(*window.state().session().document(), before, "{how}");
+    }
+}
+
+/// Les notes se voient à leur place future, le bandeau compte celles qui bougent, à toutes les tailles, et un seul Ctrl+Z rend tout.
+#[test]
+fn les_notes_suivent_dans_l_apercu_et_le_bandeau_le_dit() {
+    for size in [[470.0, 540.0], [900.0, 590.0], [1280.0, 800.0]] {
+        let mut window = open_askew(builder(Theme::Light, size, 1.0), noted(), &[]);
+        let before = window.state().session().document().clone();
+        preview(&mut window, BY_ROLE);
+        let band = area(&window, BAND);
+        let said = "Aperçu. 11 équipements déplacés, 1 verrouillé reste en place. 2 notes bougent aussi. 1 câble plié à la main sera retracé.";
+        let text = window.get_by_label(said).rect();
+        assert!(window.ctx.content_rect().shrink(11.0).contains_rect(band));
+        assert!(band.contains_rect(text), "{size:?} {text:?}");
+        for name in BUTTONS {
+            assert!(!window.get_by_label(name).rect().intersects(text), "{size:?}");
+        }
+        assert_eq!(*window.state().session().document(), before);
+        press(&mut window, "Garder");
+        window.run_steps(20);
+        let after = window.state().session().document().clone();
+        let places = |document: &Document| -> Vec<Position> {
+            let notes = document.notes().iter();
+            notes.map(|note| note.position).collect()
+        };
+        let (from, to) = (places(&before), places(&after));
+        assert!(from[0] != to[0] && from[1] != to[1] && from[2] == to[2], "{to:?}");
+        undo(&mut window);
+        assert_eq!(*window.state().session().document(), before);
     }
 }
 
@@ -1005,6 +1065,14 @@ mod images {
         settle(window);
     }
 
+    /// Avec ses notes aussi.
+    fn notes(window: &mut Window) {
+        *window.state_mut().session_mut() = Session::new(noted());
+        settle(window);
+        fit(window);
+        settle(window);
+    }
+
     #[test]
     fn ecrire_l_apercu() {
         let Some(folder) = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from) else {
@@ -1013,7 +1081,12 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 12] = [
+        let scenes: [(&str, Act); 14] = [
+            ("notes0", |window| notes(window)),
+            ("notes1", |window| {
+                notes(window);
+                preview(window, BY_ROLE);
+            }),
             ("zones0", |window| zones(window)),
             ("zones1", |window| {
                 zones(window);

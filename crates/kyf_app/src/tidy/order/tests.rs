@@ -7,6 +7,7 @@ use kyf_model::{
 use kyf_scene::exit::{Exit, Form};
 use kyf_scene::{Rect, Shape, View};
 
+mod notes;
 mod zones;
 
 /// Un hasard qui se refait.
@@ -307,6 +308,7 @@ fn shaken(seed: u64, shape: CableShape) -> Option<Session> {
             page: None,
             places,
             areas: Vec::new(),
+            notes: Vec::new(),
             shape: None,
         })
         .unwrap();

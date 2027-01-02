@@ -24,7 +24,7 @@ fn around(document: &Document, name: &str, is_in: impl Fn(&Device) -> bool, more
 }
 
 /// Des sites de quelques salles : les équipements de chacune sont ensemble, en désordre, et les salles côte à côte.
-fn rooms(seed: u64, shape: CableShape) -> Document {
+pub(super) fn rooms(seed: u64, shape: CableShape) -> Document {
     let whole = site(seed, shape, false);
     let mut dice = Dice::new(seed + 101);
     let room = |device: &Device| -> String {
@@ -352,7 +352,7 @@ fn une_zone_verrouillee_ne_fait_deborder_personne_de_plus() {
 
 /// Vrai si rien de tout cela n'arrive à cette zone, d'un état de la page à l'autre : se couvrir d'un équipement ou d'une zone de plus, perdre
 /// un des siens, sortir de celle qui l'entourait.
-fn is_sound(before: &Document, after: &Document, rank: usize) -> bool {
+pub(super) fn is_sound(before: &Document, after: &Document, rank: usize) -> bool {
     let [old, new] = [before, after].map(|page| &page.areas()[rank]);
     let body = |device: &Device| {
         let center = Point::new(device.position.x, device.position.y);

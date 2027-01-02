@@ -144,7 +144,7 @@ const NOTE: Extent = Extent {
 };
 
 /// Le centre d'une note ; le milieu d'une flèche.
-pub(crate) fn middle(note: &Note) -> Position {
+pub fn middle(note: &Note) -> Position {
     let size = note.size.unwrap_or(NOTE);
     let end = note.tip.unwrap_or(Position {
         x: note.position.x + size.width,

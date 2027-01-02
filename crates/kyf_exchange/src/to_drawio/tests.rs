@@ -447,8 +447,11 @@ pub(crate) fn check_read(
         let is_odd = note.reason == drawio::Reason::CableText && note.count == odd;
         // Une zone ne se relit pas encore de draw.io ni de Visio : chacune se dit.
         let is_zone = note.reason == drawio::Reason::Zone && note.count == document.areas().len();
+        // Un texte ou une note non plus.
+        let notes = document.notes().iter().filter(|own| kyf_layout::is_drawn(own));
+        let is_text = note.reason == drawio::Reason::FreeText && note.count == notes.count();
         assert!(
-            is_odd || is_zone || sure.contains(&note.reason),
+            is_odd || is_zone || is_text || sure.contains(&note.reason),
             "{name} : {note:?}"
         );
     }

@@ -2,7 +2,7 @@
 
 use crate::{Refusal, Report, Transaction, device, shift, surface};
 use kyf_model::{
-    Area, Change, Device, Document, Extent, Link, MAX_COORDINATE, MAX_SIDE, MIN_SIDE, ObjectId, Patch,
+    Area, Change, Device, Document, Extent, Link, MAX_COORDINATE, MAX_SIDE, MIN_SIDE, Note, ObjectId, Patch,
     Position, Presence, Relation, Trace,
 };
 use std::collections::HashMap;
@@ -15,6 +15,7 @@ pub fn plan(
     page: Option<&ObjectId>,
     places: &[(ObjectId, Position)],
     frames: &[(ObjectId, Position, Extent)],
+    shifts: &[(ObjectId, Position)],
 ) -> Result<Transaction, Refusal> {
     let Some(rank) = document.page_rank(page) else {
         // Sans page dite, c'est la première : il y en a toujours une.
@@ -47,6 +48,14 @@ pub fn plan(
         shift::readable(*at)?;
         framed.insert(id, (*at, *size));
     }
+    let mut slid: HashMap<&ObjectId, Position> = HashMap::with_capacity(shifts.len());
+    for (id, by) in shifts {
+        if !document.notes().iter().any(|note| note.id == *id) {
+            return Err(Refusal::UnknownObject(id.clone()));
+        }
+        shift::readable(*by)?;
+        slid.insert(id, *by);
+    }
     let page = Page { document, rank };
     let links = page.links(&moves);
     let retraced = links.iter().filter(|(_, is_lost)| *is_lost).count();
@@ -55,6 +64,7 @@ pub fn plan(
             devices: page.devices(&moves),
             links: links.into_iter().map(|(change, _)| change).collect(),
             areas: page.areas(&moves, &framed),
+            notes: page.notes(&slid),
             relations: page.relations(&moves),
             ..Patch::default()
         },
@@ -162,6 +172,17 @@ impl Page<'_> {
                     }
                 }
                 (after != *relation).then(|| Change::replaced(rank, relation.clone(), after))
+            })
+            .collect()
+    }
+
+    fn notes(&self, slid: &HashMap<&ObjectId, Position>) -> Vec<Change<Note>> {
+        let notes = self.document.notes().iter().enumerate();
+        let notes = notes.filter(|(_, note)| self.is_here(note.page.as_ref()));
+        notes
+            .filter_map(|(rank, note)| {
+                let after = shift::note(note, *slid.get(&note.id)?);
+                (after != *note).then(|| Change::replaced(rank, note.clone(), after))
             })
             .collect()
     }
@@ -365,6 +386,7 @@ mod tests {
             page: page.map(id),
             places: places.iter().map(|(name, x, y)| (id(name), at(*x, *y))).collect(),
             areas: Vec::new(),
+            notes: Vec::new(),
             shape: None,
         };
         planned(document, &command, &mut Ids::seeded(1)).unwrap()
@@ -388,6 +410,39 @@ mod tests {
         assert_eq!(history.undo(&after).unwrap().unwrap().document, document);
     }
 
+    /// Une note va où on le dit, avec sa pointe, et seulement sur la page rangée. Un seul pas rend tout.
+    #[test]
+    fn une_note_bouge_avec_sa_pointe_et_seulement_sur_cette_page() {
+        use kyf_model::NoteKind;
+        let note = |name: &str, page: &str| Note {
+            page: Some(id(page)),
+            tip: Some(at(40.0, 40.0)),
+            ..Note::new(id(name), NoteKind::Arrow, "", at(0.0, 0.0))
+        };
+        let pages = ["p1", "p2"].map(|name| Sheet {
+            id: id(name),
+            name: name.to_owned(),
+        });
+        let document = Document::paged("Essai", pages.into(), Vec::new(), Vec::new()).unwrap();
+        let document = document.with_notes(vec![note("ici", "p2"), note("ailleurs", "p1")]);
+        let document = document.unwrap();
+        let by = |names: &[&str]| Command::Place {
+            page: Some(id("p2")),
+            places: Vec::new(),
+            areas: Vec::new(),
+            notes: names.iter().map(|name| (id(name), at(5.0, -7.5))).collect(),
+            shape: None,
+        };
+        let done = planned(&document, &by(&["ici", "ailleurs"]), &mut Ids::seeded(1)).unwrap();
+        let after = document.apply(&done.patch).unwrap();
+        assert_eq!(after.notes()[0].position, at(5.0, -7.5));
+        assert_eq!(after.notes()[0].tip, Some(at(45.0, 32.5)));
+        assert_eq!(after.notes()[1], document.notes()[1]);
+        assert_eq!(after.apply(&done.patch.reversed()).unwrap(), document);
+        let refused = planned(&document, &by(&["inconnue"]), &mut Ids::seeded(1));
+        assert_eq!(refused, Err(Refusal::UnknownObject(id("inconnue"))));
+    }
+
     /// Les places et la forme des câbles, d'un seul pas.
     #[test]
     fn la_forme_des_cables_change_du_meme_pas() {
@@ -396,6 +451,7 @@ mod tests {
             page: None,
             places: vec![(id("loin"), at(500.0, 0.0))],
             areas: Vec::new(),
+            notes: Vec::new(),
             shape: Some(CableShape::Angled),
         };
         let done = planned(&document, &command, &mut Ids::seeded(1)).unwrap();
@@ -424,6 +480,7 @@ mod tests {
                 page: page.map(id),
                 places: vec![(id(name), at(x, 0.0))],
                 areas: Vec::new(),
+                notes: Vec::new(),
                 shape: None,
             };
             planned(&document(), &command, &mut Ids::seeded(1)).unwrap_err()

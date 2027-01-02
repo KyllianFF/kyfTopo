@@ -40,7 +40,9 @@
 
 **Un renvoi n'est pas un équipement.** Il ne se compte pas et ne se range pas, mais son cadre prend de la place comme un nom. Un renvoi qui n'a plus la place de dire où il mène à 100 % compte comme un nom caché : rien ne le rachète.
 
-**Ce qui suit.** Un câble plié à la main suit si ses deux bouts bougent d'autant ; sinon il se retrace, et le bandeau le dit avant. Un texte libre ne bouge pas.
+**Ce qui suit.** Un câble plié à la main suit si ses deux bouts bougent d'autant ; sinon il se retrace, et le bandeau le dit avant.
+
+**Une note ne finit jamais sur un équipement, sur un nom, ni dans une zone qui n'est pas la sienne.** Celle d'une zone la suit, aussi loin du bord qu'elle longeait ; si quelqu'un arrive dessous, elle prend la place libre la plus proche dans sa zone, qui s'agrandit s'il n'y en a plus. Une note du dehors ne bouge que si quelqu'un vient dessous. La place choisie évite les câbles quand c'est possible. Si sa zone est verrouillée et pleine, ou plus étroite qu'elle, la note se pose à côté. Le bandeau compte celles qui bougent.
 
 **Le calcul est sur un autre fil**, dans `kyf_layout::tiers`, sans bibliothèque de plus. Il s'arrête sur demande. Si le schéma change pendant ce temps, il repart de ce qu'il est devenu, avec les mêmes équipements choisis.
 

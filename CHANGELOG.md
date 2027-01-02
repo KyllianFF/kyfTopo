@@ -91,8 +91,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Suivre un VLAN : le menu « Physique » liste les VLAN du schéma. Le plan pâlit là où le VLAN choisi ne passe pas, et un câble où il n'est que d'un côté le dit. Un bandeau mène au précédent et au suivant, et les images exportées suivent la vue. Un port coupé ou un VLAN natif différent se dit aussi.
 - Le format `.kyftopo` accepte plusieurs pages : un équipement peut être sur plusieurs, avec une place sur chacune, et un câble y a son propre tracé. Un schéma d'une seule page s'écrit comme avant ; à partir de deux, une version plus ancienne l'ouvre en lecture seule.
 - `docs/format` annonce les champs à venir : zones, notes, images, relations et informations détaillées.
-- Le format `.kyftopo` accepte des zones, des textes, des formes, des images et des relations entre équipements. kyfTopo montre les zones ; il garde le reste sans le montrer encore. Un schéma qui a des relations s'ouvre en lecture seule pour l'instant.
-- Un export dit ce qu'il n'emporte pas : les notes et les relations, ou une zone dans le tableau. Masqué, il remplace aussi les noms et les adresses écrits dedans, et n'emporte pas les images.
+- Le format `.kyftopo` accepte des zones, des textes, des formes, des images et des relations entre équipements. kyfTopo montre les zones, les textes et les notes ; il garde le reste sans le montrer encore. Un schéma qui a des relations s'ouvre en lecture seule pour l'instant.
+- Un export dit ce qu'il n'emporte pas : les formes, les images et les relations, ou une zone et une note dans le tableau. Masqué, il remplace aussi les noms et les adresses écrits dedans, et n'emporte pas les images.
 - Le format `.kyftopo` garde les détails des équipements, des ports, des câbles et des VLAN, la description du schéma et les points de la Revue ignorés. Rien ne les montre encore.
 - Masquer les noms ou les adresses à l'export vaut aussi pour ces détails.
 - `kyftopo.exe` a son icône, sa version et son manifeste ; la fenêtre et la barre des tâches montrent la même icône.
@@ -131,9 +131,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - « Présenter » (touche P) montre le plan seul, en plein écran, page après page. Échap rend la fenêtre comme avant. Pendant ce temps rien ne se modifie, et l'enregistrement continue.
 - En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
 - **Zones.** Tracez un cadre, ou entourez les équipements choisis (Z) : nom, sorte, couleur, coins arrondis, verrou. Une zone se déplace avec son contenu ; avec Alt, elle bouge seule.
-- Les zones se voient dans les exports SVG, PNG, PDF, draw.io et Visio. Leur nom se masque comme le reste, numéros de série compris.
 - **Textes et notes.** « Texte » (T) pose un texte ou une note Info, Attention ou Routage. On écrit sur le plan ; Ctrl+Entrée ou un clic ailleurs termine, Échap renonce. 4 000 signes au plus, jamais coupés en silence.
-- Les notes se déplacent, s'élargissent, se copient, se cherchent, suivent leur zone et sortent dans tous les exports. Le masquage y cache adresses, numéros de série et noms.
+- Les notes se déplacent, s'élargissent, se copient, se cherchent, suivent leur zone et sortent dans tous les exports, sauf le tableau. Le masquage y cache adresses, numéros de série et noms.
 - Les zones se voient dans les exports SVG, PNG, PDF, draw.io, Visio et kyfRev. Leur nom se masque comme le reste, numéros de série compris.
 - Ranger des zones choisies range leurs équipements. Une zone verrouillée ne bouge pas.
 - **Revue.** « Ignorer » met de côté un point accepté ; « Rétablir » le ramène. Il revient seul si ce qu'il signale change.
@@ -141,7 +140,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - VLAN voix : sur un port, sur plusieurs à la fois, ou sur un câble.
 - À l'ouverture, kyfTopo dit si le fichier contient des réglages qu'il ne montre pas encore. Ils sont gardés.
 - Importer un fichier de plusieurs pages donne un seul schéma avec toutes ses pages, depuis kyfRev, draw.io ou Visio. On choisit celles que l'on garde.
-- Un schéma repris de kyfRev garde les équipements présents sur plusieurs pages, les câbles d'une page à une autre, ses zones, ses notes et son inventaire. Les notes ne se voient pas encore.
+- Un schéma repris de kyfRev garde les équipements présents sur plusieurs pages, les câbles d'une page à une autre, ses zones, ses notes et son inventaire.
 - Une page illisible n'arrête plus l'import : le compte rendu la nomme, et les autres arrivent.
 - Les relations d'un schéma de kyfRev sont comptées et restent dans son fichier d'origine.
 - Exporter plusieurs pages d'un coup vers draw.io et Visio : vous cochez les pages, et les renvois d'une page à l'autre restent des liens.

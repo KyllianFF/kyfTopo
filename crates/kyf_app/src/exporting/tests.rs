@@ -14,6 +14,7 @@ mod apart;
 mod areas;
 mod both;
 mod images;
+mod notes;
 mod pages;
 /// Le petit lecteur de PDF des essais de `kyf_render`.
 #[path = "../../../kyf_render/src/pdf/reader.rs"]

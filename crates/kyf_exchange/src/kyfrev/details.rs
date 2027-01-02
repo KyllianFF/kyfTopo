@@ -6,9 +6,10 @@
 use super::labels::Losses;
 use super::raw::{List, Loose, RawDevice, RawLink};
 use kyf_model::{
-    Criticality, DeviceDetails, LinkDetails, MAX_DETAIL, MAX_LENGTH, MAX_LONG_DETAIL, MAX_PORT_ADDRESSES,
-    MAX_PROPERTIES, MAX_PROPERTY_NAME, MAX_SHORT_TEXT, MAX_STACK, MAX_SUBNETS, MAX_TAG, MAX_USAGE, Member,
-    ObjectId, PortDetails, Property, Status, USAGES, VlanDetails, noted, shorten,
+    Criticality, DeviceDetails, LinkDetails, MAX_DETAIL, MAX_LENGTH, MAX_LONG_DETAIL, MAX_NOTE,
+    MAX_PORT_ADDRESSES, MAX_PROPERTIES, MAX_PROPERTY_NAME, MAX_SHORT_TEXT, MAX_STACK, MAX_SUBNETS, MAX_TAG,
+    MAX_USAGE, Member, ObjectId, PortDetails, Property, Status, USAGES, VlanDetails, many_lines, noted,
+    shorten,
 };
 use serde::de::{Deserialize, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::fmt;
@@ -172,6 +173,19 @@ impl Losses {
             all.push_str(&shorten(line, usize::MAX).0);
         }
         if let Some((end, _)) = all.char_indices().nth(most) {
+            all.truncate(end);
+            self.cut += 1;
+        }
+        all.trim_end().to_owned()
+    }
+
+    /// Le texte d'une note : ses espaces restent, car ils alignent les colonnes d'une table de routage.
+    pub fn note(&mut self, text: Said) -> String {
+        let Some(Words(text)) = text.take(&mut self.wrong) else {
+            return String::new();
+        };
+        let mut all = many_lines(&text);
+        if let Some((end, _)) = all.char_indices().nth(MAX_NOTE) {
             all.truncate(end);
             self.cut += 1;
         }

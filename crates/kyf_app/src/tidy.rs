@@ -152,6 +152,8 @@ pub struct Preview {
     of: Version,
     command: Command,
     moves: Vec<Move>,
+    /// Les notes qui bougent avec eux, et de combien.
+    notes: Vec<(ObjectId, Position)>,
     /// Le rang de chacun dans `moves`.
     sides: HashMap<ObjectId, usize>,
     locked: Vec<Fixed>,
@@ -189,6 +191,11 @@ impl Preview {
     /// Ceux qui bougent. Vide : tout est déjà en ordre.
     pub fn moves(&self) -> &[Move] {
         &self.moves
+    }
+
+    /// Les notes qui bougent avec eux, et de combien.
+    pub fn notes(&self) -> &[(ObjectId, Position)] {
+        &self.notes
     }
 
     /// Ce que fait de celui-ci l'aperçu, s'il le déplace.
@@ -264,6 +271,11 @@ impl Preview {
             said.push_str(&format!(", {stay}"));
         }
         said.push('.');
+        match self.notes.len() {
+            0 => {}
+            1 => said.push_str(" 1 note bouge aussi."),
+            notes => said.push_str(&format!(" {} notes bougent aussi.", count(notes))),
+        }
         match self.areas {
             0 => {}
             1 => said.push_str(" 1 zone reste en place avec ses équipements."),
