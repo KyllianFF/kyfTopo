@@ -214,6 +214,33 @@ impl Sight {
         }
     }
 
+    /// Celles qu'un retour à la ligne coupe sans que l'on en soit sûr : un numéro de version, ou un nombre en deux bouts.
+    fn cut_doubts(&self) -> impl Iterator<Item = Range<usize>> {
+        self.cut_versions().chain(self.cut_numbers())
+    }
+
+    /// « 192.168.1 », puis « 0.5 » : lu sans le retour, « 192.168.10.5 ». Une IPv6, de même.
+    fn cut_numbers(&self) -> impl Iterator<Item = Range<usize>> {
+        let breaks = (0..self.signs.len()).filter(|at| self.signs[*at] == '\n');
+        breaks.filter_map(|cut| {
+            let four = self.cut_at(cut, |sign| sign == '.' || sign.is_ascii_digit());
+            let six = || self.cut_at(cut, |sign| sign == ':' || sign.is_ascii_hexdigit());
+            four.or_else(six)
+        })
+    }
+
+    /// L'adresse que ces signes-là écrivent des deux côtés de ce retour à la ligne, et rien d'autre.
+    fn cut_at(&self, cut: usize, is_own: impl Fn(char) -> bool) -> Option<Range<usize>> {
+        let (one, two) = (&self.signs[..cut], &self.signs[cut + 1..]);
+        let before = one.iter().rev().take_while(|sign| is_own(**sign)).count();
+        let after = two.iter().take_while(|sign| is_own(**sign)).count();
+        let (start, end) = (cut - before, cut + 1 + after);
+        let whole = self.signs[start..end].iter().filter(|sign| **sign != '\n');
+        // Une phrase peut finir là.
+        let whole: String = whole.collect::<String>().trim_end_matches('.').to_owned();
+        (before > 0 && after > 0 && whole.parse::<IpAddr>().is_ok()).then_some(start..end)
+    }
+
     /// Celles qu'un retour à la ligne coupe, et qui peuvent être un numéro de version.
     fn cut_versions(&self) -> impl Iterator<Item = Range<usize>> {
         let starts = (0..self.glued.len()).filter(|at| {
@@ -484,7 +511,7 @@ impl Mask {
         // Un indice peut être dans une autre partie.
         let pieces = if self.hidden.addresses {
             let pieces = broken::pieces(&sight.signs, &sight.hints, &sight.lists);
-            pieces.into_iter().chain(sight.cut_versions()).collect()
+            pieces.into_iter().chain(sight.cut_doubts()).collect()
         } else {
             Vec::new()
         };

@@ -320,7 +320,7 @@ fn un_masque_perdu_se_dit() {
     .unwrap();
     let mut window = launch(&folder, [1280.0, 800.0], Theme::Light, with_model());
     settle(&mut window);
-    assert!(message(&window).contains("n'a pas pu être relu"));
+    assert!(message(&window).contains("n'ont pas pu être relus"));
     enter(&mut window);
     go(&mut window, "Fichiers et sécurité");
     assert!(is_on(&window, Role::CheckBox, "Adresses") && is_on(&window, Role::CheckBox, "Noms"));

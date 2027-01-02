@@ -23,11 +23,13 @@
 
 Un fichier vide a été coupé net : il compte comme illisible, et non comme un premier lancement.
 
+Un fichier qu'un autre programme tient au lancement est bon : kyfTopo le relit pendant quatre secondes environ avant d'y renoncer. Si rien ne se relit, le message dit que tous les réglages valent ceux de départ.
+
 Récrire le fichier pour un autre réglage garde cette marque : ce qui est perdu le reste.
 
 **Un réglage qui ne s'écrit pas.** Il vaut pour la fenêtre, et kyfTopo réessaie : après une seconde, puis de moins en moins souvent, toutes les trente secondes au plus. Un message le dit une fois, la ligne du réglage tant que ce n'est pas écrit, et un autre message quand ça l'est. Fermer malgré tout perd ce choix : le message en prévient.
 
-**Un réglage choisi juste avant de fermer.** La fenêtre part tout de suite ; le programme reste, sans elle, jusqu'à ce que le choix soit écrit, dix secondes au plus. Écrire ce fichier, c'est une dizaine de petits accès, et un antivirus sur un poste chargé peut en retenir plusieurs, une seconde ou deux chacun : deux secondes ne suffisaient pas. Au-delà de dix, le disque ne répond plus, et un programme invisible n'a pas à rester. Si rien n'attend, il finit aussitôt. Si Windows s'arrête, il n'insiste pas.
+**Un réglage choisi juste avant de fermer.** La fenêtre part tout de suite ; le programme reste, sans elle, jusqu'à ce que le choix soit écrit, dix secondes au plus. Écrire ce fichier, c'est une dizaine de petits accès, et un antivirus sur un poste chargé peut en retenir plusieurs, une seconde ou deux chacun : deux secondes ne suffisaient pas. Les choix qui attendent s'écrivent donc en une seule fois. Au-delà de dix, le disque ne répond plus, et un programme invisible n'a pas à rester. Si rien n'attend, il finit aussitôt. Si Windows s'arrête, il n'insiste pas.
 
 **Le ménage des versions relit le réglage**, juste avant d'effacer, et garde le plus grand nombre entre celui de sa fenêtre et celui du fichier. Une fenêtre restée à 50 n'efface pas ce qu'une autre vient de demander de garder. Si le fichier ne se lit pas à ce moment, rien ne s'efface cette fois.
 

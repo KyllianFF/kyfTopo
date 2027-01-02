@@ -217,6 +217,9 @@ fn une_adresse_ip_coupee_par_une_ligne_se_masque() {
         ("10.12.19.0/24", "Adresse 1"),
         ("10.12.19.0/\n24", "Adresse 1\n"),
         ("10.12.\n19.7", "Adresse 1\n"),
+        ("Passerelle 10.10.20.\n15", "Passerelle Adresse 1\n"),
+        ("Passerelle 10.12.19.\n150", "Passerelle Adresse 1\n"),
+        ("le 10.10.20.\n15", "le Adresse 1\n"),
         ("le 10.12.19.7", "le Adresse 1"),
         // Une carte juste avant : elle ne prend pas son premier nombre.
         ("3c 5a b4 9f e1 7d 10.77.14.9/24", "Adresse 1 Adresse 2"),
@@ -878,6 +881,74 @@ fn au_hasard_une_note_melee_ne_perd_que_ses_adresses() {
                 assert!(!secrets.iter().any(|secret| own.contains(&**secret)), "{told}");
             }
             assert!(mask.left().is_empty(), "{told}");
+        }
+    }
+}
+
+/// Une adresse IP coupée à chaque endroit, même au milieu d'un nombre : rien n'en reste lisible sans avis.
+#[test]
+fn au_hasard_aucune_adresse_ip_coupee_ne_se_tait() {
+    let mut dice = Dice(0x5eed_0007);
+    for turn in 0..50 {
+        let small = |dice: &mut Dice| [10, 11, 12, 20, 1][dice.below(5)];
+        let card = match dice.below(4) {
+            0 => format!("10.{}.{}.{}", dice.below(256), dice.below(256), dice.below(256)),
+            1 => format!(
+                "{}.{}.{}.{}",
+                1 + dice.below(223),
+                dice.below(256),
+                dice.below(256),
+                dice.below(256)
+            ),
+            // Ce qui se lit aussi comme une date ou une suite.
+            2 => format!(
+                "10.{}.{}.{}",
+                small(&mut dice),
+                small(&mut dice),
+                10 + dice.below(90)
+            ),
+            _ => {
+                let mut word = || format!("{:x}", 1 + dice.below(0xffff));
+                let (one, two, three) = (word(), word(), word());
+                match dice.below(3) {
+                    0 => format!("2001:db8:{one}:{two}::{three}"),
+                    1 => format!("fd00:{one}::{two}"),
+                    _ => format!("fe80::{one}:{two}:{three}:1"),
+                }
+            }
+        };
+        let end = ["", "/24", " ok", ".", "\nfin", ")"][dice.below(6)];
+        for before in [
+            "",
+            "Passerelle ",
+            "MAC ",
+            "VLAN 12, ",
+            "Ports 1-2\n",
+            "le ",
+            "(",
+            "adresse : ",
+        ] {
+            for cut in 1..card.len() {
+                let (one, two) = card.split_at(cut);
+                let text = format!("{before}{one}\n{two}{end}");
+                for veils in [false, true] {
+                    let mut mask = Mask::new(&plan("", &[]), ADDRESSES);
+                    mask.veils = veils;
+                    let shown = mask.lines(&text, 10_000);
+                    // Un bout de moins de deux séparateurs ne dit presque rien.
+                    let says = |part: &str| part.matches(['.', ':']).count() > 1 && shown.contains(part);
+                    let is_told = !veils && !mask.left().is_empty();
+                    assert!(
+                        is_told || !says(one) && !says(two),
+                        "{turn} : {text:?} devient {shown:?}"
+                    );
+                    assert_eq!(
+                        shown.matches('\n').count(),
+                        text.matches('\n').count(),
+                        "{text:?}"
+                    );
+                }
+            }
         }
     }
 }

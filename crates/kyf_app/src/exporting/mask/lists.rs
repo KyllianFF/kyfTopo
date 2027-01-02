@@ -64,10 +64,13 @@ fn groups(text: &[char], hints: &Hints) -> Vec<Range<usize>> {
         // Une suite finit avec sa ligne.
         let line = own.before_break(text);
         let end = line.end();
+        // « 10.10.20. », puis « 15 » à la ligne : une adresse IP coupée, pas une date.
+        let next = line.len().checked_sub(1).and_then(|last| own.gaps.get(last));
+        let is_cut = next.is_some_and(|gap| gap.mark == '.');
         let found = Some(line).filter(|own| {
             let range = at..own.end();
             let is_apart = !text.get(range.end).is_some_and(|sign| sign.is_alphanumeric());
-            own.len() >= LEAST && is_apart && !own.is_open && is_ordinary(text, own, &range, hints)
+            own.len() >= LEAST && is_apart && !is_cut && !own.is_open && is_ordinary(text, own, &range, hints)
         });
         // La fin d'une suite de groupes n'en est pas une autre : « 10:00:01 » dans « 02:00:5e:10:00:01 ».
         let end = found.as_ref().map_or(end, Groups::end);

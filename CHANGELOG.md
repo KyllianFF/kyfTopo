@@ -146,6 +146,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Une adresse IP ou MAC coupée par un retour à la ligne se masque aussi, et le texte garde ses lignes.
 - Exporter plusieurs pages d'un coup vers draw.io et Visio : vous cochez les pages, et les renvois d'une page à l'autre restent des liens.
 - Exporter vers kyfRev (.json), toujours dans un nouveau fichier. Ce que kyfRev ne sait pas garder est dit avant.
+- Les réglages ne se perdent plus quand un antivirus tient leur fichier un instant.
 
 ### Corrigé
 
