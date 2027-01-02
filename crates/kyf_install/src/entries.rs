@@ -13,6 +13,7 @@ pub(crate) const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\U
 const SCHEMA: &str = r"Software\Classes\kyfTopo.Schema.1";
 const SCHEMA_NAME: &str = "kyfTopo.Schema.1";
 const PROGRAM: &str = r"Software\Classes\Applications\kyftopo.exe";
+const KIND: &str = r"Software\Classes\.kyftopo";
 /// Nos fichiers, puis ceux que kyfTopo sait aussi lire.
 const KINDS: [&str; 3] = [".kyftopo", ".drawio", ".vsdx"];
 
@@ -48,6 +49,12 @@ pub const KEYS: [&str; 20] = [
 /// Vrai si cette clé porte notre nom : elle est à nous, même laissée par une installation coupée.
 pub(crate) fn is_named(key: &str) -> bool {
     key == UNINSTALL || key.starts_with(SCHEMA) || key.starts_with(PROGRAM)
+}
+
+/// Vrai si, l'inventaire perdu, cette clé est encore sûrement à nous. Les autres servent à tous (`…\Uninstall`, `Applications`,
+/// `.drawio`…) : vides, elles ont pu l'être avant nous, et elles restent.
+pub(crate) fn is_surely_ours(key: &str) -> bool {
+    is_named(key) || key.starts_with(KIND)
 }
 
 /// À quelle condition une valeur s'écrit.

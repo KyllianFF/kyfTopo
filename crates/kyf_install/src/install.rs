@@ -3,7 +3,9 @@
 //! L'ordre compte : l'inventaire, le désinstallateur, l'entrée de Windows, le programme, puis les raccourcis et les associations. Arrêté
 //! n'importe où, l'installateur relancé répare, et le désinstallateur nettoie.
 
-use crate::entries::{DISPLAY_VERSION, Entry, KEYS, LOCATION, Rule, UNINSTALL, entries, is_named};
+use crate::entries::{
+    DISPLAY_VERSION, Entry, KEYS, LOCATION, Rule, UNINSTALL, entries, is_named, is_surely_ours,
+};
 use crate::inventory::{INVENTORY, Inventory, aside, aside_object, is_ours};
 use crate::journal::{Before, Known, Undo, Undone};
 use crate::place::{Site, same};
@@ -645,16 +647,14 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
                 files.push(new);
             }
         }
-        // Installé déjà, mais l'inventaire d'alors est perdu : ces clés sont de nous. Le retrait n'enlève que celles qu'il trouve vides.
+        // Installé déjà, mais l'inventaire d'alors est perdu : rien ne dit plus qui a créé les clés communes. Dans le doute, elles restent.
         let is_there = |key| {
             let found = self.engine.machine.has_key(key);
             found.map_err(failed(Object::Registry, Act::Read))
         };
         let mut keys = match (old, &self.noted) {
             (Some(old), _) => old.keys.clone(),
-            (None, Some(_)) => KEYS.to_vec(),
-            // Coupée dans un autre dossier, entre notre clé et sa première valeur : ce qui la contient est peut-être de nous aussi.
-            (None, None) if is_there(UNINSTALL)? => path_to(UNINSTALL).collect(),
+            (None, Some(_)) => KEYS.into_iter().filter(|key| is_surely_ours(key)).collect(),
             (None, None) => Vec::new(),
         };
         for key in entries.iter().flat_map(|entry| path_to(&entry.key)) {

@@ -10,7 +10,7 @@
 #[path = "vrai_poste/ecart.rs"]
 mod ecart;
 
-use ecart::{Gap, packages};
+use ecart::{Gap, packages, unread};
 use std::collections::BTreeSet;
 
 const ADDED: &str = include_str!("vrai_poste/paquets.txt");
@@ -163,6 +163,47 @@ fn ce_qui_manque_ne_s_excuse_jamais() {
     let gap = Gap::new(&found, &before, &BTreeSet::new(), &found);
     assert_eq!(gap.less, [gone]);
     assert!(!gap.is_empty());
+}
+
+/// Ce qu'a montré un contrôle chez GitHub le 2 janvier 2027 : Windows installait ses paquets, et tout ce qui suit `Local Settings` manquait
+/// au relevé, dans l'ordre du registre. La lecture s'était très probablement arrêtée là.
+#[test]
+fn un_releve_lu_a_moitie_se_reconnait() {
+    let names = [
+        "Extensions",
+        "insiderhub",
+        "Local Settings",
+        "microsoft-edge-holographic",
+        "ms-appinstaller",
+        "ms-xbl-3d8b930f",
+        "NotificationData",
+        "PackagedCom",
+        "windowsdefender",
+    ];
+    let direct: String = names.iter().map(|name| format!("{}\r\n", class(name))).collect();
+    let read = |names: &[&str]| -> String {
+        let lines = names.iter().map(|name| {
+            let key = class(name);
+            format!("{key}\r\n    URL Protocol    REG_SZ    \r\n\r\n{key}\\Dedans\r\n\r\n")
+        });
+        lines.collect()
+    };
+    let alone = |key: &str| format!("\r\n{key}\r\n    URL Protocol    REG_SZ    \r\n");
+    assert_eq!(unread(&direct, &read(&names), alone), [""; 0]);
+    let mut expected: Vec<_> = names[3..].iter().map(|name| class(name)).collect();
+    expected.sort();
+    assert_eq!(unread(&direct, &read(&names[..3]), alone), expected);
+    // Une seule sautée, une clé du même nom plus bas, ou rien de lu du tout.
+    let but_one = [&names[..4], &names[5..]].concat();
+    let below = read(&but_one) + &class(r"Extensions\ms-appinstaller");
+    assert_eq!(unread(&direct, &below, alone), [class("ms-appinstaller")]);
+    assert_eq!(unread(&direct, "", alone).len(), names.len());
+    // Partie depuis, ou vide : `reg query` ne dit rien d'elle, ou seulement son nom.
+    for said in [String::new, || format!("\r\n{}\r\n", class("ms-appinstaller"))] {
+        assert_eq!(unread(&direct, &read(&but_one), |_| said()), [""; 0]);
+    }
+    // Une partie du registre qui n'existe pas.
+    assert_eq!(unread("", "", alone), [""; 0]);
 }
 
 /// Un relevé pris au milieu d'une installation de Windows : le paquet de cette classe n'est pas encore écrit.

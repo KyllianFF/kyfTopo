@@ -22,11 +22,11 @@ mod temoin;
 
 #[cfg(windows)]
 mod poste {
-    use super::releve::{assert_same, comes, compare, is_allowed, notes, photo, places, reg, start};
+    use super::releve::{assert_same, comes, is_allowed, notes, photo, places, reg, start};
     use super::temoin::Witness;
     use kyf_install::{
-        Drafts, Engine, Fate, Flow, Kept, Machine, Order, Others, Package, Progress, RELAY, REMOVE, Refusal,
-        Situation, Stop, SystemMachine, Version, keep_own_program, relay, stand_guard,
+        Drafts, Engine, Fate, Flow, Kept, Machine, Order, Others, Package, Progress, REGISTRY_KEYS, RELAY,
+        REMOVE, Refusal, Situation, Stop, SystemMachine, Version, keep_own_program, relay, stand_guard,
     };
     use kyf_storage::{Disk, SystemDisk};
     use std::ffi::OsString;
@@ -38,6 +38,16 @@ mod poste {
     const WAIT: &str = "attend";
     const LEAVE: &str = "retire";
     const CUT: &str = "coupe";
+
+    /// Les clés que cette installation a créées et qui servent à tous. Celle qui contient vient avant.
+    fn common_keys(folder: &Path) -> Vec<&'static str> {
+        let text = std::fs::read_to_string(folder.join("installation.txt")).unwrap();
+        REGISTRY_KEYS
+            .into_iter()
+            .filter(|key| !key.to_lowercase().contains("kyftopo"))
+            .filter(|key| text.lines().any(|line| line == format!("cle {key}")))
+            .collect()
+    }
 
     pub fn main() {
         // Avant tout rôle : chacun installe ou retire pour de vrai. Un échec, et non un silence : chez GitHub, une variable oubliée
@@ -281,6 +291,7 @@ mod poste {
             ..everything()
         };
         engine().install(&old, &order, &mut |_| Flow::Go).unwrap();
+        let created = common_keys(&chosen);
         // Un antivirus peut encore y lire.
         assert!(comes(|| std::fs::remove_dir_all(chosen.parent().unwrap()).is_ok()));
         assert_eq!(install(&new), Ok(Situation::Gone));
@@ -289,18 +300,12 @@ mod poste {
             assert_eq!(target, Some(program.clone()));
         }
         assert_eq!(leave(&folder), r#"Ok("[]")"#);
-        // Rien de plus qu'avant. Une clé vide qui contenait les nôtres a pu partir avec elles.
-        let after = photo();
-        let gap = compare(&after, &before);
-        assert!(gap.more.is_empty(), "{gap}");
-        let less = gap.less;
-        assert!(
-            less.iter()
-                .all(|line| line.starts_with("HKEY_") && !line.contains(" :: ")),
-            "{less:#?}"
-        );
-        for key in less {
-            reg(&["add", &key, "/f"]);
+        // Aucune clé d'avant nous n'est partie. L'inventaire perdu, celles que kyfTopo avait créées et qui servent à tous restent,
+        // vides, et elles seules : ce premier inventaire les nommait.
+        let lines = created.iter().map(|key| format!(r"HKEY_CURRENT_USER\{key}"));
+        assert_same(&photo(), &before.iter().cloned().chain(lines).collect());
+        for key in created.iter().rev() {
+            assert_eq!(SystemMachine.remove_empty_key(key), Ok(true), "{key}");
         }
         assert_same(&photo(), &before);
         install(&new).unwrap();

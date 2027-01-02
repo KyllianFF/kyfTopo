@@ -3,10 +3,12 @@
 
 use crate::faux_disque::{Breakdown, When};
 use crate::faux_systeme::{World, home};
+use crate::installer::vanish;
 use crate::{NEW, OLD, everything, install, remove, usual};
-use kyf_install::{Data, Fate, Flow, Machine, Order, Stop};
+use kyf_install::{Data, Fate, Flow, Machine, Order, Situation, Stop};
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::rc::Rc;
 
 const LIST: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -16,6 +18,16 @@ const SHARED: [&str; 8] = [
     r"Software\Classes\Applications",
     r"Software\Classes\.kyftopo",
     r"Software\Classes\.kyftopo\OpenWithProgids",
+    r"Software\Classes\.drawio",
+    r"Software\Classes\.drawio\OpenWithProgids",
+    r"Software\Classes\.vsdx",
+    r"Software\Classes\.vsdx\OpenWithProgids",
+];
+
+/// Et qui ne sont pas non plus à nos fichiers : d'autres programmes s'en servent.
+const COMMON: [&str; 6] = [
+    LIST,
+    r"Software\Classes\Applications",
     r"Software\Classes\.drawio",
     r"Software\Classes\.drawio\OpenWithProgids",
     r"Software\Classes\.vsdx",
@@ -46,6 +58,10 @@ fn keys(world: &World) -> BTreeSet<String> {
     world.machine.state.borrow().keys.clone()
 }
 
+fn list() -> BTreeSet<String> {
+    BTreeSet::from([LIST.to_owned()])
+}
+
 /// Tout part, de ce poste ou d'une copie. Jamais installé, il n'y a rien à retirer.
 #[track_caller]
 fn leaves(world: &World, when: &str) -> BTreeSet<String> {
@@ -71,9 +87,12 @@ fn chosen() -> Order {
     }
 }
 
+/// Une seule coupure laisse quelque chose : dans un dossier choisi, entre la clé de kyfTopo et sa première valeur, puis refaite ailleurs.
+/// Plus rien ne dit alors que la clé qui la contient, vide, est de nous.
 #[test]
 fn une_installation_coupee_ne_laisse_aucune_cle() {
     let before = keys(&bare(false));
+    let mut left_over = BTreeSet::new();
     for order in [everything(), chosen()] {
         for is_old in [false, true] {
             for at in 0..count(is_old, |world| drop(install(world, &NEW, &order))) {
@@ -88,7 +107,16 @@ fn une_installation_coupee_ne_laisse_aucune_cle() {
                         let folder = done.program.parent().unwrap().to_string_lossy().into_owned();
                         let removed = after.engine().remove(&folder, Fate::Keep, &mut |_| {});
                         assert!(removed.is_ok(), "{when} {removed:?}");
-                        assert_eq!(keys(&after), before, "{when}, réparée puis retirée");
+                        let left = keys(&after);
+                        if Some(&folder) != order.folder.as_ref()
+                            && order.folder.is_some()
+                            && left.contains(LIST)
+                        {
+                            assert_eq!(left, &before | &list(), "{when}, refaite ailleurs puis retirée");
+                            left_over.insert((is_old, at));
+                        } else {
+                            assert_eq!(left, before, "{when}, réparée puis retirée");
+                        }
                     }
                     if order.folder.is_none() {
                         for after in world.after_reboot() {
@@ -100,6 +128,8 @@ fn une_installation_coupee_ne_laisse_aucune_cle() {
             }
         }
     }
+    // Avant une opération, ou à la fin de celle d'avant : le même instant.
+    assert!(left_over.len() <= 2, "{left_over:?}");
 }
 
 /// Annulée, ou en panne : ce qui est remis l'est aussi dans le registre.
@@ -134,8 +164,8 @@ fn une_installation_annulee_ou_ratee_ne_laisse_aucune_cle() {
     }
 }
 
-/// Une seule coupure laisse quelque chose : juste entre le retrait de la clé de kyfTopo et celui de la clé qui la contenait. Plus rien
-/// alors ne dit que nous l'avions créée. Elle est vide.
+/// Une coupure à la toute fin laisse une clé vide : l'inventaire est déjà effacé, et plus rien ne dit que nous avions créé celle qui
+/// contient la clé de kyfTopo.
 #[test]
 fn un_retrait_coupe_ne_laisse_au_pire_que_la_derniere_cle() {
     let before = keys(&bare(false));
@@ -145,21 +175,24 @@ fn un_retrait_coupe_ne_laisse_au_pire_que_la_derniere_cle() {
             let world = bare(true);
             world.disk.crash(moment);
             let _ = remove(&world, Fate::Keep);
-            let list = BTreeSet::from([LIST.to_owned()]);
-            let is_between = keys(&world) == &before | &list;
+            let has_inventory = world.content(&usual().join("installation.txt")).is_some();
+            let is_late = !has_inventory && keys(&world).contains(LIST);
             for after in world.after_reboot() {
                 let left = leaves(&after, &format!("{moment:?}"));
-                if is_between {
-                    assert_eq!(left, &before | &list, "{moment:?}");
+                if is_late {
+                    assert_eq!(left, &before | &list(), "{moment:?}");
                 } else {
                     assert_eq!(left, before, "{moment:?}");
                 }
             }
-            left_over += usize::from(is_between);
+            left_over += usize::from(is_late);
         }
     }
-    // Avant la dernière opération, ou à la fin de celle d'avant : le même instant.
-    assert!(left_over <= 2, "{left_over}");
+    println!(
+        "{left_over} sur {}",
+        2 * count(true, |world| drop(remove(world, Fate::Keep)))
+    );
+    assert!(left_over > 0);
 }
 
 /// Un autre programme retire une clé vide pendant que kyfTopo s'installe : c'est alors kyfTopo qui la crée, et il doit le savoir.
@@ -276,6 +309,68 @@ fn une_cle_occupee_un_instant_pendant_le_retrait_reste() {
     }
     println!("{lost:?} sur {most}");
     assert!(!lost.is_empty());
+}
+
+/// Un compte où ces clés étaient là avant nous, vides.
+fn bare_with(shared: &[&str]) -> World {
+    let world = bare(false);
+    for key in shared {
+        world.machine.make_key(key);
+    }
+    world.disk.restart();
+    world
+}
+
+/// Ce qu'a montré un second contrôle chez GitHub : l'inventaire perdu, le retrait enlevait `Uninstall`, vide mais là avant nous.
+#[test]
+fn sans_inventaire_une_cle_commune_d_avant_nous_reste() {
+    let folder = chosen().folder.unwrap();
+    for start in [bare as fn(bool) -> World, |_| bare_with(&COMMON)] {
+        // Le dossier effacé à la main, puis kyfTopo installé ailleurs.
+        let moved = start(false);
+        let before = keys(&moved);
+        install(&moved, &OLD, &chosen()).unwrap();
+        vanish(&moved, Path::new(&folder));
+        assert_eq!(
+            install(&moved, &NEW, &everything()).unwrap().before,
+            Situation::Gone
+        );
+        // L'inventaire abîmé.
+        let damaged = start(false);
+        install(&damaged, &OLD, &everything()).unwrap();
+        damaged.put(&usual().join("installation.txt"), b"abime");
+        for (world, when) in [(moved, "dossier perdu"), (damaged, "inventaire abîmé")] {
+            let left = leaves(&world, when);
+            assert!(left.is_superset(&before), "{when} {left:?}");
+            // Celles que nous avions créées peuvent rester, vides ; aucune ne porte notre nom.
+            for key in left.difference(&before) {
+                assert!(COMMON.contains(&key.as_str()), "{when} {key}");
+                let state = world.machine.state.borrow();
+                assert!(!state.values.keys().any(|(one, _)| one == key), "{when} {key}");
+            }
+        }
+    }
+}
+
+/// Coupée n'importe où, refaite là ou ailleurs, puis retirée : aucune de celles qui étaient là ne part.
+#[test]
+fn une_coupure_n_emporte_aucune_cle_d_avant_nous() {
+    let before = keys(&bare_with(&SHARED));
+    for order in [everything(), chosen()] {
+        let whole = bare_with(&SHARED);
+        install(&whole, &NEW, &order).unwrap();
+        for at in 0..whole.disk.operations() {
+            let world = bare_with(&SHARED);
+            world.disk.crash(When::During(at));
+            let _ = install(&world, &NEW, &order);
+            for after in world.after_reboot() {
+                let done = install(&after, &NEW, &everything()).unwrap();
+                let folder = done.program.parent().unwrap().to_string_lossy().into_owned();
+                after.engine().remove(&folder, Fate::Keep, &mut |_| {}).unwrap();
+                assert_eq!(keys(&after), before, "{at} {:?}", order.folder);
+            }
+        }
+    }
 }
 
 /// Une valeur d'un autre, dans une clé que nous avons créée : elle reste, avec sa clé.
