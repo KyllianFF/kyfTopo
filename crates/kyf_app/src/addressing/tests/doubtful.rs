@@ -115,6 +115,9 @@ fn une_suite_d_adresses_n_est_pas_libre() {
         "10.0.10.{1..20}".to_owned(),
         "10.0.10.1, .[2-20]".to_owned(),
         "10.0.10.1, .2 à .20".to_owned(),
+        "10.0.10.1-20 réservées".to_owned(),
+        "10.0.10.1 à .20 réservées".to_owned(),
+        "10.0.10.1 - 20, réservées".to_owned(),
         "10.0.10.1 - 10.0.10.9, .9-.20".to_owned(),
     ];
     for joint in joints {
@@ -166,32 +169,96 @@ fn une_suite_d_adresses_n_est_pas_libre() {
     assert!(said.contains("10.0.10.2 à 10.0.10.19, À vérifier"), "{said}");
 }
 
-/// Elle se borne à chaque plage, et rien ne se compte adresse par adresse : celle d'IPv6 ne finirait jamais.
+/// Un schéma avec ce texte pour nom, dans un sens puis dans l'autre, et dans un champ d'adresse.
+fn both_ways([one, other]: [&str; 2], vlans: &[Vlan]) -> Vec<Addressing> {
+    let texts = [format!("VPN {one} - {other}"), format!("VPN {other} à {one}")];
+    let all = texts
+        .iter()
+        .flat_map(|text| [pc(text, ""), pc("PC-1", text)].map(|device| own(vec![device], vlans.to_vec())));
+    all.collect()
+}
+
+/// Jusqu'à 1 024 adresses d'un même réseau privé, ou toutes publiques, c'est une suite, même sur plusieurs plages : elle se borne à chacune.
 #[test]
 fn une_suite_sur_plusieurs_plages_les_prend_toutes() {
-    let own = own(
-        vec![
-            pc("VPN 10.0.10.100 à 10.0.20.5", ""),
-            pc("2001:db8:10::5 - 2001:db8:20::5", ""),
-        ],
-        vec![
-            vlan(10, "Bureaux", &["10.0.10.0/24", "2001:db8:10::/64"]),
-            vlan(15, "Ateliers", &["10.0.15.0/24", "2001:db8:15::/64"]),
-            vlan(20, "Serveurs", &["10.0.20.0/24", "2001:db8:20::/64"]),
-        ],
-    );
-    let free = |subnet: &str| {
-        let content = &range(&own, subnet).content;
-        (content.next(), content.free)
-    };
-    assert_eq!(free("10.0.10.0/24"), (Some(ip("10.0.10.1")), 99));
-    assert_eq!(free("10.0.15.0/24"), (None, 0));
-    assert_eq!(free("10.0.20.0/24"), (Some(ip("10.0.20.6")), 249));
-    assert_eq!(free("2001:db8:10::/64"), (Some(ip("2001:db8:10::1")), 4));
-    assert_eq!(free("2001:db8:15::/64"), (None, 0));
-    assert_eq!(free("2001:db8:20::/64").0, Some(ip("2001:db8:20::6")));
-    is_never_free(&own, "10.0.15.7");
-    is_never_free(&own, "2001:db8:15::abcd");
+    let vlans = [
+        vlan(10, "Bureaux", &["10.0.10.0/24", "2001:db8:10::/120"]),
+        vlan(11, "Ateliers", &["10.0.11.0/24", "2001:db8:10::100/120"]),
+    ];
+    for own in both_ways(["10.0.10.200", "10.0.11.50"], &vlans) {
+        let free = |subnet: &str| range(&own, subnet).content.free;
+        assert_eq!((free("10.0.10.0/24"), free("10.0.11.0/24")), (199, 204));
+        is_never_free(&own, "10.0.10.254");
+        is_never_free(&own, "10.0.11.1");
+        assert!(is_free(&own, "10.0.10.199") && is_free(&own, "10.0.11.51"));
+    }
+    for own in both_ways(["2001:db8:10::f0", "2001:db8:10::10f"], &vlans) {
+        is_never_free(&own, "2001:db8:10::ff");
+        is_never_free(&own, "2001:db8:10::101");
+        assert!(is_free(&own, "2001:db8:10::ef") && is_free(&own, "2001:db8:10::110"));
+    }
+    // 1 024 adresses tout juste, puis une de trop.
+    let wide = [vlan(
+        1,
+        "Tout",
+        &["10.0.0.0/16", "2001:db8::/64", "198.51.0.0/16"],
+    )];
+    for [first, last, after, middle] in [
+        ["10.0.8.0", "10.0.11.255", "10.0.12.0", "10.0.9.9"],
+        ["198.51.8.0", "198.51.11.255", "198.51.12.0", "198.51.9.9"],
+        ["2001:db8::1", "2001:db8::400", "2001:db8::401", "2001:db8::200"],
+    ] {
+        for own in both_ways([first, last], &wide) {
+            [first, middle, last]
+                .iter()
+                .for_each(|one| is_never_free(&own, one));
+            assert!(is_free(&own, after));
+        }
+        for own in both_ways([first, after], &wide) {
+            [first, after].iter().for_each(|one| is_never_free(&own, one));
+            assert!(is_free(&own, middle) && is_free(&own, last), "{first} - {after}");
+        }
+    }
+}
+
+/// Plus longue, ou d'un réseau à l'autre, c'est un lien : ses deux bouts, et rien entre.
+#[test]
+fn un_lien_entre_deux_reseaux_ne_prend_que_ses_bouts() {
+    let vlans = [
+        vlan(10, "Bureaux", &["10.0.10.0/24", "2001:db8:10::/64"]),
+        vlan(20, "Serveurs", &["10.0.20.0/24", "2001:db8:20::/64"]),
+        vlan(30, "Site", &["172.16.0.0/16", "192.168.1.0/24"]),
+        vlan(
+            40,
+            "Bord",
+            &[
+                "10.0.0.0/30",
+                "9.255.255.0/24",
+                "192.167.255.0/24",
+                "192.168.0.0/24",
+            ],
+        ),
+    ];
+    for ends in [
+        ["10.0.10.1", "192.168.1.1"],
+        ["10.0.10.1", "10.0.20.1"],
+        ["172.16.0.1", "192.168.1.1"],
+        ["2001:db8:10::1", "2001:db8:20::1"],
+        // Voisines, mais l'une est publique.
+        ["9.255.255.250", "10.0.0.2"],
+        ["192.167.255.250", "192.168.0.2"],
+        ["2001:db8:10:0:ffff:ffff:ffff:fff0", "2001:db8:10:1::1"],
+    ] {
+        let empty = own(Vec::new(), vlans.to_vec());
+        for own in both_ways(ends, &vlans) {
+            for (range, before) in own.ranges.iter().zip(&empty.ranges) {
+                let inside = ends.iter().filter(|one| range.subnet.has(ip(one))).count();
+                let left = before.content.free - inside as u128;
+                assert_eq!(range.content.free, left, "{ends:?}, {}", range.subnet);
+            }
+            ends.iter().for_each(|one| is_never_free(&own, one));
+        }
+    }
 }
 
 #[test]
@@ -327,6 +394,10 @@ fn ce_qui_ne_se_comprend_pas_ne_fait_pas_une_suite() {
     for text in [
         "10.0.10.1 - 2e étage",
         "10.0.10.1 - 2026",
+        "10.0.10.1 - 250 Go",
+        "10.0.10.1 – 20 postes",
+        "10.0.10.1 à 20 %",
+        "10.0.10.1, 2 serveurs",
         "10.0.10.1 à vérifier",
         "10.0.10.1-eth0",
         "10.0.10.1, 2.5 GHz",

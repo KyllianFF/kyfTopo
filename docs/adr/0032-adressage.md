@@ -14,7 +14,9 @@
 
 **Une suite, une liste, un bloc.** Ils se lisent dans tous les textes, sur une même ligne.
 
-- « 10.0.10.1 - 10.0.10.10 », avec « – », « à », « au », « to », « .. » ou « … », espaces ou non, et « 10.0.10.1 - 10 » : rien de toute la suite ne se propose. Dans un champ d'adresse, ses deux bouts sont pris, et le milieu est « À vérifier ». Sur plusieurs plages, elle se borne à chacune.
+- « 10.0.10.1 - 10.0.10.10 », avec « – », « à », « au », « to », « .. » ou « … », espaces ou non, et « 10.0.10.1 - 10 » : rien de toute la suite ne se propose. Dans un champ d'adresse, ses deux bouts sont pris, et le milieu est « À vérifier ». Sur plusieurs plages, « 10.0.10.200 - 10.0.11.50 », elle se borne à chacune.
+- Une suite a 1 024 adresses au plus, et reste dans un seul réseau privé (10/8, 172.16/12 ou 192.168/16), ou toute publique ; en IPv6, dans un même /64. Sinon, « VPN 10.0.10.1 - 192.168.1.1 » ou « 10.0.10.1 - 10.0.20.1 » sont les deux bouts d'un lien : ils sont retenus, et rien entre.
+- « 10.0.10.5 - 250 Go » : après une espace, un nombre suivi d'une unité ou d'un mot n'est pas une fin d'adresse. Collé, « 10.0.10.100-150 réservées », il en est une.
 - « 10.0.10.1/10.0.10.2 », « 10.0.10.1, .2 », « 10.0.10.1,2 », « 10.0.10.[1-5] » : chacune compte.
 - « DHCP 10.0.10.128/25 » : le bloc ne se propose pas dans une plage plus grande, et il n'est pas pris. « LAN 10.0.10.0/24 » n'est que le nom de la plage : elle reste libre. Deux blocs joints, « 10.0.10.0/24 - 10.0.20.0/24 », sont un lien, pas une suite.
 

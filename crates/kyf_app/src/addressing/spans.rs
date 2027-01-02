@@ -13,6 +13,9 @@ use super::subnet::{Key, address, key};
 use crate::exporting::mask::{after_dot, byte_at, folded, four_at, joined_at, six_at};
 use std::net::{IpAddr, Ipv4Addr};
 
+/// Au-delà, deux adresses jointes sont plutôt les deux bouts d'un lien.
+const LONGEST: u128 = 1024;
+
 /// Ce que devient « à », « to » ou « … » : un signe qu'aucune adresse n'emploie.
 const UP_TO: char = '…';
 
@@ -222,10 +225,34 @@ fn whole_range(text: &[char], one: &One, end: usize, found: &mut Spans) -> Optio
     Some(mask_at(text, to.end).1)
 }
 
-/// Dans un sens ou dans l'autre : « 10.0.10.9 - 10.0.10.1 » est la même suite.
+/// Dans un sens ou dans l'autre : « 10.0.10.9 - 10.0.10.1 » est la même suite. Trop longue, ou d'un réseau à l'autre, « 10.0.10.1 -
+/// 10.0.20.1 » n'en est pas une : on n'en retient que les deux bouts.
 fn add(one: IpAddr, other: IpAddr, found: &mut Spans) {
+    let is_near = network(one) == network(other);
     let (one, other) = (key(one), key(other));
-    found.all.push((one.min(other), one.max(other)));
+    let (first, last) = (one.min(other), one.max(other));
+    if is_near && last.1 - first.1 < LONGEST {
+        found.all.push((first, last));
+    } else {
+        found.all.extend([(first, first), (last, last)]);
+    }
+}
+
+/// Ce que deux adresses ont en commun si une suite peut aller de l'une à l'autre : leur réseau privé, ou d'être publiques ; en IPv6, leur
+/// `/64`.
+fn network(address: IpAddr) -> (bool, u128) {
+    match address {
+        IpAddr::V4(own) => {
+            let private = match own.octets() {
+                [10, ..] => 1,
+                [172, 16..=31, ..] => 2,
+                [192, 168, ..] => 3,
+                _ => 0,
+            };
+            (false, private)
+        }
+        IpAddr::V6(own) => (true, own.to_bits() >> 64),
+    }
 }
 
 fn skip_spaces(text: &[char], at: usize) -> usize {
@@ -269,7 +296,8 @@ fn target(text: &[char], at: usize, from: IpAddr) -> Option<(IpAddr, usize)> {
     (is_same && block(one.address, prefix).is_none()).then_some((one.address, end))
 }
 
-/// La fin d'une adresse, celle de `from` pour le reste : « 20 », « .20 », et « ::20 » en IPv6.
+/// La fin d'une adresse, celle de `from` pour le reste : « 20 », « .20 », et « ::20 » en IPv6. Après une espace, un nombre suivi d'un mot
+/// compte autre chose : « 10.0.10.5 - 250 Go ». Collé, « 10.0.10.5-250 réservées », c'est bien une fin.
 fn part_at(text: &[char], at: usize, from: IpAddr) -> Option<(IpAddr, usize)> {
     let is_cut = |end: usize| {
         let rest = text.get(end..).unwrap_or_default();
@@ -278,12 +306,22 @@ fn part_at(text: &[char], at: usize, from: IpAddr) -> Option<(IpAddr, usize)> {
             .is_some_and(|sign| sign.is_alphanumeric() || *sign == ':')
             || matches!(rest, ['.', next, ..] if next.is_ascii_digit())
     };
+    let is_apart = at.checked_sub(1).is_some_and(|at| text[at] == ' ');
+    let counts = |end: usize| {
+        let rest = text.get(skip_spaces(text, end)..).unwrap_or_default();
+        let is_joint = matches!(rest, ['e', 't', ' ', ..] | ['a', ' ', ..] | ['a', 'u', ' ', ..]);
+        let is_word = rest
+            .first()
+            .is_some_and(|sign| sign.is_alphabetic() || matches!(sign, '%' | '°' | '€'));
+        is_apart && is_word && !is_joint
+    };
     match from {
         IpAddr::V4(own) => {
-            let at = at + usize::from(text.get(at) == Some(&'.'));
+            let is_dotted = text.get(at) == Some(&'.');
+            let at = at + usize::from(is_dotted);
             let (last, end) = byte_at(text, at)?;
             let [a, b, c, _] = own.octets();
-            (!is_cut(end)).then(|| (Ipv4Addr::new(a, b, c, last).into(), end))
+            (!is_cut(end) && (is_dotted || !counts(end))).then(|| (Ipv4Addr::new(a, b, c, last).into(), end))
         }
         IpAddr::V6(_) => {
             let rest = text.get(at..)?;
@@ -293,8 +331,7 @@ fn part_at(text: &[char], at: usize, from: IpAddr) -> Option<(IpAddr, usize)> {
             let end = start + digits.len();
             // « de » est aussi un nombre ; après une espace, c'est un mot.
             let is_word = start == at
-                && at.checked_sub(1).is_some_and(|at| text[at] == ' ')
-                && !digits.contains(|sign: char| sign.is_ascii_digit());
+                && (counts(end) || is_apart && !digits.contains(|sign: char| sign.is_ascii_digit()));
             let last = u16::from_str_radix(&digits, 16)
                 .ok()
                 .filter(|_| !is_word && !is_cut(end))?;
