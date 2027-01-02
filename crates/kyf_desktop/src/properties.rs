@@ -14,6 +14,7 @@ mod inventory;
 pub mod panel;
 pub(crate) mod pieces;
 mod port_fields;
+mod port_row;
 mod ports;
 pub mod related;
 mod relation;
@@ -610,22 +611,6 @@ impl Properties {
         });
     }
 
-    /// Où il tiendrait pour ce qui est choisi : l'onglet Ports est plus large.
-    pub fn place(&self, ui: &Ui, bars: &Bars) -> Room {
-        self.room_for(ui, bars, None)
-    }
-
-    fn room_for(&self, ui: &Ui, bars: &Bars, low: Option<f32>) -> Room {
-        // Les ports ne se montrent que pour un seul.
-        let is_one = self.target.as_ref().is_none_or(|target| target.devices.len() < 2);
-        let width = if self.tab == Tab::Ports && low.is_none() && is_one {
-            drawer::wide(ui.max_rect().width())
-        } else {
-            drawer::WIDTH
-        };
-        Room::new(ui, bars, width, low)
-    }
-
     /// Au début d'une image : décide s'il se voit, où, et ce qu'il montre. Rend la saisie à écrire si son champ s'en va.
     pub fn settle(
         &mut self,
@@ -665,7 +650,7 @@ impl Properties {
             .target
             .as_ref()
             .is_some_and(|target| target.cables > 0 && target.lines().is_empty());
-        let room = self.room_for(ui, bars, is_short.then_some(SHORT));
+        let room = Room::new(ui, bars, drawer::WIDTH, is_short.then_some(SHORT));
         // Étroite, la fenêtre serait à moitié couverte à chaque clic : sans rien de choisi, il se ferme.
         let is_idle = !hands.is_busy && !hands.carries && !self.is_aside;
         if session.selection().is_empty() && !room.opens_alone && is_idle {
@@ -949,7 +934,7 @@ pub struct Click {
     pub room: Room,
 }
 
-/// Où tiendrait un tiroir de la largeur d'habitude : celui de la revue.
+/// Où tiendrait un tiroir : celui des propriétés comme celui de la revue.
 pub fn room(ui: &Ui, bars: &Bars) -> Room {
     Room::new(ui, bars, drawer::WIDTH, None)
 }

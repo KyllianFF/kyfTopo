@@ -2,7 +2,8 @@
 
 use super::panel::{Row, See, UNDER_LABEL, is_step};
 use super::pieces::{Note, Tone, choice, label};
-use super::ports::{BETWEEN, Bulk, Holder, Ports, ROWS, part};
+use super::port_row::mono;
+use super::ports::{BETWEEN, Bulk, Holder, Ports, ROWS, part, row_id};
 use super::{Ask, Enter, Entry, Properties, Typed, entry_id};
 use crate::theme::{self, Palette, RADIUS_TOUCH, TEXT, regular};
 use crate::widgets::{
@@ -123,7 +124,8 @@ impl Ports {
 }
 
 impl Properties {
-    /// Le port déplié : son lien, son nom, son débit, son mode, ses VLAN, et ce qu'on peut en faire.
+    /// Le port déplié : ses liens s'il en a plusieurs, son nom, son débit, ce que l'on en note, son mode, ses VLAN, son adresse, et ce qu'on peut
+    /// en faire.
     pub(super) fn unfolded(
         &mut self,
         ui: &mut Ui,
@@ -162,6 +164,7 @@ impl Properties {
             name: match field {
                 Entry::PortName(_) => Entry::PortName(port.clone()).label(),
                 Entry::PortSpeed(_) => Entry::PortSpeed(port.clone()).label(),
+                Entry::PortDescription(_) => Entry::PortDescription(port.clone()).label(),
                 Entry::PortUntagged(_) => Entry::PortUntagged(port.clone()).label(),
                 _ => Entry::PortTagged(port.clone()).label(),
             },
@@ -178,6 +181,11 @@ impl Properties {
         let speed = row(Entry::PortSpeed(port.clone()), &now.speed, "Non précisé");
         let notes = [note(&said.name_note), Vec::new()];
         self.pair(inner, see, [name, speed], notes, asks);
+
+        inner.add_space(ROWS);
+        let hint = if changes { "" } else { details::NO_NOTE };
+        let noted = row(Entry::PortDescription(port.clone()), &now.description, hint);
+        self.entry(inner, see, noted, Vec::new(), asks);
 
         inner.add_space(ROWS);
         let line = inner.cursor().top();
@@ -250,6 +258,8 @@ impl Properties {
             }
         }
 
+        self.address(inner, see, key, port, asks);
+
         if changes {
             inner.add_space(ROWS + 2.0);
             self.acts(inner, see, key, (port, &said), now.is_disabled, asks);
@@ -270,9 +280,47 @@ impl Properties {
         ui.painter().hline(whole.x_range(), end - 0.5, edge);
     }
 
-    /// « Relié à FW-1 · x1 » : un clic y va.
+    /// Son adresse, s'il en a une, avec ce qu'elle a d'étonnant. Elle se donne dans l'onglet « Réseau ».
+    fn address(
+        &mut self,
+        ui: &mut Ui,
+        see: &See<'_>,
+        key: &(Work, ObjectId),
+        port: &ObjectId,
+        asks: &mut Vec<Ask>,
+    ) {
+        let (device, field) = (&key.1, Entry::PortAddress(port.clone()));
+        let Some(own) = details::device(see.session.document(), device) else {
+            return;
+        };
+        let address = own.port_addresses.iter().find(|one| one.port == port);
+        let Some(address) = address.map(|one| one_line(one.address)) else {
+            if matches!(&self.enters, Some(Enter::Own(own)) if *own == field) {
+                // Effacée d'ici : le clavier revient à la ligne du port.
+                self.enters = Some(Enter::At(row_id(key, port)));
+            }
+            return;
+        };
+        self.doubt(see, device, &own);
+        let notes = self.doubts_of(&field);
+        ui.add_space(ROWS);
+        let row = Row {
+            device,
+            name: field.label(),
+            field,
+            value: &address,
+            hint: "",
+            font: mono(TEXT),
+        };
+        self.entry(ui, see, row, notes, asks);
+    }
+
+    /// « Relié à FW-1 · x1 » : un clic y va. Un seul bout se lit déjà dans la ligne.
     fn ends(&mut self, ui: &mut Ui, see: &See<'_>, port: &ObjectId, asks: &mut Vec<Ask>) {
-        let towards = self.ports.towards(port);
+        let mut towards = self.ports.towards(port);
+        if towards.len() < 2 {
+            towards.clear();
+        }
         let more = towards.len().saturating_sub(MOST_ENDS);
         for end in towards.into_iter().take(MOST_ENDS) {
             let note = Note {

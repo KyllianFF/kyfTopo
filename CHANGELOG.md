@@ -169,6 +169,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - « Réseau » écrit le masque en toutes lettres et la plage de l'adresse, et reçoit la passerelle et les serveurs DNS. Une passerelle hors du sous-réseau se signale, sans rien bloquer.
 - « Réseau » montre aussi les VLAN des ports. « Ajouter » en donne un à une suite de ports, en accès ou tagué : ce que cela change se lit avant, et un seul Ctrl+Z le reprend.
 - « Inventaire » commence par l'emplacement et finit par des notes techniques. Passerelle, serveurs DNS et notes se masquent à l'export, ou se signalent.
+- L'onglet « Ports » se lit en lignes : le nom d'en face en entier, puis le mode et les VLAN. « Tous », « Reliés » et « Libres » s'ajoutent au filtre. Sur la façade, un trunk a un trait et une légende dit les quatre états ; un clic ouvre le port, Ctrl+clic et Maj+clic choisissent. Un port a aussi une description.
 
 ### Retiré
 

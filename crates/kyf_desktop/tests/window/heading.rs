@@ -2,13 +2,14 @@
 
 use super::add::message;
 use super::modify::{at, click, focused};
-use super::ports::{id, key, view};
+use super::page_list::{open_list, row};
+use super::ports::{click_on, id, key, view};
 use super::properties::{
     DRAWER, alt_enter, device, is_open, retype, said, show, sized, tab, title, undo, wide,
 };
 use super::*;
-use kyf_app::Command;
 use kyf_app::details;
+use kyf_app::{Command, PageCommand};
 use kyf_desktop::theme::Palette;
 
 const TITLE: &str = "Nouveau nom";
@@ -332,6 +333,93 @@ fn en_lecture_seule_le_nom_ne_s_ouvre_pas() {
     click(&mut window, name, Modifiers::NONE);
     window.run();
     assert!(window.query_by_label(TITLE).is_none());
+}
+
+/// F2 à l'image où le schéma passe en lecture seule : le nom ne s'ouvre pas de lui-même au retour.
+#[test]
+fn f2_ne_survit_pas_a_la_lecture_seule() {
+    let mut window = wide();
+    show(&mut window, "SW-Core");
+    on_name(&mut window);
+    window.state_mut().session_mut().freeze(true);
+    window.event(Event::Key {
+        key: Key::F2,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    window.step();
+    settle(&mut window);
+    window.state_mut().session_mut().freeze(false);
+    settle(&mut window);
+    assert!(window.query_by_label(RENAME).is_some());
+    assert!(window.query_by_label(TITLE).is_none());
+}
+
+/// Partir en pleine frappe garde le nom, d'un seul pas.
+#[test]
+fn partir_en_pleine_frappe_garde_le_nom() {
+    type Act = fn(&mut Window);
+    let nothing: Act = |_| {};
+    let leaves: [(&str, Act, Act); 5] = [
+        ("Tab", |window| key(window, Key::Tab), nothing),
+        ("onglet", |window| tab(window, "Ports"), nothing),
+        ("équipement", |window| click_on(window, "FW-1"), nothing),
+        (
+            "schéma",
+            |window| window.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab),
+            |window| window.key_press_modifiers(Modifiers::COMMAND, Key::Tab),
+        ),
+        (
+            "page",
+            |window| {
+                // Dans un champ, Ctrl+Page suivante ne fait rien : on passe par la liste.
+                open_list(window);
+                let place = row(window, "Page 2").center();
+                click(window, place, Modifiers::NONE);
+                window.run();
+                assert_eq!(window.state().session().page(), 1);
+            },
+            nothing,
+        ),
+    ];
+    for (name, leave, back) in leaves {
+        let mut window = sized([1280.0, 800.0], Sample::Empty);
+        start_model(&mut window, Sample::Siege);
+        start_model(&mut window, Sample::Siege);
+        settle(&mut window);
+        let other = Command::Pages(PageCommand::Show {
+            objects: vec![id(&window, "PC-101")],
+            from: 0,
+            on: None,
+        });
+        let session = window.state_mut().session_mut();
+        session.play(&other).unwrap();
+        session.go_to_page(0);
+        settle(&mut window);
+        let before = window.state().session().document().clone();
+        show(&mut window, "SW-Core");
+        on_name(&mut window);
+        key(&mut window, Key::F2);
+        retype(&mut window, "SW-Autre");
+        leave(&mut window);
+        window.run();
+        settle(&mut window);
+        if name == "schéma" {
+            let all = window.state().session().document().devices();
+            assert!(all.iter().all(|device| device.name != "SW-Autre"), "{name}");
+        }
+        back(&mut window);
+        window.run();
+        settle(&mut window);
+        assert!(window.query_by_label(TITLE).is_none(), "{name}");
+        let session = window.state_mut().session_mut();
+        let names = session.document().devices().iter().map(|device| &*device.name);
+        assert_eq!(names.filter(|own| *own == "SW-Autre").count(), 1, "{name}");
+        session.undo().unwrap();
+        assert_eq!(*session.document(), before, "{name}");
+    }
 }
 
 /// 360 de large, des marges de 16 et des onglets qui se partagent la largeur ; en bas de la fenêtre, 12 et des onglets serrés à gauche.

@@ -280,7 +280,7 @@ impl Properties {
     }
 
     /// Relit ce qui étonne dans chaque adresse, si le schéma a changé.
-    fn doubt(&mut self, see: &See<'_>, device: &ObjectId, own: &DeviceDetails<'_>) {
+    pub(super) fn doubt(&mut self, see: &See<'_>, device: &ObjectId, own: &DeviceDetails<'_>) {
         let key = (see.work, device.clone(), see.session.version());
         if self
             .network
@@ -322,7 +322,7 @@ impl Properties {
         self.network.doubts = Some(Doubts { key, all });
     }
 
-    fn doubts_of(&self, field: &Entry) -> Vec<Note> {
+    pub(super) fn doubts_of(&self, field: &Entry) -> Vec<Note> {
         let all = self.network.doubts.as_ref();
         all.and_then(|doubts| doubts.all.get(field).cloned())
             .unwrap_or_default()

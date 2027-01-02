@@ -84,6 +84,10 @@ impl Properties {
             ui.max_rect().min,
             refusal.as_deref().unwrap_or_default(),
         );
+        if !see.session.changes() {
+            // La demande d'écrire le nom ne survit pas à la lecture seule.
+            self.enters.take_if(|own| *own == Enter::Own(Entry::Title));
+        }
         self.hush(see.work);
         self.say_copied(ui);
         announce(ui, "saisie gardée", ui.max_rect().min, &self.said);
@@ -540,7 +544,8 @@ impl Properties {
         let mut field = field.long(row.field.is_long());
         if row.field == Entry::Title {
             // Le nom reste où il se lisait.
-            field = field.room(super::head::FIELD.0, super::head::FIELD.0);
+            let beside = self.beside_name();
+            field = field.room(beside, beside);
         }
         if enters {
             self.enters = None;

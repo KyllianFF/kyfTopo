@@ -6,8 +6,8 @@ use crate::{
     free_name,
 };
 use kyf_model::{
-    Aggregate, Change, Counted, Device, Document, End, Interface, MAX_INTERFACES, MAX_SHORT_TEXT, ObjectId,
-    Patch, PortKind, PortMode, PortVlans, VlanId, VlanList, one_line,
+    Aggregate, Change, Counted, Device, Document, End, Interface, MAX_DETAIL, MAX_INTERFACES, MAX_SHORT_TEXT,
+    ObjectId, Patch, PortKind, PortMode, PortVlans, VlanId, VlanList, noted, one_line,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -141,6 +141,13 @@ pub fn plan(
     let ranks = before.interfaces.iter().enumerate();
     let ranks: HashMap<&ObjectId, usize> = ranks.map(|(rank, port)| (&port.id, rank)).collect();
     let mut edit = Edit::new(document);
+    let note = match setting {
+        PortSetting::Description(text) => one_line(text),
+        _ => String::new(),
+    };
+    if note.chars().nth(MAX_DETAIL).is_some() {
+        return Err(Refusal::DetailTooLong { most: MAX_DETAIL });
+    }
     for id in ports {
         let which = *ranks.get(id).ok_or_else(|| Refusal::UnknownPort {
             device: before.id.clone(),
@@ -157,10 +164,20 @@ pub fn plan(
         match setting {
             PortSetting::Disabled(disabled) => port.disabled = *disabled,
             PortSetting::Speed(speed) => port.speed = *speed,
+            PortSetting::Description(_) => describe(port, &note),
             PortSetting::Vlans(_) => {}
         }
     }
     Ok(edit.finish())
+}
+
+/// Le reste de ce que l'on en note ne bouge pas. La même à l'œil : ce qu'un autre logiciel a écrit reste tel quel.
+fn describe(port: &mut Interface, text: &str) {
+    let mut own = port.details.as_deref().cloned().unwrap_or_default();
+    if one_line(&own.description) != text {
+        text.clone_into(&mut own.description);
+        port.details = noted(own);
+    }
 }
 
 /// Les VLAN de ces câbles : les deux bouts de chacun, d'un seul pas.

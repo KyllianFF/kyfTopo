@@ -43,6 +43,21 @@ fn numbered(serial: &str, text: &str) -> (String, usize) {
     (out, mask.left().len())
 }
 
+/// La description d'un port se tape dans le tiroir : un nom ou une adresse n'en sort pas.
+#[test]
+fn la_description_d_un_port_se_masque() {
+    let mut device = Device::new(ObjectId::new("o"), "switch", "SW-Quokka", Position::default());
+    device.interfaces = vec![Interface::new(ObjectId::new("p"), "1")];
+    let mut session = crate::session::Session::new(Document::new("", vec![device], Vec::new()).unwrap());
+    let typed = crate::details::Field::PortDescription(ObjectId::new("p"));
+    let command = typed.command(&ObjectId::new("o"), "vers sw-quokka, 10.77.12.9");
+    session.play(&command.unwrap()).unwrap();
+    let document = session.document();
+    let masked = Mask::new(document, BOTH).document(document, &|| false).unwrap();
+    let own = masked.devices()[0].interfaces[0].details.as_deref().unwrap();
+    assert_eq!(own.description, "vers Équipement 1, Adresse 1");
+}
+
 #[test]
 fn un_export_masque_les_adresses_materielles() {
     let mut mask = Mask::new(&noted("", "02:00:5e:10:00:01"), ADDRESSES);

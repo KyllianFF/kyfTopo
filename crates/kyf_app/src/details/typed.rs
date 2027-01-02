@@ -6,8 +6,8 @@ use kyf_edit::{
     Command, Detail, DeviceText, LinkSetting, PortSetting, RelationSetting, VlanChoice, VlanSetting,
 };
 use kyf_model::{
-    Color, MAX_NAME, MAX_RELATION_NAME, MAX_SHORT_TEXT, MAX_VLAN_RANGES, ObjectId, Speed, VlanId, VlanList,
-    one_line,
+    Color, MAX_DETAIL, MAX_NAME, MAX_RELATION_NAME, MAX_SHORT_TEXT, MAX_VLAN_RANGES, ObjectId, Speed, VlanId,
+    VlanList, one_line,
 };
 use std::fmt;
 use std::sync::Arc;
@@ -33,6 +33,8 @@ pub enum Field {
     PortName(ObjectId),
     /// Son débit.
     PortSpeed(ObjectId),
+    /// Ce que l'on en note.
+    PortDescription(ObjectId),
     /// Son VLAN non tagué, ou celui de son agrégat.
     PortUntagged(ObjectId),
     /// Ses VLAN tagués, ou ceux de son agrégat.
@@ -74,6 +76,7 @@ impl Field {
             Self::Tagged => "VLAN tagués",
             Self::PortName(_) => "Nom du port",
             Self::PortSpeed(_) => "Débit (Mbit/s)",
+            Self::PortDescription(_) => "Description",
             Self::PortUntagged(_) => "VLAN non tagué",
             Self::PortTagged(_) => "VLAN tagués",
             Self::PortVoice(_) | Self::Voice(_) | Self::PortsVoice(_) => super::VOICE,
@@ -189,6 +192,7 @@ impl Field {
             | Self::PortsBoth(..)
             | Self::PortsAccess(_) => 20,
             Self::Detail(text) | Self::Details(text, _) => text.most(),
+            Self::PortDescription(_) => MAX_DETAIL,
             Self::RelationName => MAX_RELATION_NAME,
             // Le plus long morceau est « 1000-4094, ».
             Self::Tagged | Self::PortTagged(_) | Self::PortsTrunk(_) => MAX_VLAN_RANGES * 11,
@@ -227,6 +231,10 @@ impl Field {
                 name: text.to_owned(),
             },
             Self::PortSpeed(port) => ports(std::slice::from_ref(port), PortSetting::Speed(speed(text)?)),
+            Self::PortDescription(port) => ports(
+                std::slice::from_ref(port),
+                PortSetting::Description(text.to_owned()),
+            ),
             Self::PortUntagged(port) => {
                 port_vlans(std::slice::from_ref(port), VlanSetting::Untagged(untagged(text)?))
             }

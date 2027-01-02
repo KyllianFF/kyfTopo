@@ -2,7 +2,7 @@
 
 use crate::{done, id, idle, list, office, port, refused, set_ports, speed, trunk, vlan};
 use kyf_edit::{Command, PortSetting, Refusal, VlanSetting, vlan_owner, vlans_after};
-use kyf_model::{MAX_SHORT_TEXT, PortMode, PortVlans};
+use kyf_model::{Document, MAX_DETAIL, MAX_SHORT_TEXT, PortMode, PortVlans};
 
 fn rename(port: &str, name: &str) -> Command {
     Command::RenamePort {
@@ -36,6 +36,33 @@ fn un_port_change_de_nom() {
         refused(&start, &rename("p9", "x")),
         Refusal::UnknownPort { .. }
     ));
+}
+
+/// La description s'écrit et s'efface ; ce que le port note d'autre reste.
+#[test]
+fn la_description_d_un_port_laisse_le_reste() {
+    let start = office();
+    let note = |text: &str| set_ports("b", "p1", PortSetting::Description(text.to_owned()));
+    let after = done(&start, &note(" Vers la\nbaie "));
+    let own = port(&after, "b", "p1").details.as_deref().cloned().unwrap();
+    assert_eq!(own.description, "Vers la baie");
+    assert_eq!(done(&after, &note("")), start);
+    idle(&start, &note(" "));
+    done(&start, &note(&"é".repeat(MAX_DETAIL)));
+    let most = Refusal::DetailTooLong { most: MAX_DETAIL };
+    assert_eq!(refused(&start, &note(&"é".repeat(MAX_DETAIL + 1))), most);
+
+    let mut devices = after.devices().to_vec();
+    let device = devices.iter_mut().find(|device| device.id == id("b")).unwrap();
+    let mut all = device.interfaces.iter_mut();
+    let same = all.find(|port| port.id == id("p1")).unwrap();
+    let mut more = own;
+    more.macs = vec!["02:00:5e:10:00:01".to_owned()];
+    same.details = kyf_model::noted(more);
+    let known = Document::new("", devices, start.links().to_vec()).unwrap();
+    let after = done(&known, &note(""));
+    let own = port(&after, "b", "p1").details.as_deref().cloned().unwrap();
+    assert!(own.description.is_empty() && own.macs.len() == 1);
 }
 
 #[test]

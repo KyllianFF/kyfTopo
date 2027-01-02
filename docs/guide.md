@@ -61,13 +61,13 @@ Une erreur ? `Ctrl+Z`. Pour se déplacer : la molette zoome, le bouton du milieu
 | Onglet | Ce qu'on y règle |
 |---|---|
 | Général | nom, description, statut (en service, prévu, en maintenance, hors service), criticité, câbles, relations, taille sur le plan |
-| Ports | la façade et la liste : nom, débit, mode, VLAN, VLAN voix, port désactivé, agrégats |
+| Ports | la façade et la liste : nom, débit, description, mode, VLAN, VLAN voix, port désactivé, agrégats |
 | Réseau | l'adresse de gestion et la prochaine libre, la passerelle, les serveurs DNS, les VLAN de ses ports, les adresses des ports |
 | Inventaire | emplacement, fabricant, modèle, numéros, fin de garantie, notes techniques |
 
 Plusieurs équipements choisis se règlent ensemble.
 
-**VLAN.** Un port est en « Accès », « Trunk » ou « Hybride ». Les VLAN tagués s'écrivent `10,20,30-40`. Cochez plusieurs ports pour les régler d'un coup, ou, dans « Réseau », donnez un VLAN à une suite de ports : `1/21-1/24, 1/28`. Depuis un câble, « VLAN du schéma… » donne à chaque VLAN un nom, des sous-réseaux et une couleur. Sur le plan, `T` veut dire tagué et `U` non tagué.
+**VLAN.** Un port est en « Accès », « Trunk » ou « Hybride ». Les VLAN tagués s'écrivent `10,20,30-40`. Cochez plusieurs ports pour les régler d'un coup ; sur la façade, `Ctrl`+clic ou `Maj`+clic les choisit, et un clic seul ouvre le port. Dans « Réseau », donnez un VLAN à une suite de ports : `1/21-1/24, 1/28`. Depuis un câble, « VLAN du schéma… » donne à chaque VLAN un nom, des sous-réseaux et une couleur. Sur le plan, `T` veut dire tagué et `U` non tagué.
 
 **Agrégats.** Choisissez au moins deux câbles entre les deux mêmes équipements, puis clic droit, « Réunir en agrégat… ». Sa négociation se choisit : LACP actif, LACP passif ou statique.
 
