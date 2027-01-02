@@ -143,6 +143,26 @@ fn family(name: &str) -> Option<String> {
     (is_version && is_publisher && !name.is_empty()).then(|| format!("{name}_{publisher}"))
 }
 
+/// Les clés que `reg query /s` a laissées de côté dans `deep`, alors que `direct`, lu juste avant sans `/s`, les nomme. Si Windows y change une clé
+/// pendant qu'il lit, il peut s'arrêter là, et tout ce qui suit semble retiré. `alone` lit une seule de ces clés : vide ou partie depuis, elle
+/// ne compte pas.
+pub fn unread(direct: &str, deep: &str, alone: impl Fn(&str) -> String) -> Vec<String> {
+    let keys = |text: &str| -> Lines {
+        let keys = text.lines().filter(|line| line.starts_with("HKEY_"));
+        keys.map(|line| line.trim_end().to_owned()).collect()
+    };
+    let has_content = |key: &String| {
+        alone(key)
+            .lines()
+            .any(|line| !line.trim().is_empty() && line.trim_end() != key)
+    };
+    keys(direct)
+        .difference(&keys(deep))
+        .filter(|key| has_content(key))
+        .cloned()
+        .collect()
+}
+
 /// Une ligne de `reg query`, sous `Software\Classes` : sa clé, puis le nom et le contenu d'une valeur.
 struct Line<'a> {
     key: Vec<&'a str>,

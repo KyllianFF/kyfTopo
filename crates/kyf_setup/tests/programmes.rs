@@ -4,6 +4,7 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, reason = "un essai : ses fonctions d'aide aussi")]
 
+use coupures::Cuts;
 use kyf_windows::watch::{Watched, watch};
 use pe::Program;
 use std::cell::Cell;
@@ -14,6 +15,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use suite::Suite;
 
+#[path = "vrai_installateur/coupures.rs"]
+mod coupures;
 #[path = "../../kyf_desktop/tests/programme/pe.rs"]
 mod pe;
 #[path = "vrai_installateur/suite.rs"]
@@ -77,6 +80,43 @@ fn une_partie_en_echec_n_arrete_pas_les_autres_et_se_redit_a_la_fin() {
     let end = catch_unwind(AssertUnwindSafe(|| suite.end())).unwrap_err();
     assert!(end.downcast_ref::<String>().unwrap().contains("plus de place"));
     Suite::new(&tidy).end();
+}
+
+/// Chez GitHub, la première installation a pris 6,9 s, et les suivantes une seule : deux arrêts sur seize tombaient avant la fin.
+#[test]
+fn les_arrets_se_repartissent_sur_la_duree_vraie() {
+    let play = |first: u64, lasts: &dyn Fn(u32) -> u64| {
+        let mut cuts = Cuts::new(Duration::from_millis(first), 16);
+        let mut last = Duration::ZERO;
+        while let Some(moment) = cuts.next_moment() {
+            let whole = Duration::from_millis(lasts(cuts.tries()));
+            let ended = (whole <= moment).then_some(whole);
+            if ended.is_none() {
+                last = last.max(moment);
+            }
+            cuts.note(moment, ended);
+        }
+        assert!(cuts.tries() <= 24);
+        assert!(cuts.shortest() <= Duration::from_millis(first));
+        (cuts.moments(), last.as_millis())
+    };
+    // Une machine lente au début, très lente, régulière, irrégulière, ou de plus en plus rapide.
+    for (first, lasts) in [
+        (6947, &(|_| 1000u64) as &dyn Fn(u32) -> u64),
+        (60_000, &|_| 1000),
+        (1000, &|_| 1000),
+        (6947, &|rank| 900 + u64::from(rank * 7 % 5) * 150),
+        (6947, &|rank| 3000 - u64::from(rank) * 100),
+    ] {
+        let (moments, last) = play(first, lasts);
+        assert!(moments > 12, "{first} : {moments}");
+        // Jusque près de la fin, et pas seulement au début.
+        assert!(last > 500, "{first} : {last}");
+    }
+    // Plus lente ensuite : toutes arrêtées.
+    assert_eq!(play(1000, &|_| 7000).0, 16);
+    // Rien ne dure : l'essai finit quand même, et le dit.
+    assert_eq!(play(1000, &|_| 0).0, 0);
 }
 
 #[test]
