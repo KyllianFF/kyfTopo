@@ -4,12 +4,12 @@
 #[path = "ecart.rs"]
 mod ecart;
 
-use ecart::{Gap, packages};
+use ecart::{Gap, packages, unread};
 use kyf_install::{Machine, Places, REGISTRY_KEYS, SystemMachine};
 use std::collections::BTreeSet;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -44,12 +44,40 @@ pub fn places() -> Places {
     SystemMachine.places().unwrap()
 }
 
-pub fn reg(words: &[&str]) -> String {
-    let out = Command::new(places().windows.join(r"System32\reg.exe"))
+fn reg_output(words: &[&str]) -> Output {
+    Command::new(places().windows.join(r"System32\reg.exe"))
         .args(words)
         .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).into_owned()
+        .unwrap()
+}
+
+pub fn reg(words: &[&str]) -> String {
+    String::from_utf8_lossy(&reg_output(words).stdout).into_owned()
+}
+
+/// Cette partie du registre, avec tout ce qu'elle contient, lue jusqu'au bout. `reg query /s` peut s'arrêter en chemin si Windows y change une clé
+/// pendant ce temps : il est alors relancé. Toujours incomplet, c'est un échec : un relevé à moitié lu ne prouve rien.
+fn read_whole(root: &str) -> String {
+    let mut tries = 0;
+    loop {
+        let direct = reg(&["query", root]);
+        let out = reg_output(&["query", root, "/s"]);
+        let deep = String::from_utf8_lossy(&out.stdout).into_owned();
+        let left = unread(&direct, &deep, |key| reg(&["query", key]));
+        if left.is_empty() {
+            return deep;
+        }
+        tries += 1;
+        let said = String::from_utf8_lossy(&out.stderr);
+        let what = format!(
+            "{root} lu à moitié ({}, {:?}) ; manquent {left:?}",
+            out.status,
+            said.trim()
+        );
+        assert!(tries < 10, "{what}");
+        println!("{what} : relu");
+        std::thread::sleep(Duration::from_secs(2));
+    }
 }
 
 /// Chaque valeur du registre où un installateur pourrait écrire, avec sa clé devant, et chaque fichier des dossiers touchés.
@@ -67,10 +95,7 @@ pub fn photo() -> BTreeSet<String> {
         r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
     ] {
         let mut key = String::new();
-        for line in reg(&["query", root, "/s"])
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-        {
+        for line in read_whole(root).lines().filter(|line| !line.trim().is_empty()) {
             if line.starts_with("HKEY_") {
                 key = line.to_owned();
                 all.insert(key.clone());
@@ -80,11 +105,7 @@ pub fn photo() -> BTreeSet<String> {
         }
     }
     // Les paquets du Store y passent aussi, et kyfTopo n'y écrit jamais : seul ce qui le nomme compte.
-    let paths = reg(&[
-        "query",
-        r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths",
-        "/s",
-    ]);
+    let paths = read_whole(r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths");
     all.extend(
         paths
             .lines()
