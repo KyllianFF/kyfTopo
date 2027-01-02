@@ -509,7 +509,7 @@ fn is_too_large(failure: &Failure) -> bool {
             error,
             FormatError::TooLarge(_) | FormatError::Model(ModelError::TooLarge)
         ),
-        Failure::Unsure | Failure::Taken(_) | Failure::Moving | Failure::Crash => false,
+        Failure::Unsure | Failure::Taken(_) | Failure::Moving | Failure::Late | Failure::Crash => false,
     }
 }
 
@@ -753,6 +753,9 @@ pub fn why(failure: &Failure) -> String {
     }
     if *failure == Failure::Moving {
         return spaced("Ses versions changent encore de place : réessayez dans un instant.");
+    }
+    if *failure == Failure::Late {
+        return spaced("Le disque tarde à répondre : réessayez dans un instant.");
     }
     if is_too_large(failure) {
         return spaced("Ce schéma dépasse 136 Mo.");
