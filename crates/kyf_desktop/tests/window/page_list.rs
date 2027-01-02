@@ -571,6 +571,8 @@ fn montrer_aussi_ailleurs_laisse_sur_la_page() {
             Some(false),
             "cette page"
         );
+        // Dans une petite fenêtre, elle est là où l'on vient de cliquer : plus tôt, ce serait le second clic d'un double.
+        window.run_steps(32);
         pick(&mut window, "Étage 1");
         assert_eq!(page(&window), 0, "{size:?}");
         let said = message(&window);

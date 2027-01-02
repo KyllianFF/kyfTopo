@@ -113,6 +113,12 @@ pub(super) struct Ports {
     slack: bool,
     /// Où est le haut de la ligne que l'on vient de choisir ou de laisser.
     turned: Option<f32>,
+    /// La souris est restée sur les lignes : la bande n'a que son premier rang, à la place du filtre.
+    is_short: bool,
+    /// La liste a défilé, et elle y couvrirait des lignes : elle attend, pour se montrer, que la souris les quitte.
+    waits: bool,
+    /// Ce qui reste de sa place tant que la souris est sur les lignes, quand la liste n'a pas de quoi remonter d'autant.
+    gap: f32,
     /// De combien le tiroir défile à l'image suivante.
     pub(super) shift: f32,
     /// Ce que prennent le compte, les agrégats et la façade, avec leurs marges. `None` : pas encore mesuré.
@@ -849,8 +855,9 @@ impl Properties {
             if std::mem::take(&mut self.ports.takes_all) && changes {
                 self.ports.check_all(&seen);
             }
+            let first = ui.cursor().top();
             self.table(ui, see, &key, &seen, asks);
-            self.hold(ui, &seen, had);
+            self.hold(ui, &seen, had, first);
             if let Some(slot) = slot {
                 // Après la liste : elle passe dessous.
                 self.pin(ui, see, &key, (&seen, slot), asks);
@@ -891,8 +898,11 @@ impl Properties {
     fn slot(&mut self, ui: &mut Ui, seen: &Seen) -> Option<Rect> {
         if self.ports.checked.is_empty() {
             (self.ports.band, self.ports.is_pinned) = (0.0, false);
+            self.ports.is_short = false;
+            ui.add_space(self.ports.gap);
             return None;
         }
+        self.ports.gap = 0.0;
         if self.ports.band <= 0.0 {
             self.ports.band = self.measure(ui, seen).height;
         }
@@ -901,30 +911,81 @@ impl Properties {
         Some(ui.allocate_space(size).1)
     }
 
+    /// Où est la souris, si elle est sur les lignes et que rien ne s'est tapé. Le doigt levé, il n'y en a plus. `first` : le haut de la
+    /// première. À demander juste après la liste.
+    fn on_rows(&self, ui: &Ui, first: f32) -> Option<Pos2> {
+        let (at, types) = ui.input(|input| {
+            let mut events = input.events.iter();
+            let types = events.any(|event| matches!(event, Event::Key { pressed: true, .. }));
+            (input.pointer.latest_pos(), types)
+        });
+        let view = ui.clip_rect();
+        let covered = if self.ports.is_pinned && !self.ports.waits {
+            self.covered()
+        } else {
+            0.0
+        };
+        let rows = first.max(view.top() + covered)..=ui.cursor().top();
+        at.filter(|at| !types && view.contains(*at) && rows.contains(&at.y))
+            .filter(|at| ui.ctx().layer_id_at(*at) == Some(ui.layer_id()))
+    }
+
     /// La bande vient d'apparaître ou de s'en aller au-dessus de la liste, qui l'a demandé : tout défile d'autant, et la case
-    /// suivante reste sous le pointeur. Une des premières lignes serait alors sous la bande : elle descend juste assez.
-    fn hold(&mut self, ui: &mut Ui, seen: &Seen, had: bool) {
+    /// suivante reste sous le pointeur. Tant que la souris est sur les lignes, aucune ne bouge : la bande ne prend que la place du
+    /// filtre. Son second rang vient quand la souris s'en va, ou tout de suite au clavier et au doigt : une des premières lignes serait
+    /// alors dessous, elle descend juste assez.
+    fn hold(&mut self, ui: &mut Ui, seen: &Seen, had: bool, first: f32) {
         let has = !self.ports.checked.is_empty();
-        if has != had {
-            let height = if has {
-                self.measure(ui, seen).height
-            } else {
-                self.ports.band
-            };
-            // Dans l'image même où la bande change : défiler d'egui viendrait une image plus tard, et la liste sauterait.
-            let view = ui.clip_rect();
-            let whole = height + ROWS;
-            let over = self.ports.turned.map(|top| (top - view.top() + ROWS).max(0.0));
-            let over = over.filter(|_| height <= view.height() * MOST_PINNED);
-            self.ports.shift = if has {
-                over.map_or(whole, |over| over.min(whole))
-            } else {
-                -whole
-            };
+        let over = self.on_rows(ui, first);
+        let view = ui.clip_rect();
+        let turned = self.ports.turned.take();
+        let was = if had {
+            self.ports.band + ROWS
+        } else {
+            self.ports.gap
+        };
+        // De combien défiler quand la bande prend `more` de plus et finit à cette hauteur, sans couvrir la ligne qui commence à `top`.
+        let follow = |more: f32, height: f32, top: Option<f32>| {
+            let top = top.filter(|_| height <= view.height() * MOST_PINNED);
+            more - top.map_or(0.0, |top| (view.top() + height - top).clamp(0.0, height + ROWS))
+        };
+        // Dans l'image même où la bande change : défiler d'egui viendrait une image plus tard, et la liste sauterait.
+        let shift = if has && !had {
+            let clicks = ui.input(|input| input.pointer.primary_released());
+            let over = over.filter(|_| clicks && turned.is_some());
+            self.ports.is_short = over.is_some();
+            let height = self.measure(ui, seen).height;
+            (self.ports.band, self.ports.gap) = (height, 0.0);
+            let top = turned.filter(|_| over.is_none());
+            Some(follow(height + ROWS - was, height, top))
+        } else if had && !has {
+            let by = if over.is_some() { was.min(self.offset) } else { was };
+            self.ports.gap = was - by;
+            Some(-by)
+        } else if has && self.ports.is_short && over.is_none() {
+            self.ports.is_short = false;
+            let height = self.measure(ui, seen).height;
+            let more = height - self.ports.band;
+            self.ports.band = height;
+            let row = self.ports.row.as_ref();
+            let row = row.and_then(|port| seen.lines().position(|line| line.id == *port));
+            let mut tops = [Some(first), row.map(|rank| first + seen.top(rank))].into_iter();
+            let top = tops.find_map(|top| top.filter(|top| *top >= view.top()));
+            // À sa place, elle pousse la liste, et ce qui est au-dessus ne bouge pas.
+            self.ports.is_pinned.then(|| follow(more, height, top))
+        } else if self.ports.gap > 0.0 && over.is_none() {
+            Some(-std::mem::take(&mut self.ports.gap).min(self.offset))
+        } else {
+            None
+        };
+        self.ports.waits = self.ports.is_short && first < view.top() + self.ports.band;
+        if let Some(shift) = shift {
+            self.ports.shift = shift;
             self.ports.slack = true;
+            // Le défilement se borne à la hauteur de cette image-ci : tout en bas, la liste rebondirait.
+            ui.add_space(shift.max(0.0));
             ui.ctx().request_repaint();
         }
-        self.ports.turned = None;
         if self.ports.slack {
             // Une liste courte n'aurait pas de quoi défiler.
             let room = ui.clip_rect().bottom() - (body_pad(ui).y - 1.0) - ui.cursor().top();
@@ -952,6 +1013,11 @@ impl Properties {
         };
         let place =
             Rect::from_min_size(pos2(slot.left(), top), vec2(slot.width(), f32::INFINITY)).expand2(OVER);
+        if self.ports.waits {
+            let text = self.told(seen, &self.measure(ui, seen));
+            announce(ui, "ports choisis", ui.cursor().min, &text);
+            return;
+        }
         let mut child = part(ui, place, "Ports choisis");
         // Un clic entre deux boutons n'est pas pour la ligne dessous.
         child.interact(
@@ -1187,35 +1253,44 @@ impl Properties {
         }
     }
 
-    /// Ce que dit la bande, et sa hauteur tant qu'aucun champ n'y est ouvert.
+    /// Ce que dit la bande, et sa hauteur tant qu'aucun champ n'y est ouvert. Courte, elle n'a que son premier rang, et rien ne s'y ouvre.
     fn measure(&self, ui: &Ui, seen: &Seen) -> Measure {
         let is_on = |line: &&PortLine| self.ports.checked.contains(&line.id);
         let chosen = self.ports.checked.len();
         let tall = |ranks: f32| ranks * (BAND_BUTTON + BAND_GAP) - BAND_GAP + 2.0 * BAND.y;
+        let is_short = self.ports.is_short;
         // Dans un tiroir bas, ce qui s'ouvre dessous prend la place d'un rang : sinon la bande ne resterait plus sous les yeux.
         let is_low = tall(2.0) + BULK_FIELD > ui.clip_rect().height() * MOST_PINNED;
         let has_more = self.ports.is_offering || matches!(self.ports.bulk, Some(Bulk::Access | Bulk::Trunk));
-        let unites = !(is_low && has_more);
+        let unites = is_short || !(is_low && has_more);
         Measure {
             chosen,
             hidden: chosen.saturating_sub(seen.passing().filter(is_on).count()),
             unites,
-            height: tall(if unites { 2.0 } else { 1.0 }),
+            height: tall(if unites && !is_short { 2.0 } else { 1.0 }),
         }
+    }
+
+    /// « 3 ports choisis », et ce qu'il y a à en savoir.
+    fn told(&self, seen: &Seen, measure: &Measure) -> String {
+        let chosen = self.ports.lines_chosen(seen);
+        let wired = chosen.iter().filter(|line| line.is_wired).count();
+        details::checked(measure.chosen, wired, measure.hidden)
     }
 
     /// Les ports choisis, et ce que l'on peut leur faire.
     fn band(&mut self, ui: &mut Ui, see: &See<'_>, key: &(Work, ObjectId), seen: &Seen, asks: &mut Vec<Ask>) {
         let palette = see.palette;
         let chosen = self.ports.lines_chosen(seen);
+        let measure = self.measure(ui, seen);
+        let text = self.told(seen, &measure);
         let Measure {
             chosen: count,
             hidden,
             unites,
             height,
-        } = self.measure(ui, seen);
+        } = measure;
         let wired = chosen.iter().filter(|line| line.is_wired).count();
-        let text = details::checked(count, wired, hidden);
         announce(ui, "ports choisis", ui.cursor().min, &text);
 
         let all_off = chosen.iter().all(|line| line.is_disabled);
@@ -1287,7 +1362,9 @@ impl Properties {
             let node = ui.interact(place, ui.scope_id().with("combien"), Sense::hover());
             node.on_hover_text(&text);
         }
-        for (rank, ((name, button), width)) in buttons.into_iter().zip(widths).enumerate() {
+        let is_short = self.ports.is_short;
+        let buttons = buttons.into_iter().zip(widths).enumerate();
+        for (rank, ((name, button), width)) in buttons.filter(|_| !is_short) {
             let place = Rect::from_min_size(pos2(left, top), vec2(width, BAND_BUTTON));
             left += width + BETWEEN;
             let response = self.button(ui, palette, (name, button), place);
@@ -1315,7 +1392,9 @@ impl Properties {
             vec2(inner.width(), f32::INFINITY),
         );
         let mut child = part(ui, more, "Sous les ports choisis");
-        self.bulk(&mut child, see, key, asks);
+        if !is_short {
+            self.bulk(&mut child, see, key, asks);
+        }
         let mut all = head;
         if child.min_rect().height() > 0.0 {
             all.max.y = child.min_rect().bottom() + BAND.y + 2.0;
@@ -1469,6 +1548,11 @@ impl Properties {
         self.unfolded(ui, see, key, &line.id, asks);
         let own = self.own.get(first..).unwrap_or_default().to_vec();
         self.ports.within.push((line.id.clone(), own));
+        let settings = rect.with_min_y(rect.bottom()).with_max_y(ui.cursor().top());
+        if self.is_clicked(ui, settings) {
+            // Un bouton n'y prend pas le clavier : il reviendra à cette ligne, pas à celle du dernier port déplié.
+            self.ports.row = Some(line.id.clone());
+        }
         // Un nombre entier : des milliers de hauteurs s'ajoutent sans rien perdre.
         let tall = (ui.cursor().top() - rect.bottom()).ceil();
         let by = tall - (seen.top(rank + 1) - seen.top(rank) - height);
@@ -1495,6 +1579,18 @@ impl Properties {
             ui.ctx()
                 .request_discard("les réglages d'un port n'ont plus la même hauteur");
         }
+    }
+
+    /// Vrai si l'on vient de cliquer là, hors de la bande des ports choisis.
+    fn is_clicked(&self, ui: &Ui, place: Rect) -> bool {
+        let at = ui.input(|input| {
+            let pointer = &input.pointer;
+            pointer.interact_pos().filter(|_| pointer.primary_clicked())
+        });
+        let view = ui.clip_rect();
+        let covered = if self.ports.is_pinned { self.covered() } else { 0.0 };
+        let seen = place.intersect(view.with_min_y(view.top() + covered));
+        at.is_some_and(|at| seen.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()))
     }
 
     /// Aucun port à montrer : ce qui manque, et de quoi y remédier.

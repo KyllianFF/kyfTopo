@@ -57,7 +57,7 @@ fn inside(window: &Window, port: &str, role: Role, name: &str) -> egui::Rect {
 }
 
 /// Presse ce bouton dans les réglages de ce port, après l'avoir amené sous les yeux.
-fn press_in(window: &mut Window, port: &str, role: Role, name: &str) {
+pub(crate) fn press_in(window: &mut Window, port: &str, role: Role, name: &str) {
     let title = format!("Port {port}");
     if window.query_by_role_and_label(Role::Group, &title).is_none() {
         bring(window, port);

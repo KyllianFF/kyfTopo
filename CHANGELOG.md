@@ -176,7 +176,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Dans la liste des ports, en déplier un ne replie plus les autres, et la ligne cliquée reste sous la souris. Depuis la façade, un clic ne montre que ce port ; elle grise et souligne ceux qui sont ouverts. Le VLAN dont on regarde les ports garde sa couleur.
 - L'onglet « Ports » se lit en lignes : le nom d'en face en entier, puis le mode et les VLAN. « Tous », « Reliés » et « Libres » s'ajoutent au filtre. Sur la façade, un trunk a un trait et une légende dit les quatre états ; un clic ouvre le port, Ctrl+clic et Maj+clic choisissent. Un port a aussi une description. Le résumé, les agrégats et la façade restent en haut, si la fenêtre est assez haute : seule la liste défile.
 - « Adressage… », depuis « Réseau », s'ouvre sur la plage de l'adresse de gestion, l'équipement déjà choisi. La liste qui donne une adresse à un port montre jusqu'à douze ports.
-- Dans le tiroir, la barre de défilement se pose dans la marge : rien ne se resserre quand elle arrive. Le second clic d'un double ne touche plus ce qui vient d'arriver sous la souris, et la petite barre de l'équipement choisi ne glisse plus quand le tiroir s'ouvre.
+- Dans le tiroir, la barre de défilement se pose dans la marge : rien ne se resserre quand elle arrive. Le second clic d'un double ne touche plus ce qui vient d'arriver sous la souris, ni ce que cachait un menu ou une question. Cocher des ports ne fait plus bouger la liste tant que la souris y est, et la petite barre de l'équipement choisi ne glisse plus quand le tiroir s'ouvre.
 
 ### Retiré
 

@@ -117,6 +117,10 @@ pub(crate) fn press_row(window: &mut Window, name: &str) {
 }
 
 pub(crate) fn press(window: &mut Window, name: &str) {
+    if !has_button(window, name) {
+        // Tant que la souris est sur les lignes, la bande des ports choisis n'a que son premier rang.
+        off_rows(window);
+    }
     let own = |window: &Window| {
         let all = window.query_all_by_role(Role::Button);
         let mut own = all.filter(|node| node.accesskit_node().label().as_deref() == Some(name));
@@ -215,6 +219,14 @@ pub(crate) fn to_top(window: &mut Window) {
         source: egui::MouseWheelSource::Unknown,
         modifiers: Modifiers::NONE,
     });
+    settle(window);
+}
+
+/// La souris quitte les lignes, pour l'en-tête du tiroir.
+pub(crate) fn off_rows(window: &mut Window) {
+    let drawer = area(window, DRAWER);
+    window.event(Event::PointerMoved(drawer.left_top() + vec2(4.0, 4.0)));
+    window.run();
     settle(window);
 }
 
@@ -1037,17 +1049,7 @@ fn choisir_un_port_ne_deplace_pas_la_liste() {
                 !text.is_empty(),
                 "{size:?} {name}"
             );
-            let mut wanted = before;
-            if name == "PC-101" && !text.is_empty() {
-                // La première ligne, sous une façade qui reste : elle descend juste ce qu'il faut pour ne pas être sous la bande.
-                let band = window.get_by_role_and_label(Role::Button, "Trunk…").rect();
-                wanted.y = row(&window, port).top();
-                assert!(
-                    (0.0..16.0).contains(&(wanted.y - band.bottom())),
-                    "{band:?} {wanted}"
-                );
-            }
-            assert_eq!(row(&window, port).min, wanted, "{size:?} {name}");
+            assert_eq!(row(&window, port).min, before, "{size:?} {name}");
         }
     }
 }
@@ -1059,6 +1061,7 @@ fn la_bande_des_ports_choisis_reste_sous_les_yeux() {
         let mut window = sized(size, Sample::Siege);
         ports(&mut window, "SW-Core");
         check(&mut window, "1/28");
+        off_rows(&mut window);
         let drawer = area(&window, DRAWER);
         let button = |window: &Window, name: &str| {
             let all = window.query_all_by_role(Role::Button);
@@ -1705,6 +1708,7 @@ fn la_bande_tient_sur_deux_rangs() {
         ports(&mut window, "SW-Core");
         check(&mut window, "1/6");
         check(&mut window, "1/7");
+        off_rows(&mut window);
         let names = ["Réunir en agrégat…", CROSS, "Accès VLAN…", "Trunk…", "Désactiver"];
         let places = names.map(|name| window.get_by_role_and_label(Role::Button, name).rect());
         let tops = places.map(|place| place.top());

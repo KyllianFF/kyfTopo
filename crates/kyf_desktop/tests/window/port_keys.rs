@@ -3,7 +3,7 @@
 
 use super::add::letters;
 use super::modify::{at as center, click, focused, names_chosen};
-use super::port_list::{cell_with, check, ports, press, show, to_top, unfold};
+use super::port_list::{cell_with, check, off_rows, ports, press, show, to_top, unfold};
 use super::ports::{id, key, put};
 use super::properties::{DRAWER, alt_enter, calm, device, enter, is_open, sized, tab, value};
 use super::vlan_filter::{give, only_30};
@@ -61,6 +61,7 @@ fn desactiver_les_ports_choisis_garde_le_clavier() {
         let mut window = sized(size, Sample::Siege);
         ports(&mut window, "SW-Core");
         check(&mut window, "1/6");
+        off_rows(&mut window);
         window.get_by_role_and_label(Role::Button, "Désactiver").focus();
         window.run();
         for (name, is_off) in [("Activer", true), ("Désactiver", false), ("Activer", true)] {
@@ -88,6 +89,7 @@ fn une_entree_avec_alt_ou_ctrl_ne_presse_aucun_bouton() {
         let mut window = sized([1280.0, 800.0], Sample::Siege);
         ports(&mut window, "SW-Core");
         check(&mut window, "1/6");
+        off_rows(&mut window);
         window.get_by_role_and_label(Role::Button, "Désactiver").focus();
         window.run();
         let before = window.state().session().document().clone();
