@@ -203,6 +203,22 @@ impl World {
 }
 
 impl FakeMachine {
+    /// Une clé, et celles qui la contiennent. Sans compter d'opération.
+    pub fn make_key(&self, key: &str) {
+        let ends = key.match_indices('\\').map(|(end, _)| end).chain([key.len()]);
+        let keys = ends.map(|end| key[..end].to_owned());
+        self.state.borrow_mut().keys.extend(keys);
+    }
+
+    /// Retire une clé vide, comme le ferait n'importe quel programme. Faux si elle reste. Sans compter d'opération.
+    pub fn drop_empty_key(&self, key: &str) -> bool {
+        let mut state = self.state.borrow_mut();
+        let inside = format!("{key}\\");
+        let is_empty = !state.values.keys().any(|(one, _)| one == key)
+            && !state.keys.iter().any(|one| one.starts_with(&inside));
+        is_empty && state.keys.remove(key)
+    }
+
     /// Une opération de plus, qui échoue si le disque doit tomber en panne ici.
     fn act(&self, name: &str) -> Result<(), Fault> {
         // Ce dossier n'existe pas : en temps normal, le disque répond 3.
@@ -280,11 +296,12 @@ impl Machine for FakeMachine {
     }
 
     fn set_value(&self, key: &str, name: &str, data: &Data) -> Result<(), Fault> {
+        // Windows crée d'abord la clé, puis la valeur : une coupure tombe aussi entre les deux.
+        self.act("create_key")?;
+        self.make_key(key);
         self.act("set_value")?;
-        let mut state = self.state.borrow_mut();
-        let ends = key.match_indices('\\').map(|(end, _)| end).chain([key.len()]);
-        state.keys.extend(ends.map(|end| key[..end].to_owned()));
-        state
+        self.state
+            .borrow_mut()
             .values
             .insert((key.to_owned(), name.to_owned()), data.clone());
         Ok(())

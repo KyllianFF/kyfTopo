@@ -161,6 +161,71 @@ jobs:
       - name: Avis de licence à jour
         run: cargo xtask licences --verifier
 
-      # Pas encore de programme à télécharger (lot 7). Il partira avec docs/AVIS-DE-LICENCE.txt.
       - name: Retirer notre code du cache
         run: cargo clean --workspace
+
+  # L'installateur, fait puis essayé ici : installer, réparer, mettre à jour, interrompre, retirer. Rien n'est signé ni publié.
+  paquet:
+    name: Installateur
+    runs-on: windows-2025
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          # Les options de compilation du paquet sont dans xtask/src/paquet.rs : elles changent aussi toute la compilation.
+          key: paquet-dependances-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'xtask/src/paquet.rs') }}
+
+      # Les pièces du contrôle : l'installateur et son empreinte, gardés à la fin pour ce passage. Aucune autre action ne sert ici.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: pieces
+          key: installateur-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Rust, à la version de rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Fabriquer l'installateur
+        run: cargo xtask paquet
+      - name: Son empreinte, et où il est
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p pieces
+          cp target/paquet/*-installateur.exe target/paquet/*-installateur.exe.sha256 pieces/
+          (cd pieces && sha256sum -c ./*.sha256)
+          installer=$(ls pieces/*-installateur.exe)
+          {
+            echo "KYFTOPO_INSTALLATEUR=$(cygpath -wa "$installer")"
+            echo "KYFTOPO_DESINSTALLER=$(cygpath -wa target/paquet/desinstaller.exe)"
+            echo "KYFTOPO_LIVRE=$(cygpath -wa target/paquet/kyftopo.exe)"
+          } >> "$GITHUB_ENV"
+          { echo '```'; cat pieces/*.sha256; echo "$(stat -c %s "$installer") octets"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # Les trois programmes du paquet, et non ceux des essais, entourés de bibliothèques témoins : aucune ne doit se charger.
+      - name: Programmes livrés, bibliothèques de Windows seules
+        env:
+          KYFTOPO_BUREAU: "1"
+        timeout-minutes: 40
+        run: cargo test --package kyf_setup --package kyf_desktop --locked --no-fail-fast --test programmes --test programme -- --include-ignored --nocapture
+      # Le registre et les dossiers sont comparés avant, après, et après le retrait. Sans cette variable, l'essai échoue. Il presse les boutons
+      # des deux fenêtres, comme un lecteur d'écran.
+      - name: Vrai installateur
+        if: ${{ !cancelled() }}
+        env:
+          KYFTOPO_INSTALLE: "1"
+        timeout-minutes: 35
+        run: cargo test --package kyf_setup --locked --test vrai_installateur
+
+      - name: Retirer notre code du cache
+        shell: bash
+        run: |
+          set -eu
+          cargo clean --workspace
+          cargo clean --workspace --target x86_64-pc-windows-msvc
+          rm -rf target/paquet

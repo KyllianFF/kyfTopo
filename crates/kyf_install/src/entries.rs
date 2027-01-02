@@ -22,7 +22,7 @@ pub(crate) const DISPLAY_VERSION: &str = "DisplayVersion";
 
 /// Toutes les clés où l'on écrit, et celles qui les contiennent et peuvent manquer à un compte neuf. Celle qui contient vient toujours
 /// avant.
-pub(crate) const KEYS: [&str; 20] = [
+pub const KEYS: [&str; 20] = [
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
     UNINSTALL,
     r"Software\Classes",

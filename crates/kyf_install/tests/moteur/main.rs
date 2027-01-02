@@ -8,6 +8,7 @@
 )]
 
 mod arrets;
+mod cles;
 #[path = "../../../kyf_storage/tests/ecriture/faux_disque.rs"]
 #[allow(dead_code, reason = "partagé : chaque essai n'en prend qu'une partie")]
 mod faux_disque;

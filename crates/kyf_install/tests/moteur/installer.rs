@@ -592,3 +592,93 @@ fn annuler_remet_tout_a_chaque_etape() {
         }
     }
 }
+
+/// Réparer remet ce que l'installation avait posé, un raccourci effacé compris. Une mise à jour, elle, respecte ce que l'on a retiré, et ce
+/// qu'elle rend le dit.
+#[test]
+fn reparer_remet_un_raccourci_efface() {
+    let link = places().start_menu.join("kyfTopo.lnk");
+    for (next, is_back) in [(&OLD, true), (&NEW, false)] {
+        let world = World::new();
+        assert!(install(&world, &OLD, &everything()).unwrap().is_in_start_menu);
+        world.disk.other_removes(link.to_str().unwrap());
+        let done = install(&world, next, &Order::default()).unwrap();
+        assert_eq!(world.content(&link).is_some(), is_back, "{}", next.version);
+        assert_eq!(done.is_in_start_menu, is_back, "{}", next.version);
+        assert_eq!(done.kept, []);
+    }
+    // Celui d'un autre programme porte ce nom : il n'est pas à nous.
+    let world = World::new();
+    world.put(&link, b"autre");
+    assert!(!install(&world, &OLD, &everything()).unwrap().is_in_start_menu);
+    // Et sans l'avoir demandé.
+    let world = World::new();
+    let mut order = everything();
+    order.choices.start_menu = false;
+    assert!(!install(&world, &OLD, &order).unwrap().is_in_start_menu);
+}
+
+/// Ce que l'on trouve dit si le programme est là : entier, l'ancien ou le nouveau, même après une coupure.
+#[test]
+fn le_programme_entier_se_constate() {
+    let program = usual().join("kyftopo.exe");
+    let mut whole = 0;
+    for at in 0..120 {
+        let world = World::new();
+        install(&world, &OLD, &everything()).unwrap();
+        world.disk.restart();
+        world.disk.crash(When::During(at));
+        let _ = install(&world, &NEW, &everything());
+        for after in world.after_reboot() {
+            let Ok(seen) = after.engine().survey(&NEW, &Order::default()) else {
+                continue;
+            };
+            let found = after.content(&program);
+            let is_whole = found.is_some_and(|found| found == OLD.program || found == NEW.program);
+            assert_eq!(seen.has_program, is_whole, "{at}");
+            whole += usize::from(seen.situation == Situation::Interrupted && is_whole);
+        }
+    }
+    assert!(whole > 0);
+    for bytes in [None, Some(b"abime")] {
+        let world = World::new();
+        install(&world, &OLD, &everything()).unwrap();
+        world.disk.other_removes(program.to_str().unwrap());
+        if let Some(bytes) = bytes {
+            world.put(&program, bytes);
+        }
+        let seen = world.engine().survey(&OLD, &Order::default()).unwrap();
+        assert!(!seen.has_program);
+    }
+}
+
+/// Déjà installé là, et un autre compte peut maintenant y écrire : proposer un autre dossier n'y ferait rien.
+#[test]
+fn une_installation_dont_le_dossier_s_est_ouvert_se_dit() {
+    let world = World::new();
+    let (folder, order) = chosen();
+    install(&world, &OLD, &order).unwrap();
+    let open = Others {
+        change: true,
+        displace: false,
+    };
+    world
+        .machine
+        .state
+        .borrow_mut()
+        .others
+        .insert(folder.clone(), open);
+    let before = world.photo();
+    for order in [order, everything()] {
+        let seen = world.engine().survey(&NEW, &order).map(|seen| seen.folder);
+        assert_eq!(seen, Err(Stop::Unfit(Refusal::Exposed)));
+        assert_eq!(install(&world, &NEW, &order), Err(Stop::Unfit(Refusal::Exposed)));
+    }
+    assert_eq!(world.photo(), before);
+    // Le retirer, puis installer, en sort.
+    let removed = world
+        .engine()
+        .remove(&folder.to_string_lossy(), Fate::Keep, &mut |_| {});
+    assert_eq!(removed.unwrap().kept, []);
+    assert!(install(&world, &NEW, &everything()).is_ok());
+}

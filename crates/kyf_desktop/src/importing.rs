@@ -371,8 +371,11 @@ pub fn say(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32) -> Respo
         .painter()
         .layout(text.to_owned(), font, color, ui.available_width());
     let (rect, label) = ui.allocate_exact_size(galley.size(), Sense::hover());
-    label.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    clip_node(ui, &label);
+    // Sans mots, sa place reste, mais il n'y a rien à lire.
+    if !text.is_empty() {
+        label.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+        clip_node(ui, &label);
+    }
     ui.painter().galley(rect.min, galley, color);
     label
 }
@@ -745,7 +748,9 @@ impl Watch {
             ui.allocate_exact_size(vec2(whole, title), Sense::hover());
             let foot = SMALL_HEIGHT + 10.0;
             let room = height - 2.0 * asking::MARGIN - 2.0 - title - 10.0 - foot;
-            let (rect, plan) = ui.allocate_exact_size(vec2(whole, room.max(80.0)), Sense::drag());
+            // Il n'obéit qu'à la souris : le clavier ne s'y arrête pas.
+            let (rect, plan) = ui.allocate_exact_size(vec2(whole, room.max(80.0)), Sense::DRAG);
+            plan.widget_info(|| WidgetInfo::labeled(Role::Image, true, texts::PLAN));
             self.plan(ui, (rect, &plan), draft, viewer);
             painter_frame(ui, palette, rect);
             let (_, name) = self.shown.clone().unwrap_or_default();
