@@ -62,7 +62,7 @@ fn options(window: &Window, name: &str) -> Vec<egui::Rect> {
 
 /// La ligne de ce port : la dernière des deux, la façade est au-dessus.
 #[track_caller]
-fn row(window: &Window, name: &str) -> egui::Rect {
+pub(crate) fn row(window: &Window, name: &str) -> egui::Rect {
     let all = options(window, name);
     all.into_iter()
         .max_by(|a, b| a.top().total_cmp(&b.top()))
@@ -180,7 +180,7 @@ fn bring(window: &mut Window, name: &str) {
 }
 
 /// Remonte en haut du tiroir, où est la façade.
-fn to_top(window: &mut Window) {
+pub(crate) fn to_top(window: &mut Window) {
     let drawer = area(window, DRAWER);
     window.event(Event::PointerMoved(drawer.center()));
     window.event(Event::MouseWheel {
@@ -1384,14 +1384,14 @@ fn la_facade_ouvre_d_un_clic_et_choisit_avec_une_touche() {
 }
 
 /// Montre « Tous », « Reliés » ou « Libres ».
-fn show(window: &mut Window, name: &str) {
+pub(crate) fn show(window: &mut Window, name: &str) {
     to_top(window);
     let place = window.get_by_role_and_label(Role::RadioButton, name).rect();
     press_at(window, place.center());
 }
 
 /// La case de ce port sur la façade, avec cette touche.
-fn cell_with(window: &mut Window, name: &str, keys: Modifiers) {
+pub(crate) fn cell_with(window: &mut Window, name: &str, keys: Modifiers) {
     to_top(window);
     let place = cell(window, name).center();
     click(window, place, keys);

@@ -117,7 +117,8 @@ impl Ports {
                 };
                 Some(Enter::Press(name))
             }
-            Holder::Filter => self.empty_filter(),
+            Holder::Filter => self.empty_filter().or_else(|| self.every_vlan()),
+            Holder::Vlan => self.every_vlan(),
             Holder::None => None,
         }
     }

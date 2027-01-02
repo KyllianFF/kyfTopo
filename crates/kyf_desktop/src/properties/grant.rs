@@ -228,12 +228,12 @@ impl Properties {
                 }
                 if response.clicked() {
                     self.granted.at = rank;
-                    // Le clavier arrive sur la ligne dépliée : aucun filtre ne la cache.
                     self.goes_to(ui, Tab::Ports, asks);
-                    self.ports.empty_filter();
-                    self.ports.unfold(one.first.clone());
+                    self.ports.only((see.work, device.clone()), one.number);
                 }
-                response.on_hover_cursor(CursorIcon::PointingHand);
+                response
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(one.spoken());
             }
             if let Some((rank, next)) = goes.and_then(|rank| Some((rank, shown.get(rank)?))) {
                 self.granted.at = rank;

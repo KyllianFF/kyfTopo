@@ -67,7 +67,7 @@ Une erreur ? `Ctrl+Z`. Pour se déplacer : la molette zoome, le bouton du milieu
 
 Plusieurs équipements choisis se règlent ensemble.
 
-**VLAN.** Un port est en « Accès », « Trunk » ou « Hybride ». Les VLAN tagués s'écrivent `10,20,30-40`. Cochez plusieurs ports pour les régler d'un coup ; sur la façade, `Ctrl`+clic ou `Maj`+clic les choisit, et un clic seul ouvre le port. Dans « Réseau », donnez un VLAN à une suite de ports : `1/21-1/24, 1/28`. Depuis un câble, « VLAN du schéma… » donne à chaque VLAN un nom, des sous-réseaux et une couleur. Sur le plan, `T` veut dire tagué et `U` non tagué.
+**VLAN.** Un port est en « Accès », « Trunk » ou « Hybride ». Les VLAN tagués s'écrivent `10,20,30-40`. Cochez plusieurs ports pour les régler d'un coup ; sur la façade, `Ctrl`+clic ou `Maj`+clic les choisit, et un clic seul ouvre le port. Dans « Réseau », donnez un VLAN à une suite de ports : `1/21-1/24, 1/28`. Un clic sur l'un des VLAN n'y montre que ses ports ; sa croix, dans « Ports », les montre tous de nouveau. Depuis un câble, « VLAN du schéma… » donne à chaque VLAN un nom, des sous-réseaux et une couleur. Sur le plan, `T` veut dire tagué et `U` non tagué.
 
 **Agrégats.** Choisissez au moins deux câbles entre les deux mêmes équipements, puis clic droit, « Réunir en agrégat… ». Sa négociation se choisit : LACP actif, LACP passif ou statique.
 

@@ -219,6 +219,12 @@ mod tidying;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/vlan_filter.rs"]
+mod vlan_filter;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/vlans.rs"]
 mod vlans;
 #[allow(

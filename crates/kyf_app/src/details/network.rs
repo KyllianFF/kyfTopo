@@ -95,8 +95,6 @@ pub struct PortVlan {
     pub name: Option<String>,
     /// La teinte de sa couleur.
     pub shade: Option<Token>,
-    /// Le premier de ses ports.
-    pub first: ObjectId,
     /// Combien de ports le portent.
     pub ports: usize,
 }
@@ -165,7 +163,7 @@ pub fn port_vlans(document: &Document, id: &ObjectId) -> PortsVlans {
     let declared = declared(document);
     let mut all: BTreeMap<u16, PortVlan> = BTreeMap::new();
     let mut open = 0;
-    for (port, vlans) in said(document, device) {
+    for (_, vlans) in said(document, device) {
         let Some(vlans) = vlans else { continue };
         let mut own = tagged(vlans).map(VlanSet::new).unwrap_or_default();
         if own.is_all() {
@@ -182,7 +180,6 @@ pub fn port_vlans(document: &Document, id: &ObjectId) -> PortsVlans {
                     number,
                     name: known.map(|vlan| one_line(&vlan.name)),
                     shade: known.and_then(|vlan| vlan.color).map(super::shade),
-                    first: port.clone(),
                     ports: 0,
                 }
             });

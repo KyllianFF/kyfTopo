@@ -3,7 +3,7 @@
 use super::aggregate::port_notes;
 use super::socket::{is_socket, plain_name};
 use super::{MODES, NamedVlan, device_named, port_named, quoted, voice, whole_port_name};
-use crate::review::voice;
+use crate::review::{VlanSet, voice};
 use crate::texts::{Notice, count, plain};
 use kyf_edit::{PortBlock, PortChoice, PortUse, port_use, vlan_owner};
 use kyf_layout::tint;
@@ -157,6 +157,11 @@ pub struct PortLine {
     /// Ce que le filtre cherche dans ses mots, puis dans ses VLAN.
     words: Vec<String>,
     ranges: Vec<(u16, u16)>,
+    /// Un trunk à qui personne n'a écrit de liste : rien ne dit ce qu'il porte.
+    is_silent: bool,
+    /// Sa liste dit « tous », sans en nommer. Son VLAN sans étiquette, lui, est nommé.
+    is_open: bool,
+    untagged: Option<VlanId>,
 }
 
 impl PortLine {
@@ -213,16 +218,28 @@ impl PortLine {
         text
     }
 
+    /// Vrai s'il porte ce VLAN : en accès, sans étiquette, dans sa liste ou en voix.
+    pub fn carries(&self, vlan: VlanId) -> bool {
+        self.holds(vlan.number())
+    }
+
+    /// Vrai s'il nomme ce VLAN : « tous » n'en nomme aucun. C'est ce que compte l'onglet « Réseau ».
+    fn names(&self, vlan: VlanId) -> bool {
+        self.untagged == Some(vlan) || !self.is_open && self.carries(vlan)
+    }
+
+    fn holds(&self, number: u16) -> bool {
+        let mut ranges = self.ranges.iter();
+        ranges.any(|(first, last)| (*first..=*last).contains(&number))
+    }
+
     /// Vrai si ce que l'on tape est dans son nom, son mode, son état ou l'autre bout de son câble ; ou si c'est un VLAN qu'il porte.
     /// « vlan 10 » ne cherche que les VLAN.
     pub fn matches(&self, text: &str) -> bool {
         let text = fold(text.trim());
         let carries = |text: &str| {
             let number: Option<u16> = text.parse().ok();
-            number.is_some_and(|number| {
-                let mut ranges = self.ranges.iter();
-                ranges.any(|(first, last)| (*first..=*last).contains(&number))
-            })
+            number.is_some_and(|number| self.holds(number))
         };
         match text.strip_prefix("vlan").map(str::trim_start) {
             Some("") => !self.ranges.is_empty(),
@@ -241,6 +258,57 @@ pub struct PortList {
     pub summary: String,
     /// Les VLAN que le schéma déclare : leur nom et leur couleur.
     pub vlans: HashMap<VlanId, (String, Option<Color>)>,
+}
+
+impl PortList {
+    /// « VLAN 30 Serveurs ».
+    pub fn vlan_named(&self, vlan: VlanId) -> String {
+        let name = self.vlans.get(&vlan).map_or("", |(name, _)| name);
+        format!("VLAN {vlan} {name}").trim_end().to_owned()
+    }
+
+    /// « 4 ports nomment ce VLAN, 1 autre porte tous les VLAN. » : le premier nombre est celui de l'onglet « Réseau ». `None` : tous les
+    /// ports montrés le nomment.
+    pub fn open_note(&self, vlan: VlanId) -> Option<String> {
+        let own = self.lines.iter().filter(|line| line.carries(vlan));
+        let (named, open): (Vec<_>, Vec<_>) = own.partition(|line| line.names(vlan));
+        let named = match named.len() {
+            0 => "Aucun port ne nomme ce VLAN".to_owned(),
+            1 => "1 port nomme ce VLAN".to_owned(),
+            more => format!("{} ports nomment ce VLAN", count(more)),
+        };
+        match open.len() {
+            0 => None,
+            1 => Some(format!("{named}, 1 autre porte tous les VLAN.")),
+            more => Some(format!("{named}, {} autres portent tous les VLAN.", count(more))),
+        }
+    }
+
+    /// Les trunks sans liste, que l'on ne montre pas parmi les ports de ce VLAN : rien ne dit s'ils le portent.
+    pub fn silent_note(&self, vlan: VlanId) -> Option<String> {
+        let silent = self
+            .lines
+            .iter()
+            .filter(|line| line.is_silent && !line.carries(vlan));
+        match silent.count() {
+            0 => None,
+            1 => Some("1 trunk n'a pas de liste de VLAN : rien ne dit s'il le porte.".to_owned()),
+            more => Some(format!(
+                "{} trunks n'ont pas de liste de VLAN : rien ne dit s'ils le portent.",
+                count(more)
+            )),
+        }
+    }
+}
+
+/// « VLAN 30 Serveurs : 4 ports », pour le lecteur d'écran.
+pub fn vlan_shown(vlan: &str, count: usize) -> String {
+    format!("{vlan} : {}", super::network::ports(count))
+}
+
+/// Le nom du bouton qui montre de nouveau les ports de tous les VLAN.
+pub fn drop_vlan(vlan: VlanId) -> String {
+    format!("Retirer le filtre VLAN {vlan}")
 }
 
 /// La liste des ports de cet équipement. Elle parcourt le schéma une fois, quel que soit leur nombre.
@@ -365,6 +433,11 @@ fn line(
             .filter(|word| !word.is_empty())
             .collect(),
         ranges: vlans.map(ranges).unwrap_or_default(),
+        is_open: vlans
+            .and_then(tagged)
+            .is_some_and(|list| VlanSet::new(list).is_all()),
+        untagged: vlans.and_then(|own| own.untagged),
+        is_silent: mode == Some(PortMode::Trunk) && vlans.and_then(tagged).is_none(),
         vlans: vlans.map(written).unwrap_or_default(),
         speed: port.speed.map(short_speed).unwrap_or_default(),
         access,

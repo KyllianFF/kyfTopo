@@ -154,7 +154,7 @@ fn les_vlan_se_deduisent_des_ports() {
             "VLAN 99, Gestion, 2 ports",
         ]
     );
-    assert_eq!((&all.all[1].first, all.open_note()), (&id("1/1"), None));
+    assert_eq!(all.open_note(), None);
     // « Tous » ne se déroule pas.
     let mut open = vlans(PortMode::Trunk, Some(5), None).unwrap();
     open.tagged = VlanList::parse("1-4094");

@@ -112,6 +112,45 @@ fn le_filtre_cherche_les_noms_les_liens_les_etats_et_les_vlan() {
     assert_eq!(found(" ").len(), 6);
 }
 
+/// Un VLAN seul : en accès, sans étiquette, dans une liste ou une plage, en voix, ou par l'agrégat. La liste d'un accès ne compte pas.
+#[test]
+fn un_vlan_se_cherche_dans_tout_ce_qu_un_port_porte() {
+    let mut document = core();
+    let on = |document: &Document, number: u16| {
+        let vlan = VlanId::new(number).unwrap();
+        let own = lines(document).into_iter().filter(|line| line.carries(vlan));
+        own.map(|line| line.name).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(on(&document, 10), "1/1 1/2");
+    assert_eq!(on(&document, 99), "1/1");
+    assert_eq!(on(&document, 35), "1/1");
+    assert_eq!(on(&document, 41), "");
+    assert_eq!(on(&document, 7), "", "la liste d'un accès");
+    assert_eq!(
+        (on(&document, 50), on(&document, 5)),
+        ("1/3 1/4".to_owned(), String::new())
+    );
+    let note = |document: &Document, number: u16| {
+        port_list(document, &id("core")).silent_note(VlanId::new(number).unwrap())
+    };
+    assert_eq!(note(&document, 35), None);
+
+    let mut devices = document.devices().to_vec();
+    let all = &mut devices[0].interfaces;
+    all[2].vlans.as_mut().unwrap().voice = VlanId::new(35);
+    for rank in [0, 4] {
+        all[rank].vlans = vlans(TRUNK, Some(99), None);
+    }
+    document = Document::new("", devices, Vec::new()).unwrap();
+    assert_eq!(on(&document, 35), "1/1 1/2");
+    let said = note(&document, 35).unwrap();
+    assert_eq!(
+        said,
+        "2 trunks n'ont pas de liste de VLAN : rien ne dit s'ils le portent."
+    );
+    assert_eq!(note(&document, 99), None, "ils le portent, sans étiquette");
+}
+
 /// Reliés, Libres : un port d'agrégat, coupé ou en Wi-Fi n'est ni l'un ni l'autre. Le texte s'y ajoute.
 #[test]
 fn les_ports_montres_se_choisissent() {

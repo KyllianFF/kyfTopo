@@ -20,6 +20,7 @@ pub mod related;
 mod relation;
 mod spare;
 mod union;
+mod vlan_filter;
 pub mod vlans;
 mod voice;
 mod wires;
@@ -678,8 +679,9 @@ impl Properties {
         }
         // Aller aux VLAN du schéma met le tiroir de côté : ce que l'on donnait attend son retour.
         let target = self.target.as_ref().filter(|_| self.is_open);
-        self.granted
-            .follows(target.and_then(|own| Some((own.work, own.only()?))));
+        let device = target.and_then(|own| Some((own.work, own.only()?)));
+        self.granted.follows(device);
+        self.ports.follows(device);
         let is_gone = |work: Work, objects: &[ObjectId]| {
             let own = self.target.as_ref().filter(|_| is_shown);
             own.is_none_or(|own| own.work != work || own.written() != objects)

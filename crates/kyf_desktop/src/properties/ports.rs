@@ -23,7 +23,7 @@ use eframe::egui::{
 };
 use kyf_app::details::{self, Front, PortDetails, PortLine, PortList, Shown, Towards};
 use kyf_app::files::Work;
-use kyf_app::model::{MAX_INTERFACES, ObjectId};
+use kyf_app::model::{MAX_INTERFACES, ObjectId, VlanId};
 use kyf_app::plan::Version;
 use kyf_app::shortcuts::Action;
 use kyf_app::{Command, PortSetting};
@@ -69,10 +69,14 @@ const BULK_FIELD: f32 = 61.0;
 /// Ce que l'onglet garde d'une image à l'autre, pour un équipement.
 #[derive(Default)]
 pub(super) struct Ports {
-    key: Option<(Work, ObjectId)>,
+    pub(super) key: Option<(Work, ObjectId)>,
     seen: Option<Arc<Seen>>,
-    filter: String,
-    shown: Shown,
+    pub(super) filter: String,
+    pub(super) shown: Shown,
+    /// Le seul VLAN dont les ports se montrent.
+    pub(super) vlan: Option<VlanId>,
+    /// Il vient d'être enlevé : le clavier va à la liste dès qu'elle est relue.
+    pub(super) returns: bool,
     pub(super) checked: HashSet<ObjectId>,
     /// Le port déplié, et s'il vient de l'être : il se montre alors en entier.
     pub(super) open: Option<ObjectId>,
@@ -80,7 +84,7 @@ pub(super) struct Ports {
     /// Il vient de l'être depuis la façade : le clavier va à sa ligne dès qu'elle est dans la liste.
     pub(super) lands: bool,
     /// La ligne, puis la case, où s'arrête le clavier.
-    row: Option<ObjectId>,
+    pub(super) row: Option<ObjectId>,
     pub(super) cell: Option<ObjectId>,
     /// La hauteur de leur bande, si elle reste en haut du tiroir, et si la liste a de quoi défiler pour elle.
     band: f32,
@@ -121,6 +125,7 @@ pub(super) enum Holder {
     #[default]
     None,
     Filter,
+    Vlan,
     Form,
     Bulk,
 }
@@ -145,6 +150,7 @@ struct Seen {
     /// Le filtre qui a donné `found`, et le port déplié alors : il se montre toujours.
     text: String,
     shown: Shown,
+    vlan: Option<VlanId>,
     open: Option<ObjectId>,
     found: Vec<usize>,
     /// Le rang, dans `found`, du port qui ne se montre que parce qu'il est déplié.
@@ -274,8 +280,13 @@ pub(super) fn cell_id(key: &(Work, ObjectId), port: &ObjectId) -> Id {
     Id::unique(("Case d'un port", key.0, &key.1, port))
 }
 
-fn filter_id(key: &(Work, ObjectId)) -> Id {
+pub(super) fn filter_id(key: &(Work, ObjectId)) -> Id {
     Id::unique(("Filtre des ports", key.0, &key.1))
+}
+
+/// Vrai si ce port est de ceux que l'on montre, a ce que l'on cherche et porte ce VLAN.
+fn passes(line: &PortLine, shown: Shown, text: &str, vlan: Option<VlanId>) -> bool {
+    shown.takes(line) && vlan.is_none_or(|vlan| line.carries(vlan)) && line.matches(text)
 }
 
 impl Ports {
@@ -348,7 +359,26 @@ impl Ports {
 
     /// Vrai si le filtre laisse passer ce port : un choix de plusieurs à la fois ne prend que ceux-là.
     pub(super) fn passes(&self, line: &PortLine) -> bool {
-        self.shown.takes(line) && line.matches(&self.filter)
+        passes(line, self.shown, &self.filter, self.vlan)
+    }
+
+    /// Le clavier est sur une ligne que le filtre vient de cacher, d'un VLAN ôté par exemple : il passe à la suivante, sinon à celle d'avant,
+    /// sinon à ce qui enlève le filtre.
+    fn stranded(&mut self, ui: &Ui, key: &(Work, ObjectId)) -> Option<Enter> {
+        let port = self.row.as_ref()?;
+        if !ui.memory(|memory| memory.has_focus(row_id(key, port))) {
+            return None;
+        }
+        let seen = self.seen.as_deref()?;
+        let own = seen.list.lines.iter().position(|line| line.id == *port)?;
+        let next = seen.found.binary_search(&own).err()?;
+        let line = seen.line(next).or_else(|| seen.line(next.checked_sub(1)?));
+        let Some(line) = line else {
+            return Some(Enter::First);
+        };
+        let id = row_id(key, &line.id);
+        self.row = Some(line.id.clone());
+        Some(Enter::At(id))
     }
 
     pub(super) fn turn(&mut self, port: &ObjectId) {
@@ -388,6 +418,7 @@ impl Ports {
                     .then(|| details::front(&list.lines)),
                 text: String::new(),
                 shown: Shown::All,
+                vlan: None,
                 open: None,
                 found: Vec::new(),
                 extra: None,
@@ -401,15 +432,17 @@ impl Ports {
             return;
         };
         if seen.list.lines.len() <= FEW_PORTS {
-            // Le filtre ne se montre plus : il ne cache plus rien.
+            // Le champ du filtre ne se montre plus : il ne cache plus rien.
             self.filter.clear();
             self.shown = Shown::All;
         }
-        let is_same = seen.text == self.filter && seen.shown == self.shown && seen.open == self.open;
+        let is_same = seen.text == self.filter
+            && (seen.shown, seen.vlan) == (self.shown, self.vlan)
+            && seen.open == self.open;
         if seen.found.is_empty() || !is_same {
             let (mut found, mut extra) = (Vec::new(), None);
             for (rank, line) in seen.list.lines.iter().enumerate() {
-                let takes = self.shown.takes(line) && line.matches(&self.filter);
+                let takes = passes(line, self.shown, &self.filter, self.vlan);
                 if !takes && Some(&line.id) == self.open.as_ref() {
                     extra = Some(found.len());
                 }
@@ -419,6 +452,7 @@ impl Ports {
             }
             (seen.found, seen.extra) = (found, extra);
             (seen.text, seen.shown, seen.open) = (self.filter.clone(), self.shown, self.open.clone());
+            seen.vlan = self.vlan;
             seen.tops.clear();
         }
     }
@@ -450,6 +484,11 @@ impl Properties {
             (self.ports.bulk, self.ports.form) = (None, None);
         }
         self.ports.read(ui, see, device);
+        if std::mem::take(&mut self.ports.returns) {
+            self.enters = Some(Enter::First);
+        } else if let Some(enters) = self.ports.stranded(ui, &key) {
+            self.enters.get_or_insert(enters);
+        }
         self.ports.stack(ui, changes);
         if std::mem::take(&mut self.ports.lands)
             && let Some(port) = &self.ports.open
@@ -475,9 +514,23 @@ impl Properties {
             } else if seen.list.lines.iter().any(|line| line.is_socket) {
                 Note::new(Tone::Plain, details::NO_FRONT.to_owned()).show(ui, see.palette);
             }
-            if changes || count > FEW_PORTS {
+            let sorts = changes || count > FEW_PORTS;
+            if sorts || self.ports.vlan.is_some() {
                 section(ui, see.palette);
+            }
+            if sorts {
                 self.sorts(ui, see, &key, &seen);
+            }
+            if let Some(vlan) = self.ports.vlan {
+                if sorts {
+                    ui.add_space(ROWS);
+                }
+                self.only_vlan(ui, see.palette, &key, (&seen.list, vlan, seen.passing().count()));
+                let notes = [seen.list.open_note(vlan), seen.list.silent_note(vlan)];
+                for note in notes.into_iter().flatten() {
+                    ui.add_space(ROWS);
+                    Note::new(Tone::Plain, note).show(ui, see.palette);
+                }
             }
             let slot = self.slot(ui, &seen);
             ui.add_space(4.0);
@@ -611,10 +664,10 @@ impl Properties {
             let own = own.and_then(|port| seen.lines().find(|line| line.id == *port));
             own.or_else(|| seen.line(0))
         });
-        self.enters = Some(match row {
-            Some(line) => Enter::At(row_id(key, &line.id)),
-            None if !self.ports.filter.is_empty() => Enter::At(filter_id(key)),
-            None => Enter::Press(details::ADD_PORT),
+        self.enters = Some(match (row, self.ports.way_out(key)) {
+            (Some(line), _) => Enter::At(row_id(key, &line.id)),
+            (None, Some(id)) => Enter::At(id),
+            (None, None) => Enter::Press(details::ADD_PORT),
         });
     }
 
@@ -954,7 +1007,8 @@ impl Properties {
                     apart = seen.top(rank) - seen.top(end);
                     goes = (rank + 1 < count).then_some(rank + 1).or(rank.checked_sub(1));
                     if goes.is_none() {
-                        self.enters = Some(Enter::At(filter_id(key)));
+                        let out = self.ports.way_out(key);
+                        self.enters = Some(Enter::At(out.unwrap_or_else(|| filter_id(key))));
                     }
                 }
             }
@@ -977,7 +1031,7 @@ impl Properties {
     /// Aucun port à montrer : ce qui manque, et de quoi y remédier.
     fn nothing(&mut self, ui: &mut Ui, see: &See<'_>, asks: &mut Vec<Ask>) {
         let (palette, shown) = (see.palette, self.ports.shown);
-        let is_filtered = !self.ports.filter.trim().is_empty();
+        let is_filtered = self.ports.vlan.is_some() || !self.ports.filter.trim().is_empty();
         let text = shown.nothing(is_filtered);
         ui.add_space(6.0);
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), RANK));

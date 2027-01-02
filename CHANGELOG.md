@@ -167,7 +167,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Le tiroir de droite est plus large et plus aéré, et son en-tête en dit plus : le cadre de l'image montre le statut, un nom long passe à la ligne et se change sur place, d'un clic ou par F2, l'adresse se copie sans son masque, et « ··· » centre l'équipement sur la vue.
 - « Général » montre les câbles d'un équipement, à part de ses relations : un clic sur un nom choisit l'équipement d'en face, et « Ajouter » en tire un de plus. La taille sur le plan se replie en bas.
 - « Réseau » écrit le masque en toutes lettres et la plage de l'adresse, et reçoit la passerelle et les serveurs DNS. Une passerelle hors du sous-réseau se signale, sans rien bloquer.
-- « Réseau » montre aussi les VLAN des ports. « Ajouter » en donne un à une suite de ports, en accès ou tagué : ce que cela change se lit avant, et un seul Ctrl+Z le reprend.
+- « Réseau » montre aussi les VLAN des ports. « Ajouter » en donne un à une suite de ports, en accès ou tagué : ce que cela change se lit avant, et un seul Ctrl+Z le reprend. Un clic sur un VLAN ne montre que ses ports, dans « Ports ».
 - « Inventaire » commence par l'emplacement et finit par des notes techniques. Passerelle, serveurs DNS et notes se masquent à l'export, ou se signalent.
 - L'onglet « Ports » se lit en lignes : le nom d'en face en entier, puis le mode et les VLAN. « Tous », « Reliés » et « Libres » s'ajoutent au filtre. Sur la façade, un trunk a un trait et une légende dit les quatre états ; un clic ouvre le port, Ctrl+clic et Maj+clic choisissent. Un port a aussi une description.
 

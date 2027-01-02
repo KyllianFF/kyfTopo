@@ -51,8 +51,8 @@ pub use port_list::{
     ABSENT, ACCESS_EXAMPLE, ACCESS_FOR, ADD_PORT, ALL_PORTS, APPLY, COLOR, COLORS, DECLARE, DISABLE,
     DISABLED, ENABLE, FRONT, LEGEND, MODE, NO_FRONT, PortDetails, PortLine, PortList, REMOVE_PORT,
     SHOWN_PORTS, Shown, TAGGED_EXAMPLE, TOO_MANY_PORTS, TRUNK_FOR, Towards, UNCHECK, UnknownVlans, WIRED,
-    WITH_VOICE, checked, checked_short, declared, mode_notice, next_color, port_added, port_details,
-    port_list, port_removed, shade, untagged_notice,
+    WITH_VOICE, checked, checked_short, declared, drop_vlan, mode_notice, next_color, port_added,
+    port_details, port_list, port_removed, shade, untagged_notice, vlan_shown,
 };
 pub use ports::{BarePort, bare_ports};
 pub use subnets::{
