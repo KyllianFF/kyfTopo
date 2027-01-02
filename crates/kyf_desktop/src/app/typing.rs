@@ -303,7 +303,7 @@ impl App {
                 Ask::Erase => self.erase(ui.ctx()),
                 Ask::Deed(deed) => self.do_deed(ui, deed, bars),
                 Ask::Vlans => self.open_vlans(ui),
-                Ask::Addressing => self.open_addressing(ui),
+                Ask::Addressing => self.open_addressing_here(ui),
                 Ask::Give(device, port, offer) => self.give_address(&device, port, &offer, ui.ctx()),
                 Ask::Relate(command) => self.relate(&command, ui.ctx()),
                 Ask::Grant(command, said) => self.grant_vlan(&command, said, ui.ctx()),

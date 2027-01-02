@@ -978,6 +978,8 @@ fn la_croix_garde_le_clavier_dans_la_liste_filtree() {
     let mut window = wide();
     ports(&mut window, "SW-Core");
     check(&mut window, "1/6");
+    // La liste a défilé pour la bande, et le filtre avec elle.
+    to_top(&mut window);
     enter(&mut window, FILTER);
     letters(&mut window, "fw");
     settle(&mut window);
@@ -1009,7 +1011,17 @@ fn choisir_un_port_ne_deplace_pas_la_liste() {
                 !text.is_empty(),
                 "{size:?} {name}"
             );
-            assert_eq!(row(&window, port).min, before, "{size:?} {name}");
+            let mut wanted = before;
+            if name == "PC-101" && !text.is_empty() {
+                // La première ligne, sous une façade qui reste : elle descend juste ce qu'il faut pour ne pas être sous la bande.
+                let band = window.get_by_role_and_label(Role::Button, "Trunk…").rect();
+                wanted.y = row(&window, port).top();
+                assert!(
+                    (0.0..16.0).contains(&(wanted.y - band.bottom())),
+                    "{band:?} {wanted}"
+                );
+            }
+            assert_eq!(row(&window, port).min, wanted, "{size:?} {name}");
         }
     }
 }
@@ -1075,6 +1087,8 @@ fn le_filtre_garde_les_ports_choisis_et_le_dit() {
     let mut window = wide();
     ports(&mut window, "SW-Core");
     check(&mut window, "1/6");
+    // La liste a défilé pour la bande, et le filtre avec elle.
+    to_top(&mut window);
     enter(&mut window, FILTER);
     letters(&mut window, "fw");
     settle(&mut window);

@@ -519,12 +519,18 @@ impl Properties {
         {
             notes.push(Note::new(Tone::Warning, said));
         }
+        let changes = see.session.changes();
+        let own = see.session.document().device(device);
+        let own = own.filter(|_| text == DeviceText::Gateway);
         let spot = Spot {
             device,
             devices: None,
             text,
             value,
-            hint: details::hint(text, see.session.changes()),
+            hint: own.map_or_else(
+                || details::hint(text, changes),
+                |own| details::gateway_hint(own, changes),
+            ),
         };
         self.field(ui, see, spot, notes, asks);
     }

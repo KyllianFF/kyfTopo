@@ -13,7 +13,7 @@ use crate::drawer::Room;
 use crate::theme::{Palette, RADIUS_PANEL, SMALL, TEXT, regular, strong};
 use crate::widgets::{
     Button, Field, Glyph, Line, Look, MOST_SEARCHED, SMALL_HEIGHT, bound, bound_to, clip_node, enter_field,
-    focus_ring, scroll_edge, scroll_style, written,
+    focus_ring, scroll_aside, scroll_edge, written,
 };
 use eframe::egui::{
     self, Color32, Id, Key, Modifiers, Order, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder,
@@ -315,7 +315,7 @@ impl AllRelations {
     fn body(&mut self, ui: &mut Ui, see: &See<'_>, rect: Rect, list: &Listing, ask: &mut Option<Ask>) {
         let mut child = part(ui, rect.shrink2(vec2(1.0, 1.0)), "Corps des relations du schéma");
         bound_to(&child, rect);
-        scroll_style(&mut child, see.palette, 6.0);
+        scroll_aside(&mut child, see.palette);
         let mut scroll = ScrollArea::vertical().auto_shrink([false, false]);
         if std::mem::take(&mut self.resets) {
             scroll = scroll.vertical_scroll_offset(0.0);

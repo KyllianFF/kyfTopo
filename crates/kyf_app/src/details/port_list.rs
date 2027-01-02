@@ -78,7 +78,7 @@ pub struct Towards {
     pub device: ObjectId,
     /// Le nom de celui-ci.
     pub name: String,
-    /// Son port. Vide si le câble n'en dit pas.
+    /// Son port. Vide si le câble n'en dit pas, ou s'il a le nom de l'équipement.
     pub port: String,
     /// « FW-1 · x1 ».
     pub text: String,
@@ -403,6 +403,8 @@ fn far_ends(document: &Document, device: &ObjectId) -> HashMap<ObjectId, Vec<Tow
         let name = device_named(other.map_or("", |other| &other.name));
         let port_name = far.interface.as_ref().and_then(|port| ports.get(port));
         let port_name = port_name.map(|far_port| port_named(far_port)).unwrap_or_default();
+        // « Internet Internet » : le port n'apprend rien de plus.
+        let port_name = Some(port_name).filter(|port| *port != name).unwrap_or_default();
         let text = if port_name.is_empty() {
             name.clone()
         } else {

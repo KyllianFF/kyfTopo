@@ -9,6 +9,7 @@ mod bundles;
 mod cable;
 mod front;
 mod grant;
+mod guard;
 mod head;
 mod inventory;
 pub mod panel;
@@ -386,6 +387,8 @@ pub struct Properties {
     from_review: bool,
     /// Ses boutons, ses onglets et ses champs, à la dernière image.
     own: Vec<Id>,
+    /// Le dernier clic dedans : le suivant, au même endroit, ne doit pas toucher autre chose.
+    hit: Option<guard::Hit>,
 }
 
 impl Properties {

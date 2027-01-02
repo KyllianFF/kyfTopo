@@ -181,6 +181,8 @@ pub struct Panel {
     is_pressed: bool,
     /// Une adresse vient d'être choisie : le clavier lui reste.
     returns: bool,
+    /// Il s'ouvre sur cette adresse de cet équipement, dès que le calcul la connaît.
+    sought: Option<(ObjectId, IpAddr)>,
 }
 
 /// Le nom du tableau pour egui, puis celui du détail et du champ.
@@ -273,6 +275,47 @@ impl Panel {
         (self.is_open, self.enters, self.rings) = (true, Some(Enter::Table), rings);
     }
 
+    /// Va à l'adresse de cet équipement : sa plage s'ouvre, et sa ligne est choisie. Le plan ne bouge pas.
+    pub fn seek(&mut self, device: ObjectId, address: IpAddr) {
+        self.sought = Some((device, address));
+    }
+
+    /// La cherche dans ce qui se montre. `is_last` : rien de plus récent ne viendra.
+    fn find(&mut self, is_last: bool) {
+        let Some(((device, address), own)) = self.sought.clone().zip(self.shown.clone()) else {
+            return;
+        };
+        let outside = own.ranges.len();
+        // Sinon dans ce qui n'est dans aucune plage.
+        let rows = own.range_of(address).into_iter();
+        let rows = rows.chain((rows_of(&own) > outside).then_some(outside));
+        let mut found = rows.filter_map(|row| {
+            let opened = if row < outside {
+                Opened::Range(row)
+            } else {
+                Opened::Outside
+            };
+            let rank = own.lines(opened).into_iter().position(|line| {
+                let spot = own.spot(line);
+                line.is_stop() && spot.address == Some(address) && spot.device == Some(&device)
+            });
+            Some((row, rank?))
+        });
+        let found = found.next().filter(|_| self.text.trim().is_empty());
+        if found.is_some() || is_last {
+            self.sought = None;
+        }
+        let Some((row, rank)) = found else { return };
+        self.stand(row);
+        self.refresh();
+        // Il est déjà choisi sur le plan.
+        let _ = self.choose(rank);
+        self.table.reveal(row);
+        if !self.views().1 {
+            self.enters = Some(Enter::Detail);
+        }
+    }
+
     /// Le ferme.
     pub fn close(&mut self) {
         (self.is_open, self.is_full, self.enters) = (false, false, None);
@@ -280,12 +323,13 @@ impl Panel {
 
     /// Un clic ailleurs : le clavier y reste.
     pub fn stay_out(&mut self) {
-        self.enters = None;
+        (self.enters, self.sought) = (None, None);
     }
 
     fn forget(&mut self) {
         (self.row, self.range, self.is_inside, self.line, self.mark) = (0, None, false, None, None);
         (self.shown, self.lines, self.enters) = (None, None, None);
+        self.sought = None;
         (self.is_full, self.searches) = (false, false);
         self.table.reset();
         self.detail.reset();
@@ -327,6 +371,7 @@ impl Panel {
             self.said = texts::FAILED.to_owned();
         }
         self.refresh();
+        self.find(!self.is_late(session));
     }
 
     /// Un résultat vient d'arriver, ou de partir avec son schéma : retrouve la plage où l'on en était.
