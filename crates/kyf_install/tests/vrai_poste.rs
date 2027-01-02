@@ -22,7 +22,7 @@ mod temoin;
 
 #[cfg(windows)]
 mod poste {
-    use super::releve::{assert_same, comes, is_allowed, notes, photo, places, reg, start};
+    use super::releve::{assert_same, comes, compare, is_allowed, notes, photo, places, reg, start};
     use super::temoin::Witness;
     use kyf_install::{
         Drafts, Engine, Fate, Flow, Kept, Machine, Order, Others, Package, Progress, RELAY, REMOVE, Refusal,
@@ -291,18 +291,16 @@ mod poste {
         assert_eq!(leave(&folder), r#"Ok("[]")"#);
         // Rien de plus qu'avant. Une clé vide qui contenait les nôtres a pu partir avec elles.
         let after = photo();
-        assert_eq!(
-            after.difference(&before).collect::<Vec<_>>(),
-            Vec::<&String>::new()
-        );
-        let less: Vec<_> = before.difference(&after).collect();
+        let gap = compare(&after, &before);
+        assert!(gap.more.is_empty(), "{gap}");
+        let less = gap.less;
         assert!(
             less.iter()
                 .all(|line| line.starts_with("HKEY_") && !line.contains(" :: ")),
             "{less:#?}"
         );
         for key in less {
-            reg(&["add", key, "/f"]);
+            reg(&["add", &key, "/f"]);
         }
         assert_same(&photo(), &before);
         install(&new).unwrap();

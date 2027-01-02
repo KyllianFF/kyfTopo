@@ -385,6 +385,35 @@ fn removed(mut leaving: Leaving, kept: Vec<Kept>) -> Sheet<leaving::Act> {
     removing::sheet(&leaving, &Home::default())
 }
 
+/// kyfTopo se ferme sans proposer d'enregistrer. Les brouillons restent, sauf si l'on a choisi de les supprimer.
+#[test]
+fn attendre_kyftopo_ne_promet_que_ce_qui_est_vrai() {
+    const KEPT: &str = "votre travail est gardé";
+    const ERASED: &str = "les brouillons seront supprimés";
+    const ASKS: &str = "proposera";
+    let mut setup = found(Situation::Update(OLD), true);
+    setup.press(Act::Install);
+    setup.hear(News::Installed(Err(Stop::Open)));
+    assert_says(&page(&setup), &[KEPT], &[ASKS, ERASED]);
+    for (is_elsewhere, keeps) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut farewell = farewell(Some(THIS));
+        farewell.data.is_elsewhere = is_elsewhere;
+        let mut leaving = asked(farewell);
+        if !keeps {
+            leaving.press(leaving::Act::ToggleKeep);
+        }
+        leaving.press(leaving::Act::Remove);
+        leaving.hear(leaving::News::Removed(Err(Stop::Open)));
+        let sheet = removing::sheet(&leaving, &Home::default());
+        // Ailleurs, derrière un lien, rien n'est supprimé.
+        if keeps || is_elsewhere {
+            assert_says(&sheet, &[KEPT], &[ASKS, ERASED]);
+        } else {
+            assert_says(&sheet, &[ERASED, "vous sera d'abord montré"], &[ASKS, KEPT]);
+        }
+    }
+}
+
 /// L'inventaire ne se lit plus : ses fichiers restent, et la page le dit avant et après.
 #[test]
 fn un_programme_qui_reste_n_est_pas_dit_retire() {

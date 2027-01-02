@@ -105,7 +105,7 @@ pub fn sheet(setup: &Setup, home: &Home) -> Sheet<Act> {
             LOOK_FOR_IT,
             page("kyfTopo est ouvert")
             .with(Glyph::Screen, Tone::Warning)
-            .text("Fermez-le quand vous voulez : il vous proposera d'enregistrer ce qui ne l'est pas.")
+            .text("Fermez-le quand vous voulez : votre travail est gardé.")
             .text(format!("{} reprendra toute seule.", setup.deed().whole))
             .block(Block::Strip(
                 Glyph::Clock,

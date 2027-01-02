@@ -51,15 +51,11 @@ pub fn sheet(leaving: &Leaving, home: &Home) -> Sheet<Act> {
         Page::Waiting => missed(
             leaving.cannot_run,
             LOOK_FOR_IT,
-            page("kyfTopo est ouvert")
-                .with(Glyph::Screen, Tone::Warning)
-                .text("Fermez-le quand vous voulez : il vous proposera d'enregistrer ce qui ne l'est pas.")
-                .text("Le retrait reprendra tout seul.")
-                .block(Block::Strip(
-                    Glyph::Clock,
-                    Tone::Plain,
-                    plain("En attente de la fermeture"),
-                )),
+            waiting(leaving, page("kyfTopo est ouvert")).block(Block::Strip(
+                Glyph::Clock,
+                Tone::Plain,
+                plain("En attente de la fermeture"),
+            )),
         )
         .press(close)
         .press(Press::main("Aller à kyfTopo", Act::Open)),
@@ -165,6 +161,22 @@ fn ask(leaving: &Leaving, home: &Home, sheet: Sheet<Act>) -> Sheet<Act> {
         let mut remove = Press::new("Désinstaller et supprimer", Act::Remove);
         remove.look = Look::Danger;
         sheet.press(remove).press(Press::main("Annuler", Act::Close))
+    }
+}
+
+/// kyfTopo se ferme sans rien demander : ce qui n'est pas enregistré devient un brouillon. Il part avec les réglages, après avoir été montré.
+fn waiting(leaving: &Leaving, page: Sheet<Act>) -> Sheet<Act> {
+    let is_elsewhere = leaving
+        .farewell
+        .as_ref()
+        .is_some_and(|farewell| farewell.data.is_elsewhere);
+    let page = page.with(Glyph::Screen, Tone::Warning);
+    if leaving.keeps || is_elsewhere {
+        page.text("Fermez-le quand vous voulez : votre travail est gardé.")
+            .text("Le retrait reprendra tout seul.")
+    } else {
+        page.text("Enregistrez d'abord ce que vous voulez garder, puis fermez-le : les brouillons seront supprimés.")
+            .text("Le retrait reprendra ensuite. Un nouveau brouillon vous sera d'abord montré.")
     }
 }
 

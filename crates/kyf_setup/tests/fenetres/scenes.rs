@@ -337,6 +337,8 @@ pub fn uninstaller() -> Vec<(&'static str, Sheet<leaving::Act>)> {
     let [behind, not_resumed] = unlaunched;
     let mut stuck = asked(&[Leave::Remove]);
     stuck.hear(leaving::News::Stuck);
+    let mut erasing = asked(&[Leave::ToggleKeep, Leave::Remove]);
+    erasing.hear(leaving::News::Removed(Err(Stop::Open)));
     let all = [
         ("51-avant", asked(&[])),
         ("52-supprimer", asked(&[Leave::ToggleKeep])),
@@ -351,6 +353,7 @@ pub fn uninstaller() -> Vec<(&'static str, Sheet<leaving::Act>)> {
         ),
         ("56-liste", asked(&[Leave::List])),
         ("57-ouvert", kept_back(Stop::Open)),
+        ("57-ouvert-tout-supprimer", erasing),
         ("58-echec", kept_back(failure(Cause::Held, false))),
         ("59-brouillons-changes", changed),
         ("60-sans-schema", empty),

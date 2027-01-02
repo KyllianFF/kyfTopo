@@ -51,6 +51,8 @@ Il reste trois cas où une clé vide, sans danger, demeure. Rien ne peut les voi
 
 Un contrôle chez GitHub a montré une fois cette clé déjà là, donc absente de l'inventaire. Le troisième cas donne exactement ce résultat sur le faux registre ; sa cause réelle n'est pas prouvée. `vrai_poste` voit maintenant les clés vides, et note chaque geste du moteur : le prochain échec dira si nous l'avons oubliée, ou si un autre l'occupait ou l'a recréée.
 
+**Le registre de GitHub bouge tout seul.** Windows y installe parfois ses propres paquets du Store pendant l'essai : 383 lignes en plus dans `Software\Classes`, le 2 janvier 2027. La comparaison (`ecart`, essayée par `ecarts`) met de côté ce qui ne mène qu'à un paquet arrivé depuis le premier relevé, et le dit en une ligne. Toute classe où l'installateur écrit, et toute ligne qui nomme kyfTopo, restent comparées telles quelles ; le reste, inexpliqué, est un échec.
+
 **Écarté.**
 
 - Renommer et effacer au redémarrage : il faut être administrateur.
