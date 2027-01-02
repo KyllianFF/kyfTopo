@@ -153,7 +153,7 @@ const KYFREV_USAGES: [(&str, usize); 12] = [
 
 impl Losses {
     /// Un texte sur une seule ligne.
-    fn said(&mut self, text: Said, most: usize) -> String {
+    pub fn said(&mut self, text: Said, most: usize) -> String {
         let text = text.take(&mut self.wrong);
         text.map_or_else(String::new, |Words(text)| self.line(&text, most))
     }
@@ -186,7 +186,7 @@ impl Losses {
         texts.filter(|text| !text.is_empty()).collect()
     }
 
-    fn status(&mut self, word: Loose<Box<str>>) -> Status {
+    pub fn status(&mut self, word: Loose<Box<str>>) -> Status {
         self.read_word(word, &STATUSES).unwrap_or_default()
     }
 }

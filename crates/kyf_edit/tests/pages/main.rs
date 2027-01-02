@@ -3,6 +3,7 @@
 
 mod drawn;
 mod random;
+mod relations;
 
 use kyf_edit::{
     Arrange, Clip, Command, Counted, Ids, PageCommand, Paged, Plug, PlugPort, Refusal, Transaction,

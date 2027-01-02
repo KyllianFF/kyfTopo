@@ -33,7 +33,7 @@ impl Drawn {
             note.image = None;
         }
         for relation in &mut self.relations {
-            relation.name = shorten(&mask.text(&relation.name), MAX_RELATION_NAME).0;
+            relation.name = shorten(&mask.relation(&relation.name), MAX_RELATION_NAME).0;
         }
         self
     }

@@ -51,6 +51,8 @@ pub struct Order {
     memory: Arc<Hints>,
     /// Le VLAN que l'on suit se suit aussi dans l'aperçu : déplacer ne change pas par où il passe.
     following: Option<Arc<Passing>>,
+    /// Les relations d'une sorte inconnue.
+    newer: Arc<HashSet<ObjectId>>,
     plan: Arc<Plan>,
 }
 
@@ -103,6 +105,7 @@ impl Order {
             seen: draft.version,
             memory: draft.memory,
             following: draft.following,
+            newer: draft.newer,
             plan: Arc::clone(session.plan()),
         })
     }
@@ -151,6 +154,7 @@ impl Order {
                     document: Arc::clone(&sheet.page),
                     memory: Arc::clone(&self.memory),
                     following: self.following.clone(),
+                    newer: Arc::clone(&self.newer),
                 };
                 draft.measure()
             });
@@ -310,6 +314,7 @@ impl Order {
                 seen: self.seen,
                 memory: Arc::clone(&best.plan.memory),
                 following: self.following.clone(),
+                newer: Arc::clone(&self.newer),
                 plan: Arc::clone(&self.plan),
             };
             let next = Sheet::new(&order, None);
@@ -552,6 +557,7 @@ impl<'a> Sheet<'a> {
             memory: Arc::new(Hints::from_routes(page, |id| routes.get(id).copied())),
             document: Arc::clone(page),
             following: self.order.following.clone(),
+            newer: Arc::clone(&self.order.newer),
         };
         let (plan, flaws, faults) = draft.measure();
         (!stop.load(Ordering::Relaxed)).then_some(Drawn {

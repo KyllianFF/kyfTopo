@@ -39,6 +39,27 @@ pub enum RelationKind {
     Authentication,
 }
 
+impl RelationKind {
+    /// Vrai si elle se lit pareil dans les deux sens : elle n'a alors pas de flèche.
+    pub fn is_mutual(self) -> bool {
+        match self {
+            Self::Cluster
+            | Self::HighAvailability
+            | Self::Wifi
+            | Self::Vpn
+            | Self::Carrier
+            | Self::ContainerNetwork => true,
+            Self::Dependency
+            | Self::Hosting
+            | Self::Storage
+            | Self::Volume
+            | Self::DataFlow
+            | Self::Management
+            | Self::Authentication => false,
+        }
+    }
+}
+
 /// Si une chose est en service.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Status {

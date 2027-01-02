@@ -19,6 +19,7 @@ mod paste;
 mod place;
 mod port;
 mod ports;
+mod relation;
 mod rename;
 mod setting;
 mod shift;
@@ -42,12 +43,13 @@ pub use ports::{
     PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, port_of, ports,
     reconnect_ports,
 };
+pub use relation::Related;
 pub use shift::reach;
 
 use kyf_model::{
     CableShape, Color, Criticality, Device, DeviceSize, Document, Ignored, LabelSettings, Lacp, MAX_IGNORED,
-    MAX_MEMBERS, MAX_NAME, MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode,
-    Position, Speed, Status, VlanId, VlanList,
+    MAX_MEMBERS, MAX_NAME, MAX_PAGE_NAME, MAX_RELATION_NAME, MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId,
+    Patch, PortMode, Position, RelationKind, Speed, Status, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -83,7 +85,8 @@ pub enum Command {
         /// La forme des câbles du plan, changée du même pas ; `None` : elle reste.
         shape: Option<CableShape>,
     },
-    /// Retire des équipements, avec leurs câbles et leurs agrégats, et des câbles. Un équipement verrouillé reste.
+    /// Retire des équipements, avec leurs câbles, leurs agrégats et leurs relations ; des câbles ; et des relations. Un équipement
+    /// verrouillé reste.
     Delete {
         /// Les objets choisis.
         objects: Vec<ObjectId>,
@@ -296,12 +299,43 @@ pub enum Command {
         /// L'agrégat.
         bundle: ObjectId,
     },
+    /// Note une relation entre deux équipements. Ce n'est pas un câble : elle ne prend aucun port.
+    Relate {
+        /// Le premier équipement.
+        a: ObjectId,
+        /// Le second.
+        b: ObjectId,
+        /// Ce qui les lie, lu du premier au second.
+        kind: RelationKind,
+        /// Son nom, qui peut être vide. Il est mis sur une ligne, sans signe invisible.
+        name: String,
+    },
+    /// Change une relation.
+    SetRelation {
+        /// La relation.
+        relation: ObjectId,
+        /// Le réglage.
+        setting: RelationSetting,
+    },
     /// Règle le plan entier, d'un seul pas.
     SetView(ViewSetting),
     /// Remplace les points de la revue que l'on ne veut plus voir.
     SetIgnored(Vec<Ignored>),
     /// Ajoute, range ou retire des pages, ou ce qu'elles montrent.
     Pages(PageCommand),
+}
+
+/// Un réglage d'une relation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelationSetting {
+    /// Ce qui lie les deux équipements.
+    Kind(RelationKind),
+    /// Son nom, qui peut être vide. Il est mis sur une ligne, sans signe invisible.
+    Name(String),
+    /// Si elle est en service.
+    Status(Status),
+    /// Dans l'autre sens : le second équipement devient le premier.
+    Turned,
 }
 
 /// Ce qui change d'un VLAN déclaré.
@@ -445,6 +479,8 @@ pub struct Report {
     pub links: Vec<[String; 2]>,
     /// Les noms des agrégats.
     pub aggregates: Vec<String>,
+    /// Les relations.
+    pub relations: Vec<Related>,
     /// Les noms des équipements choisis qui restent, parce qu'ils sont verrouillés.
     pub locked: Vec<String>,
     /// Les équipements arrivés : ce sont eux qu'il faut choisir ensuite.
@@ -453,6 +489,8 @@ pub struct Report {
     pub renamed: Option<String>,
     /// Le câble arrivé, ou rebranché : c'est lui qu'il faut choisir ensuite, sauf si un équipement est arrivé avec lui.
     pub linked: Option<Linked>,
+    /// La relation notée, ou changée.
+    pub related: Option<Related>,
     /// Le port arrivé seul, sans câble.
     pub port: Option<ObjectId>,
     /// Câbles pliés à la main qui ont perdu leurs coudes : voir [`Command::Place`].
@@ -508,7 +546,7 @@ pub struct Added {
 /// Pourquoi une commande est refusée. Le document ne change pas.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// Aucun équipement ni câble ne porte cet identifiant.
+    /// Aucun équipement, câble ou relation ne porte cet identifiant.
     UnknownObject(ObjectId),
     /// Le décalage, ou la place, n'est pas un nombre.
     InvalidShift,
@@ -644,6 +682,12 @@ pub enum Refusal {
     PageNameTooLong,
     /// Un schéma garde [`kyf_model::MAX_IGNORED`] points ignorés au plus.
     TooManyIgnored,
+    /// Une relation va d'un équipement à un autre.
+    SelfRelation,
+    /// La même est déjà notée : même sorte, même nom, et même sens si la sorte en a un.
+    RelationTaken(Box<Related>),
+    /// Le nom d'une relation dépasse [`MAX_RELATION_NAME`] caractères.
+    RelationNameTooLong,
 }
 
 impl Refusal {
@@ -695,6 +739,9 @@ impl Refusal {
             Self::PageNameTooLong => "EDT-043",
             Self::DetailTooLong { .. } => "EDT-044",
             Self::TooManyIgnored => "EDT-050",
+            Self::SelfRelation => "EDT-055",
+            Self::RelationTaken(_) => "EDT-056",
+            Self::RelationNameTooLong => "EDT-057",
         }
     }
 }
@@ -785,6 +832,15 @@ impl fmt::Display for Refusal {
             Self::UnknownVlan(number) => write!(f, "{} : VLAN {number} pas déclaré", self.code()),
             Self::TooManyVlans => write!(f, "{} : plus de {MAX_VLANS} VLAN", self.code()),
             Self::TooManyIgnored => write!(f, "{} : plus de {MAX_IGNORED} points ignorés", self.code()),
+            Self::SelfRelation => write!(f, "{} : une relation vers soi-même", self.code()),
+            Self::RelationTaken(own) => write!(f, "{} : déjà notée, {}", self.code(), own.id),
+            Self::RelationNameTooLong => {
+                write!(
+                    f,
+                    "{} : nom de relation de plus de {MAX_RELATION_NAME} caractères",
+                    self.code()
+                )
+            }
             Self::DetailTooLong { most } => write!(f, "{} : texte de plus de {most} caractères", self.code()),
             Self::VlanNameTooLong => {
                 write!(
@@ -848,6 +904,8 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
             Ok(device::plan(document, &chosen(document, objects)?, *setting))
         }
         Command::SetDetail { objects, detail } => detail::plan(document, &chosen(document, objects)?, detail),
+        Command::Relate { a, b, kind, name } => relation::add(document, [a, b], *kind, name, ids),
+        Command::SetRelation { relation, setting } => relation::set(document, relation, setting),
         Command::SetView(setting) => Ok(view::plan(document, *setting)),
         Command::SetIgnored(points) => ignore::plan(document, points),
         Command::Pages(command) => pages::plan(document, command, ids),
@@ -890,7 +948,7 @@ fn device<'a>(document: &'a Document, id: &ObjectId) -> Result<(usize, &'a Devic
     found.ok_or_else(|| Refusal::UnknownObject(id.clone()))
 }
 
-/// Les objets choisis. Tous doivent être des équipements ou des câbles du document.
+/// Les objets choisis. Tous doivent être des équipements, des câbles ou des relations du document.
 fn chosen<'a>(document: &Document, objects: &'a [ObjectId]) -> Result<HashSet<&'a ObjectId>, Refusal> {
     let chosen: HashSet<&ObjectId> = objects.iter().collect();
     let mut others: HashSet<&ObjectId> = chosen.iter().copied().collect();
@@ -898,6 +956,11 @@ fn chosen<'a>(document: &Document, objects: &'a [ObjectId]) -> Result<HashSet<&'
     if !others.is_empty() {
         for link in document.links() {
             others.remove(&link.id);
+        }
+    }
+    if !others.is_empty() {
+        for relation in document.relations() {
+            others.remove(&relation.id);
         }
     }
     // Le premier dans l'ordre donné, pour que le refus soit toujours le même.

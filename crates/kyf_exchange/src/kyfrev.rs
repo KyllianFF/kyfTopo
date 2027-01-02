@@ -10,13 +10,14 @@ mod drawn;
 mod labels;
 mod pages;
 mod raw;
+mod relations;
 mod unread;
 
 use kyf_model::{
     Aggregate, CableShape, Cabling, Device, DeviceSize, Document, End, Interface, LabelSettings, Landing,
     LineStyle, Link, MAX_ALL_INTERFACES, MAX_ALL_WAYPOINTS, MAX_BEND, MAX_ID, MAX_INTERFACES, MAX_KIND,
-    MAX_LANDING, MAX_NAME, MAX_OBJECTS, MAX_SHORT_TEXT, MAX_TITLE, Medium, ModelError, ObjectId, PortKind,
-    PortNature, PortVlans, Position, Vlan,
+    MAX_LANDING, MAX_NAME, MAX_OBJECTS, MAX_RELATION_NAME, MAX_SHORT_TEXT, MAX_TITLE, Medium, ModelError,
+    ObjectId, PortKind, PortNature, PortVlans, Position, Relation, RelationKind, Vlan,
 };
 use labels::{Losses, Ports};
 use pages::Plan;
@@ -25,6 +26,7 @@ use raw::{
     Loose, Probe, Raw, RawAggregate, RawAxis, RawDevice, RawEnd, RawLanding, RawLink, RawPoint, RawPoints,
     RawTrace,
 };
+pub(crate) use relations::KINDS as RELATIONS;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -74,7 +76,7 @@ pub enum Omission {
     PlacedLabels,
     /// Noms d'équipements placés ou tournés à la main : ils restent sous leur équipement.
     PlacedNames,
-    /// Relations logiques, liaisons sans fil et tunnels compris.
+    /// Relations sans place, d'un genre inconnu ou sans leurs deux équipements.
     Relations,
     /// Agrégats sans équipement sur la première page, ou dont aucune interface n'existe.
     Aggregates,
@@ -313,7 +315,7 @@ pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
     let title = title(&raw, &mut report);
     for (omission, count) in [
         (Omission::Pages, raw.pages.total.saturating_sub(1)),
-        (Omission::Relations, raw.relations.0),
+        (Omission::Relations, drawn::count(&raw.relations)),
         (Omission::Zones, drawn::count(&raw.groupes) + raw.zones.0),
         (
             Omission::Annotations,
@@ -327,7 +329,8 @@ pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
 
     let mut left = Left::default();
     if first_format {
-        let (devices, links) = read_format_1(&mut raw, &mut left, &mut report)?;
+        let (devices, links, relations) = read_format_1(&mut raw, &mut left, &mut report)?;
+        report.add(Omission::Relations, relations.len());
         let document = Document::new(title, devices, links).map_err(ImportError::Model)?;
         return Ok(Import { document, report });
     }
@@ -884,12 +887,11 @@ impl Holder {
     }
 }
 
+/// Les équipements, les câbles et les relations d'un schéma sans pages.
+type Flat = (Vec<Device>, Vec<Link>, Vec<Relation>);
+
 /// Le format 1 vient des fiches : ses équipements portent leur place, ses câbles n'ont pas d'identifiant et ne nomment que leurs ports.
-fn read_format_1(
-    raw: &mut Raw,
-    left: &mut Left,
-    report: &mut Report,
-) -> Result<(Vec<Device>, Vec<Link>), ImportError> {
+fn read_format_1(raw: &mut Raw, left: &mut Left, report: &mut Report) -> Result<Flat, ImportError> {
     let mut devices = Vec::with_capacity(raw.equipements.items.len());
     let mut places = HashMap::with_capacity(raw.equipements.items.len());
     let mut holders = Vec::with_capacity(raw.equipements.items.len());
@@ -930,6 +932,7 @@ fn read_format_1(
     }
 
     let mut links = Vec::with_capacity(raw.liens.items.len());
+    let mut relations = Vec::new();
     // kyfRev compte aussi les liaisons qui deviennent des relations.
     let mut number = 0;
     for (rank, link) in raw.liens.items.iter_mut().enumerate() {
@@ -948,15 +951,24 @@ fn read_format_1(
             continue;
         }
         number += 1;
+        // Un tunnel et une liaison à une borne ne sont pas des câbles.
+        let relation = match link.style.as_deref() {
+            Some("vpn") => Some(RelationKind::Vpn),
+            Some("sans-fil") if [*kind_a, *kind_b].contains(&"point-acces") => Some(RelationKind::Wifi),
+            _ => None,
+        };
+        if let Some(kind) = relation {
+            let mut losses = Losses::default();
+            let name = std::mem::take(&mut link.libelle).take(&mut losses.wrong);
+            relations.push(Relation {
+                name: losses.line(&name.unwrap_or_default(), MAX_RELATION_NAME),
+                status: losses.status(std::mem::take(&mut link.statut)),
+                ..Relation::new(ObjectId::new(format!("relation-{rank}")), kind, a, b)
+            });
+            report.add_losses(losses);
+            continue;
+        }
         let medium = match link.style.as_deref() {
-            Some("vpn") => {
-                report.add(Omission::Relations, 1);
-                continue;
-            }
-            Some("sans-fil") if [*kind_a, *kind_b].contains(&"point-acces") => {
-                report.add(Omission::Relations, 1);
-                continue;
-            }
             Some("sans-fil") => Medium::Radio,
             Some("fibre") => Medium::MultiModeFiber,
             style => {
@@ -1024,7 +1036,7 @@ fn read_format_1(
     for (device, holder) in devices.iter_mut().zip(holders) {
         device.interfaces = holder.ports;
     }
-    Ok((devices, links))
+    Ok((devices, links, relations))
 }
 
 /// Les types du format 1 dans le catalogue, comme kyfRev les convertit.

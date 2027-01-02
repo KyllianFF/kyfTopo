@@ -11,6 +11,7 @@ mod follow;
 mod keyboard;
 mod onlooker;
 mod pages;
+pub mod relations;
 mod selection;
 
 pub use beside::Beside;
@@ -163,6 +164,8 @@ pub struct Session {
     frame: Option<Frame>,
     /// Le VLAN que l'on suit, et par où il passe : voir [`Self::follow`]. Il ne s'enregistre pas.
     following: Option<Arc<Passing>>,
+    /// Ce que l'on voit des relations.
+    related: relations::Shown,
 }
 
 /// Ce que l'utilisateur a choisi de voir. La vue à une autre taille se calcule toujours de là, jamais d'une image à l'autre : revenir à
@@ -222,15 +225,25 @@ impl Session {
     }
 
     /// Un schéma enregistré : `memory` a ses routes, `kept` ce que son fichier dit et qui ne se connaît pas.
+    #[cfg(test)]
     pub(crate) fn reopened(document: Document, memory: &Hints, kept: Kept, access: Access) -> Self {
-        Self::read(document, |_| memory.clone(), None, (kept, access))
+        Self::read(document, |_| memory.clone(), None, (kept, access), None)
+    }
+
+    /// Une copie de ce qui s'enregistre, à une seule page et sans son fichier : ses relations se montrent et se disent comme là-bas.
+    pub(crate) fn copied(document: Document, memory: &Hints, saving: &crate::files::Saving) -> Self {
+        let newer = relations::newer(&saving.kept, &document);
+        let apart = (Kept::default(), Access::Write);
+        let mut own = Self::read(document, |_| memory.clone(), None, apart, Some(newer));
+        own.relate_like(saving);
+        own
     }
 
     /// La même chose, pour un fichier : `routes` a celles de toutes ses pages.
     pub(crate) fn from_file(document: Document, routes: Routes, kept: Kept, access: Access) -> Self {
         let first =
             |sheet: &Document| Hints::from_routes(sheet, |id| routes.get(0, id).map(crate::files::drawn));
-        Self::read(document, first, Some(&routes), (kept, access))
+        Self::read(document, first, Some(&routes), (kept, access), None)
     }
 
     fn read(
@@ -238,6 +251,7 @@ impl Session {
         memory: impl FnOnce(&Document) -> Hints,
         routes: Option<&Routes>,
         (kept, access): (Kept, Access),
+        newer: Option<Arc<HashSet<ObjectId>>>,
     ) -> Self {
         // Tel que nous l'écrirons : une de ses versions, relue, est alors la même.
         let said = match document.explicit() {
@@ -247,7 +261,10 @@ impl Session {
         let document = Arc::new(said.unwrap_or(document));
         let sheet = document.on_page(0);
         let memory = memory(&sheet);
-        let texts = Texts::of(&sheet);
+        let texts = Texts {
+            newer: newer.unwrap_or_else(|| relations::newer(&kept, &sheet)),
+            ..Texts::of(&sheet)
+        };
         let plan = Plan::new(Version::next(), sheet, &texts, Some(&memory));
         let pages = Pages::new(&document, routes);
         Self {
@@ -300,6 +317,7 @@ impl Session {
             named: Vec::new(),
             frame: None,
             following,
+            related: relations::Shown::default(),
         }
     }
 
@@ -341,11 +359,8 @@ impl Session {
             others: Arc::new(Others::new(self.others())),
             kept: Arc::clone(&self.kept),
             original: self.original.clone(),
+            relations: self.asked_relations(),
             memory: Arc::clone(&self.memory),
-            not_yet: match self.access {
-                Access::NotYet(why) => Some(why),
-                _ => None,
-            },
         }
     }
 
@@ -364,6 +379,11 @@ impl Session {
     /// Vrai si son fichier dit de cet agrégat une négociation que cette version ne connaît pas. Le document, lui, la dit non précisée.
     pub fn has_newer_negotiation(&self, bundle: &ObjectId) -> bool {
         !self.kept.unknown_negotiation(bundle).is_empty()
+    }
+
+    /// Vrai si son fichier dit de cette relation une sorte que cette version ne connaît pas. Le document, lui, la lit comme une dépendance.
+    pub fn has_newer_kind(&self, relation: &ObjectId) -> bool {
+        !self.kept.unknown_relation(relation).is_empty()
     }
 
     /// Vrai si son fichier a des réglages que cette version ne montre pas. Ses zones, ses notes, ses images et ses relations n'en sont pas.
@@ -393,6 +413,7 @@ impl Session {
             ..frame
         });
         self.follow(other.followed());
+        self.show_relations_like(other.asked_relations());
     }
 
     /// Ce qui est à l'écran. Il peut avoir un peu de retard sur le document : voir [`Session::draft`].
@@ -1018,6 +1039,11 @@ impl Session {
 
     /// Révèle les étiquettes qui attendent, pour ce survol, ce choix et ce zoom.
     fn reveal_labels(&mut self) {
+        self.reveal_texts();
+        self.relate();
+    }
+
+    fn reveal_texts(&mut self) {
         let plan = Arc::clone(&self.plan);
         let before = std::mem::take(&mut self.revealed);
         let is_calm = self.hovered.is_none() && self.chosen.is_empty() && self.plugged.is_none();
@@ -1309,7 +1335,8 @@ impl Session {
         let written = self.shown(0.0, 0.0, |_| false).filter(|shown| !shown.covered);
         let written = written.map(|shown| shown.item);
         let all = written.chain(self.revealed().map(|(item, _)| item));
-        let (mut devices, mut labels) = (0.0, 0.0);
+        let related = self.related_places().into_iter().map(area).sum::<f64>();
+        let (mut devices, mut labels) = (0.0, related);
         for item in all {
             let sum = match &item.shape {
                 Shape::Icon { .. } => &mut devices,

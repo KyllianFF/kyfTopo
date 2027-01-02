@@ -1,5 +1,6 @@
 //! Un schéma que l'on regarde sans pouvoir le modifier, avec des objets entourés, ou qui glissent vers leur place.
 
+use super::relations::Related;
 use super::{Brush, MARGIN, Mesh, Screen, grid, on_window};
 use crate::drawings::Drawings;
 use crate::relief::Relief;
@@ -148,8 +149,14 @@ impl Viewer {
             brush.outline(one.item, one.target, more, band);
         }
         match with.glide {
+            // Les relations, comme les mots, n'ont de sens qu'à l'arrivée.
             Some(glide) => brush.glide(&shown, &glide),
-            None => _ = brush.layer(shown.iter().map(|one| (one.item, one.target, 1.0))),
+            None => {
+                let related = Related::of(session);
+                brush.relations(&related.all);
+                brush.layer(shown.iter().map(|one| (one.item, one.target, 1.0)));
+                brush.relation_words(&related.all);
+            }
         }
         brush.flush();
         painter.extend(brush.shapes);

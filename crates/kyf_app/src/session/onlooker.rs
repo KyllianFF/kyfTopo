@@ -6,7 +6,8 @@ use super::pages::Pages;
 use crate::following::Passing;
 use crate::plan::{Draft, Version};
 use kyf_layout::Hints;
-use kyf_model::{Document, VlanId};
+use kyf_model::{Document, ObjectId, VlanId};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 impl Session {
@@ -15,15 +16,16 @@ impl Session {
         // Le plan peut être en retard d'une action : la page est alors celle d'avant, et les rangs restent les siens.
         let mut own = Self::placed(&self.document, self.page(), Arc::clone(&self.plan));
         own.follow(self.followed());
+        own.show_relations_like(self.asked_relations());
         own
     }
 
-    /// Une page de ce schéma, avec le VLAN suivi. `memory` : les routes déjà choisies. Long : à faire sur un autre fil.
+    /// Une page de ce schéma, avec le VLAN suivi, et les relations d'une sorte inconnue. `memory` : les routes déjà choisies. Long : à faire sur un autre fil.
     pub(crate) fn page_of(
         whole: &Arc<Document>,
         page: usize,
         memory: Arc<Hints>,
-        vlan: Option<VlanId>,
+        (vlan, newer): (Option<VlanId>, Arc<HashSet<ObjectId>>),
     ) -> Self {
         let sheet = whole.on_page(page);
         let following = vlan
@@ -34,6 +36,7 @@ impl Session {
             document: sheet,
             memory,
             following: following.clone(),
+            newer,
         };
         let mut own = Self::placed(whole, page, Arc::new(draft.compute()));
         own.following = following;

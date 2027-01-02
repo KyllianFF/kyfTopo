@@ -3,10 +3,11 @@ use crate::exporting::mask::Hidden;
 use crate::exporting::tests::reader::{Reader, Value};
 use crate::exporting::{Format, Made, Shot, Sight, make};
 use crate::samples::{bundles, siege};
+use crate::session::relations::Relations;
 use kyf_format::Kept;
 use kyf_model::{
     Criticality, Device, DeviceDetails, End, Interface, LabelSettings, Link, ObjectId, Page, PortVlans,
-    Position, Presence, Status, Vlan, VlanId, VlanLabels, noted,
+    Position, Presence, Relation, RelationKind, Status, Vlan, VlanId, VlanLabels, noted,
 };
 
 const NOTHING: Hidden = Hidden {
@@ -499,12 +500,8 @@ fn une_page_s_imprime_comme_elle_se_voit() {
     assert_eq!(saving.page(), 0);
     for page in 0..2 {
         session.go_to_page(page);
-        let own = redrawn(
-            &saving.document().on_page(page),
-            &saving.drawing(page),
-            saving.document(),
-            None,
-        );
+        let sheet = saving.document().on_page(page);
+        let own = redrawn((&sheet, saving.document()), &saving.drawing(page), None, &saving);
         assert_eq!(paths(&own), paths(&session), "page {page}");
     }
     assert_eq!(paths(&session), seen);
@@ -718,6 +715,46 @@ fn with_all_statuses() -> Document {
     let names: Vec<&str> = siege.devices().iter().map(|own| &*own.name).collect();
     let statuses: Vec<_> = names.into_iter().zip(all.into_iter().cycle()).collect();
     with_statuses(siege.clone(), &statuses)
+}
+
+/// Les deux lignes des relations, seulement si la feuille en montre.
+#[test]
+fn la_legende_imprimee_a_les_relations_que_l_on_voit() {
+    let names = crate::legend::RELATIONS;
+    let base = book(&[("Une", 3), ("Deux", 2)], 1);
+    let [a, b, c] = [0, 1, 2].map(|rank: usize| base.devices()[rank].id.clone());
+    let all = [
+        (RelationKind::Dependency, a.clone(), b.clone()),
+        (RelationKind::Cluster, b, c),
+    ];
+    let all = all.into_iter().enumerate().map(|(rank, (kind, a, b))| Relation {
+        page: base.devices()[0].page.clone(),
+        ..Relation::new(id(&format!("lien-{rank}")), kind, a, b)
+    });
+    let all: Vec<Relation> = all.collect();
+    for (count, wanted, seen) in [
+        (2, None, [true, true]),
+        (1, None, [true, false]),
+        (0, None, [false, false]),
+        (2, Some(Relations::Chosen), [false, false]),
+        (2, Some(Relations::Hidden), [false, false]),
+    ] {
+        let document = base.clone().with_relations(all[..count].to_vec()).unwrap();
+        let mut session = Session::new(document);
+        if let Some(wanted) = wanted {
+            session.show_relations(wanted);
+        }
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Plan".to_owned(),
+        };
+        let made =
+            make(&subject, wish(|_| {}), Sight::default(), &|| false).unwrap_or_else(|why| panic!("{why:?}"));
+        let sheets = texts_of(&made);
+        let has = |sheet: &[String]| names.map(|name| sheet.iter().any(|own| own == name));
+        assert_eq!(has(&sheets[0]), seen, "{count}, {wanted:?} : {:?}", sheets[0]);
+        assert_eq!(has(&sheets[1]), [false, false]);
+    }
 }
 
 /// Chaque signe du plan s'explique à côté de lui, et seulement sur la feuille qui le montre. Trop longue, la légende les a tous, une fois.

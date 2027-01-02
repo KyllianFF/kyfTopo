@@ -682,7 +682,6 @@ fn comes_back(document: &Document) -> Vec<u8> {
     let written = written.unwrap();
     let opened = kyf_format::read(&written).unwrap();
     assert_eq!(opened.document, *document.explicit(), "{}", document.title());
-    assert!(opened.document.relations().is_empty());
     written
 }
 
@@ -993,7 +992,7 @@ fn un_schema_de_kyfrev_a_son_compte_rendu() {
     assert_eq!(
         say(draft.left()),
         [
-            "1 relation de kyfRev, qui n'est pas un câble",
+            "1 relation qui n'a pas pu être reprise",
             "Informations sur 1 équipement\u{a0}: référence d'un secret et accès de gestion",
             "1 zone\u{a0}: «\u{a0}Local technique\u{a0}»",
             "2 textes libres",
@@ -1159,17 +1158,56 @@ fn des_pages_sans_apercu_s_importent_aussi() {
     assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
 }
 
-/// Un schéma avec une relation s'ouvre en lecture seule : l'import la laisse, et le schéma enregistré se rouvre pour être modifié.
+/// Une relation est reprise, et le schéma enregistré se rouvre pour être modifié.
 #[test]
 fn un_schema_de_kyfrev_avec_une_relation_se_modifie_apres_coup() {
     let json = r#"{ "format": 4, "equipements": [{ "id": "a" }, { "id": "b", "position": { "x": 300, "y": 0 } }],
-        "relations": [{ "id": "r", "a": "a", "b": "b", "nom": "Réplication" }] }"#;
+        "relations": [{ "id": "r", "genre": "flux", "de": "a", "vers": "b", "nom": "Réplication" }, { "id": "s", "genre": "orbite", "de": "a", "vers": "b" }] }"#;
     let draft = lire("Plan.json", json).unwrap();
-    assert_eq!(left_out(&draft), ["1 relation de kyfRev, qui n'est pas un câble"]);
+    assert_eq!(texts::taken(&draft), "2 équipements, 1 relation.");
+    assert_eq!(
+        texts::holds(&draft.pages()[0]),
+        "2 équipements, 0 câble, 1 relation"
+    );
+    assert_eq!(left_out(&draft), ["1 relation qui n'a pas pu être reprise"]);
     let kept = draft.finish().unwrap();
+    assert_eq!(kept.session.document().relations()[0].name, "Réplication");
     let written = comes_back(kept.session.document());
     let opened = crate::files::open(&written).unwrap();
     assert!(!opened.session.saving().is_locked());
+}
+
+/// Une relation d'une page non cochée ne laisse rien, pas même son nom. Celle d'un équipement gardé se dit, comme un câble.
+#[test]
+fn une_relation_d_une_page_non_cochee_ne_laisse_rien() {
+    let json = r#"{ "format": 4, "pages": [{ "id": "p1", "nom": "Un" }, { "id": "p2", "nom": "Deux" }, { "id": "p3", "nom": "Trois" }],
+        "equipements": [
+            { "id": "a", "page": "p1", "ailleurs": [{ "page": "p2" }] }, { "id": "b", "page": "p1", "ailleurs": [{ "page": "p2" }] },
+            { "id": "c", "page": "p1" }, { "id": "d", "page": "p1" }],
+        "relations": [
+            { "id": "r1", "genre": "flux", "de": "a", "vers": "b", "nom": "Gardée", "points": [{ "x": 7, "y": 8 }] },
+            { "id": "r2", "genre": "flux", "de": "a", "vers": "c", "nom": "Coupée" },
+            { "id": "r3", "genre": "flux", "de": "c", "vers": "d", "nom": "Partie" }] }"#;
+    let whole = lire("Plan.json", json).unwrap();
+    assert_eq!(whole.taken().relations, 3);
+    assert!(!left_out(&whole).iter().any(|line| line.contains("relation")));
+    for third in [true, false] {
+        let mut draft = lire("Plan.json", json).unwrap();
+        draft.keep(0, false);
+        draft.keep(2, third);
+        assert_eq!(texts::taken(&draft), "2 équipements, 1 relation.");
+        assert!(left_out(&draft).contains(&"1 relation d'un équipement gardé, sur une page non cochée"));
+        let kept = draft.finish().unwrap();
+        let document = kept.session.document();
+        let [own] = document.relations() else {
+            panic!("{:?}", document.relations());
+        };
+        // Ses points étaient sur la page laissée.
+        assert_eq!((&*own.name, own.waypoints.len()), ("Gardée", 0));
+        assert_eq!(own.page.as_ref().map(ObjectId::as_str), third.then_some("p2"));
+        let written = String::from_utf8_lossy(&comes_back(document)).into_owned();
+        assert!(!written.contains("Coupée") && !written.contains("Partie"));
+    }
 }
 
 /// Un titre vide, ou celui que kyfRev donne d'office : le nom du fichier en dit plus.

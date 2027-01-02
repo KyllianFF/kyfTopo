@@ -5,7 +5,7 @@ use crate::shift::{self, Carried};
 use crate::{Counted, Ids, Refusal, Transaction, add};
 use kyf_model::{
     Aggregate, Device, DeviceDetails, Document, End, Interface, Link, MAX_NAME, ObjectId, PortDetails,
-    Position, noted, one_line, shorten,
+    Position, Relation, noted, one_line, shorten,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -32,18 +32,19 @@ pub struct Unique {
     pub mac: bool,
 }
 
-/// Une copie : des équipements, leurs câbles et leurs agrégats. Elle ne dépend plus du schéma d'où elle vient, et ne cite rien
+/// Une copie : des équipements, leurs câbles, leurs agrégats et leurs relations. Elle ne dépend plus du schéma d'où elle vient, et ne cite rien
 /// qu'elle n'a pas.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
     devices: Vec<Device>,
     links: Vec<Link>,
     aggregates: Vec<Aggregate>,
+    relations: Vec<Relation>,
     left: Unique,
 }
 
 impl Clip {
-    /// Copie les équipements choisis, les câbles dont les deux bouts le sont, et tous leurs agrégats. `None` sans équipement : la
+    /// Copie les équipements choisis, les câbles et les relations dont les deux bouts le sont, et tous leurs agrégats. `None` sans équipement : la
     /// copie d'avant est à garder.
     ///
     /// Les adresses, le verrou et le groupe n'y sont pas : deux équipements à la même adresse seraient une erreur de réseau. Ni les
@@ -115,11 +116,20 @@ impl Clip {
                 aggregate
             })
             .filter(|aggregate| !aggregate.members.is_empty());
+        let relations = document.relations().iter();
+        let relations = relations
+            .filter(|own| chosen.contains(&own.a) && chosen.contains(&own.b))
+            .map(|own| Relation {
+                page: None,
+                elsewhere: Vec::new(),
+                ..own.clone()
+            });
         let (links, aggregates) = (links.collect(), aggregates.collect());
         Ok(Some(Self {
             devices,
             links,
             aggregates,
+            relations: relations.collect(),
             left,
         }))
     }
@@ -210,7 +220,7 @@ impl Clip {
     }
 
     fn carried(&self) -> Carried<'_> {
-        Carried::all(&self.devices, &self.links)
+        Carried::all(&self.devices, &self.links, &self.relations)
     }
 }
 
@@ -274,6 +284,7 @@ impl Taken {
 pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Result<Transaction, Refusal> {
     shift::readable(by)?;
     // Compté d'abord : un collage trop gros ne coûte rien.
+    let bends = clip.relations.iter().map(|own| own.waypoints.len());
     add::room(
         document,
         &[
@@ -281,7 +292,11 @@ pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Re
             (Counted::Links, clip.links.len()),
             (Counted::Aggregates, clip.aggregates.len()),
             (Counted::Interfaces, add::ports(&clip.devices)),
-            (Counted::Waypoints, add::points(&clip.links)),
+            (Counted::Relations, clip.relations.len()),
+            (
+                Counted::Waypoints,
+                add::points(&clip.links) + bends.sum::<usize>(),
+            ),
         ],
     )?;
     let by = clip.carried().reach(by);
@@ -290,6 +305,7 @@ pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Re
     taken.extend(clip.devices.iter().map(|device| device.id.clone()));
     taken.extend(clip.links.iter().map(|link| link.id.clone()));
     taken.extend(clip.aggregates.iter().map(|aggregate| aggregate.id.clone()));
+    taken.extend(clip.relations.iter().map(|own| own.id.clone()));
     taken.extend(ports.map(|port| port.id.clone()));
 
     let mut names = Names::new(document);
@@ -346,7 +362,19 @@ pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Re
         })
     });
     let aggregates = aggregates.collect();
-    Ok(add::arrive(document, devices, links, aggregates))
+    let relations = clip.relations.iter().filter_map(|own| {
+        Some(Relation {
+            a: new_devices.get(&own.a)?.clone(),
+            b: new_devices.get(&own.b)?.clone(),
+            id: ids.draw("r", &mut taken),
+            waypoints: shift::points(&own.waypoints, by),
+            ..own.clone()
+        })
+    });
+    let relations = add::after(document.relations().len(), relations.collect());
+    let mut done = add::arrive(document, devices, links, aggregates);
+    done.patch.relations = relations;
+    Ok(done)
 }
 
 impl Unique {

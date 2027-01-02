@@ -160,16 +160,16 @@ fn in_table(document: &Document) -> Vec<Found> {
     ];
     all.extend(untold(document));
     all.extend(drawn(document));
+    all.push((!document.relations().is_empty(), "relations entre équipements"));
     all.push((!document.description().trim().is_empty(), "description du schéma"));
     all
 }
 
-/// Ce que le plan dessine autour des équipements, et qu'aucun de ces formats n'a encore.
-fn drawn(document: &Document) -> [Found; 3] {
+/// Ce que le plan dessine autour des équipements, et qu'aucun de ces formats n'a encore. Une image a les relations.
+fn drawn(document: &Document) -> [Found; 2] {
     [
         (!document.areas().is_empty(), "zones"),
         (!document.notes().is_empty(), "notes du plan"),
-        (!document.relations().is_empty(), "relations entre équipements"),
     ]
 }
 

@@ -58,7 +58,7 @@ pub enum Reason {
     CableToDrawing,
     /// Câble d'un équipement à lui-même, sans point de passage : il serait invisible.
     LoopCable,
-    /// Relation entre deux équipements, et non un câble : un schéma qui en a ne s'ouvre encore qu'en lecture seule.
+    /// Relation entre deux équipements, et non un câble, dont la sorte ou un bout n'est pas connu.
     Relation,
     /// Texte d'un câble dont le sens n'est pas certain.
     CableText,
@@ -115,6 +115,8 @@ pub enum Reason {
     HalfReadVlan,
     /// Câble d'un équipement gardé, qui mène à une page laissée ou n'est dessiné que sur elle.
     CableToOtherPage,
+    /// Relation d'un équipement gardé vers un autre qui ne l'est pas, ou dessinée sur des pages laissées.
+    RelationToOtherPage,
     /// VLAN du fichier qui ne sert qu'à des pages laissées.
     VlanOfOtherPage,
     /// Page qui ne se lit pas. Les autres sont reprises.
@@ -156,6 +158,8 @@ pub enum Detailed {
     Areas,
     /// Des notes.
     Notes,
+    /// Des relations.
+    Relations,
     /// Des pages.
     Pages,
     /// Le schéma lui-même.
@@ -212,6 +216,7 @@ impl Reason {
             | Self::EmbeddedObject
             | Self::DataConnection
             | Self::CableToOtherPage
+            | Self::RelationToOtherPage
             | Self::VlanOfOtherPage
             | Self::UnreadPage
             | Self::EmptyAggregate
@@ -279,6 +284,8 @@ pub struct Taken {
     pub areas: usize,
     /// Textes, notes et formes.
     pub notes: usize,
+    /// Relations.
+    pub relations: usize,
 }
 
 impl Taken {
@@ -290,6 +297,7 @@ impl Taken {
             vlans: document.vlans().len(),
             areas: document.areas().len(),
             notes: document.notes().len(),
+            relations: document.relations().len(),
             ..Self::default()
         };
         all.add_ports(document.devices());
@@ -306,6 +314,7 @@ impl Taken {
         self.vlans += other.vlans;
         self.areas += other.areas;
         self.notes += other.notes;
+        self.relations += other.relations;
     }
 
     /// Compte les ports, leurs VLAN, et toutes les adresses.

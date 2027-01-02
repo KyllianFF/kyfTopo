@@ -5,6 +5,7 @@
 
 mod exits;
 pub mod miniature;
+pub mod relations;
 pub mod signs;
 pub mod stage;
 pub mod viewer;
@@ -776,7 +777,10 @@ impl Canvas {
         }
         let relief = &self.relief;
         let plan = session.plan();
-        let mut painted = 0;
+        // Sous les câbles et les équipements, et hors de ce que garde la couche vivante.
+        let related = relations::Related::of(session);
+        let mut painted = brush.relations(&related.all);
+        painter.extend(std::mem::take(&mut brush.shapes));
         let uncovered = relief.uncovered();
         let shown = session.shown(MARGIN, f64::from(RELIEF), |target| {
             relief.raised(target).is_some()
@@ -860,6 +864,8 @@ impl Canvas {
             let badge = device_mark(device);
             brush.drawing(&device.kind, &place, badge.as_ref(), raised, Faded::NOT);
         }
+        brush.relation_words(&related.all);
+        brush.leading(related.leading);
         // Par-dessus tout : ce que le survol révèle.
         for (item, target) in session.revealed() {
             painted += 1;
@@ -1433,6 +1439,26 @@ impl Brush<'_> {
         target: Option<Target>,
         share: f32,
     ) {
+        let names = (kept::NAME, pale::name(self.colors));
+        let part = self.share(target, names);
+        let plan = self.color(Token::Plan);
+        self.texts(lines, shift, |color| {
+            let color = if part < 1.0 {
+                color.lerp_to_gamma(plan, 1.0 - part)
+            } else {
+                color
+            };
+            color.gamma_multiply(share)
+        });
+    }
+
+    /// Des textes, dans la couleur que `tinted` fait de la leur.
+    fn texts<'l>(
+        &mut self,
+        lines: impl IntoIterator<Item = (&'l Line, Written)>,
+        shift: Vec2,
+        tinted: impl Fn(Color32) -> Color32,
+    ) {
         for (line, written) in lines {
             // Pendant un zoom, la taille avance par pixels entiers : les lettres déjà rendues resservent. Elle est
             // arrondie en dessous : un texte ne sort jamais de sa place.
@@ -1453,9 +1479,7 @@ impl Brush<'_> {
                 written.at.y as f32 - baseline(&galley),
             );
             let corner = self.screen.round(at + shift);
-            let names = (kept::NAME, pale::name(self.colors));
-            let color = self.faded(self.color(line.token()), target, names);
-            let color = color.gamma_multiply(share);
+            let color = tinted(self.color(line.token()));
             self.shapes.push(Shape::galley(corner, galley, color));
         }
     }

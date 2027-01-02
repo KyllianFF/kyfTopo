@@ -15,6 +15,7 @@ fn plan(width: f64, height: f64) -> Scene {
             .map(|path| Item::path("a".into(), path, stroke))
             .into_iter()
             .collect(),
+        ..Scene::default()
     }
 }
 

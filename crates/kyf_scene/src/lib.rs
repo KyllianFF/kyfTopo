@@ -8,6 +8,7 @@ pub mod font;
 pub mod label;
 pub mod pale;
 pub mod path;
+pub mod relation;
 pub mod sign;
 pub mod theme;
 
@@ -354,22 +355,32 @@ impl Item {
 pub struct Scene {
     /// Du fond vers l'avant.
     pub items: Vec<Item>,
+    /// Les relations, dans l'ordre du document. Elles se dessinent les premières, sous tout le reste ; leurs mots, les derniers.
+    pub relations: Vec<relation::Relation>,
 }
 
 impl Scene {
     /// Place occupée par tous les éléments à 100 % ; `None` si la scène est vide.
     pub fn bounds(&self) -> Option<Rect> {
+        let relations = self.relations.iter().map(relation::Relation::bounds);
         self.items
             .iter()
             .map(|item| item.bounds)
+            .chain(relations)
             .reduce(|all, one| all.union(&one))
     }
 
     /// Place occupée à l'écran par tous les éléments ; `None` si rien ne se voit.
     pub fn on_screen(&self, view: &View) -> Option<Rect> {
+        let relations = self.relations.iter().flat_map(|own| {
+            let word = own.word.as_ref().and_then(|word| view.label(word));
+            let arc = view.relation(own).map(|placed| placed.bounds());
+            arc.into_iter().chain(word.map(|word| word.place))
+        });
         self.items
             .iter()
             .filter_map(|item| item.painted(view))
+            .chain(relations)
             .reduce(|all, one| all.union(&one))
     }
 }

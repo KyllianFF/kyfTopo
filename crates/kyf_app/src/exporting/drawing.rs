@@ -4,10 +4,11 @@
 
 use super::{Format, Unmade, going};
 use crate::files::Saving;
+use crate::session::relations::Relations;
 use kyf_exchange::to_drawio::{self, Look, Options, Place, Report, Sheet, WriteError};
 use kyf_exchange::to_visio;
 use kyf_layout::Layout;
-use kyf_model::{Document, ObjectId};
+use kyf_model::{Document, ObjectId, Relation};
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
@@ -30,6 +31,8 @@ pub(super) struct Drawn {
     leaves: Vec<Leaf>,
     /// Ce qui s'y perd se cherche là, une fois chacun.
     pub sources: Vec<Arc<Document>>,
+    /// Combien de relations du schéma n'y sont pas.
+    pub unseen: usize,
     /// La page que montre l'aperçu.
     pub page: usize,
 }
@@ -38,6 +41,28 @@ pub(super) struct Drawn {
 pub(super) fn chosen(document: &Document, apart: &BTreeSet<usize>) -> Vec<usize> {
     let all = 0..document.page_count();
     all.filter(|page| !apart.contains(page)).collect()
+}
+
+/// Cette page, avec les relations que l'écran y montre : toutes, ou aucune. Une sorte que cette version ne connaît pas n'y est pas : rien
+/// dans un dessin ne dirait ce qu'elle est.
+fn related(saving: &Saving, page: Arc<Document>) -> Result<Arc<Document>, Unmade> {
+    let all = page.relations();
+    let is_shown = Relations::of(saving.relations, all.len()) == Relations::All;
+    let is_seen = |own: &Relation| is_shown && saving.kept.unknown_relation(&own.id).is_empty();
+    if all.iter().all(is_seen) {
+        return Ok(page);
+    }
+    let kept = all.iter().filter(|own| is_seen(own)).cloned().collect();
+    let page = (*page).clone().with_relations(kept).map_err(Unmade::Model)?;
+    Ok(Arc::new(page))
+}
+
+/// Combien de relations ne se dessinent sur aucune de ces pages.
+fn unseen<'a>(whole: &Document, pages: impl Iterator<Item = &'a Arc<Document>>) -> usize {
+    let drawn = pages.flat_map(|page| page.relations());
+    let drawn: HashSet<&ObjectId> = drawn.filter(|own| own.a != own.b).map(|own| &own.id).collect();
+    let all = whole.relations().iter();
+    all.filter(|own| !drawn.contains(&own.id)).count()
 }
 
 /// Écrit ces pages. `whole` : le schéma, sans ce qui n'est que sur les pages laissées. `entire` : le même, déjà masqué.
@@ -54,7 +79,7 @@ pub(super) fn draw(
         error => Unmade::Write(error),
     };
     let (Some(first), true) = (pages.first(), whole.page_count() > 1) else {
-        let document = entire.on_page(saving.page);
+        let document = related(saving, entire.on_page(saving.page))?;
         let layout = kyf_layout::layout_after(&document, &saving.memory);
         let options = Options::default();
         let (bytes, report) = if format == Format::DrawIo {
@@ -64,7 +89,8 @@ pub(super) fn draw(
             let export = to_visio::write(&document, &layout, &options).map_err(refused)?;
             (export.bytes, export.report)
         };
-        let before = whole.on_page(saving.page);
+        let before = related(saving, whole.on_page(saving.page))?;
+        let unseen = unseen(whole, [&before].into_iter());
         let leaf = Leaf {
             before: Arc::clone(&before),
             name: String::new(),
@@ -76,16 +102,17 @@ pub(super) fn draw(
             report,
             leaves: vec![leaf],
             sources: vec![before],
+            unseen,
             page: saving.page,
         });
     };
     let (mut leaves, mut masked) = (Vec::new(), Vec::new());
     for page in &pages {
         going(stops)?;
-        let document = entire.on_page(*page);
+        let document = related(saving, entire.on_page(*page))?;
         let layout = kyf_layout::layout_after(&document, &saving.drawing(*page));
         leaves.push(Leaf {
-            before: whole.on_page(*page),
+            before: related(saving, whole.on_page(*page))?,
             name: kyf_edit::page_name(whole, *page),
             id: whole.pages()[*page].id.clone(),
             layout,
@@ -122,6 +149,7 @@ pub(super) fn draw(
     Ok(Drawn {
         bytes,
         report,
+        unseen: unseen(whole, leaves.iter().map(|leaf| &leaf.before)),
         leaves,
         sources,
         page,

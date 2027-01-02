@@ -54,7 +54,7 @@ impl Brush<'_> {
         trace(&mut self.shapes, &mut self.points, line, Tips::Flat, true, 0.0);
     }
 
-    fn exit_frame(&mut self, exit: &Exit, placed: &PlacedExit, target: Option<Target>) {
+    pub(super) fn exit_frame(&mut self, exit: &Exit, placed: &PlacedExit, target: Option<Target>) {
         let Some(frame) = &placed.frame else { return };
         let is_lit = matches!(target, Some(Target::Exit(rank)) if self.exit == Some(rank));
         let place = self.screen.place(&self.view, frame);

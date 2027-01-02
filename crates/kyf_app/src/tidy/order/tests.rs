@@ -178,6 +178,7 @@ fn flaws(plan: &Plan) -> Flaws {
         document: Arc::clone(plan.document()),
         memory: Arc::clone(&plan.memory),
         following: None,
+        newer: Arc::default(),
     };
     draft.measure().1
 }

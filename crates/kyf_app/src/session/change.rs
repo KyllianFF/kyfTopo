@@ -8,7 +8,7 @@ use super::pages::{Memories, Sheet, Turn, weight};
 use crate::focus::Target;
 use crate::plan::{Draft, Plan, Version};
 use crate::shortcuts::Action;
-use kyf_edit::{Command, Extra, PageCommand, Refusal, Report, Transaction};
+use kyf_edit::{Command, Extra, PageCommand, Refusal, RelationSetting, Report, Transaction};
 use kyf_format::{Access, Forgotten, Kept};
 use kyf_layout::{Gesture, Hints, Lost};
 use kyf_model::{Change, Device, Document, Landing, ModelError, ObjectId, Patch, Position};
@@ -336,13 +336,17 @@ impl Session {
         }
     }
 
-    /// Une commande qui ne change pas le document remplace pourtant une négociation que cette version ne connaît pas : l'écran n'en montrait
-    /// aucune de retenue, et « Non précisé » est un choix comme un autre. Un pas à annuler. Vrai si c'est fait.
+    /// Une commande qui ne change pas le document remplace pourtant un mot que cette version ne connaît pas : l'écran ne montrait aucun choix
+    /// de retenu, et « Non précisé », ou une dépendance, est un choix comme un autre. Un pas à annuler. Vrai si c'est fait.
     fn replace_word(&mut self, command: &Command) -> bool {
-        let Command::SetLacp { bundle, .. } = command else {
-            return false;
+        let words = match command {
+            Command::SetLacp { bundle, .. } => self.kept.unknown_negotiation(bundle),
+            Command::SetRelation {
+                relation,
+                setting: RelationSetting::Kind(_),
+            } => self.kept.unknown_relation(relation),
+            _ => return false,
         };
-        let words = self.kept.unknown_negotiation(bundle);
         if words.is_empty() {
             return false;
         }
@@ -607,6 +611,7 @@ impl Session {
             document: Arc::clone(&self.sheet),
             memory: Arc::clone(&self.memory),
             following: self.following.clone(),
+            newer: self.newer_kinds(),
         }
     }
 

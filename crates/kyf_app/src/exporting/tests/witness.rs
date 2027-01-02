@@ -237,7 +237,7 @@ fn document() -> (Document, Witnesses) {
         kind: RelationKind::default(),
         a: devices[0].id.clone(),
         b: devices[other].id.clone(),
-        name: own.told(),
+        name: own.prose(),
         page: Some(pages[page].id.clone()),
         waypoints: Vec::new(),
         elsewhere: Vec::new(),

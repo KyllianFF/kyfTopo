@@ -4,6 +4,7 @@
 use crate::details;
 use crate::following::Passing;
 use crate::review::{VlanSet, voice};
+use crate::session::Session;
 use crate::texts::{count, short_medium};
 use kyf_layout::tint;
 use kyf_model::{
@@ -21,6 +22,8 @@ pub const LOCKED: &str = "Lecture seule\u{a0}: seule la légende se change.";
 pub const EMPTY: &str = "Aucun câble sur ce plan.";
 /// En face de « T » et de « U ».
 pub const LETTERS: [(&str, &str); 2] = [("T", "VLAN tagués"), ("U", "VLAN non tagué")];
+/// En face d'une relation à sens unique, puis d'une réciproque.
+pub const RELATIONS: [&str; 2] = ["Relation", "Relation réciproque"];
 /// En face d'un câble pâli, quand une feuille suit un VLAN.
 pub fn elsewhere(vlan: VlanId) -> String {
     format!("Sans le VLAN {vlan}")
@@ -69,6 +72,8 @@ pub struct Legend {
     pub letters: [bool; 2],
     /// Les statuts que le plan montre, dans l'ordre du choix. « En service » n'y a pas de signe.
     pub statuses: Vec<Status>,
+    /// Si le plan montre des relations à sens unique, puis des réciproques : voir [`Session::relation_kinds`].
+    pub relations: [bool; 2],
 }
 
 impl Legend {
@@ -90,6 +95,16 @@ impl Legend {
             vlans,
             letters,
             statuses: statuses(document),
+            relations: [false; 2],
+        }
+    }
+
+    /// La même, avec les sortes de relations que cette page montre en ce moment.
+    #[must_use]
+    pub fn relating(self, session: &Session) -> Self {
+        Self {
+            relations: session.relation_kinds(),
+            ..self
         }
     }
 

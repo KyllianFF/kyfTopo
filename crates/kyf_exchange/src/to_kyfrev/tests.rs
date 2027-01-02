@@ -305,10 +305,11 @@ fn check_pages(name: &str, document: &Document) {
     let document = Arc::new(document.clone());
     // Le schéma entier, moins ce que le format ne porte pas.
     let whole = document.explicit();
+    let relations = whole.relations().iter().filter(|own| has_relation(own)).cloned();
     let notes = whole.notes().iter().filter(|note| has_note(note)).cloned();
     let carried = (*whole)
         .clone()
-        .with_relations(Vec::new())
+        .with_relations(relations.collect())
         .and_then(|own| own.with_ignored(Vec::new()))
         .and_then(|own| own.with_notes(notes.collect()))
         .unwrap();
@@ -319,6 +320,7 @@ fn check_pages(name: &str, document: &Document) {
     assert_eq!(own.aggregates(), read.aggregates(), "{name}");
     assert_eq!(own.areas(), read.areas(), "{name}");
     assert_eq!(own.notes(), read.notes(), "{name}");
+    assert_eq!(own.relations(), read.relations(), "{name}");
     assert_eq!(own, read, "{name}");
     let pages = import.split();
     assert_eq!(pages.len(), document.page_count(), "{name}");
@@ -336,6 +338,75 @@ fn check_pages(name: &str, document: &Document) {
 #[test]
 fn trois_pages_se_relisent_a_l_identique() {
     check_pages("agence", &agency());
+}
+
+/// Une relation revient avec son mot, son sens, son nom et son état. Une sorte sans mot connu se compte, comme un tracé qui passerait sur une
+/// autre page.
+#[test]
+fn les_relations_se_relisent() {
+    let document = agency();
+    let [a, b, c] = [0, 1, 2].map(|rank| document.devices()[rank].id.clone());
+    let all = crate::kyfrev::RELATIONS.iter().enumerate();
+    let all = all.map(|(rank, (_, kind))| Relation {
+        name: format!("Lien {rank}"),
+        status: Status::Planned,
+        ..Relation::new(id(&format!("r{rank}")), *kind, a.clone(), b.clone())
+    });
+    let all: Vec<_> = all.collect();
+    let with = |own: Vec<Relation>| document.clone().with_relations(own).unwrap();
+    check_pages("relations", &with(all.clone()));
+    let file = value(&with(all));
+    assert_eq!(
+        file["relations"][0],
+        serde_json::json!({ "id": "r0", "genre": "flux", "de": a.as_str(), "vers": b.as_str(), "nom": "Lien 0",
+            "statut": "prevu", "proprietes": {}, "points": [] })
+    );
+
+    let hosting = Relation::new(id("h"), RelationKind::Hosting, a.clone(), c.clone());
+    let own = Relation::new(id("s"), RelationKind::Vpn, a.clone(), a);
+    assert_eq!(
+        write(&with(vec![hosting, own])).unwrap().left,
+        [(Left::Relation, 2)]
+    );
+}
+
+/// Deux équipements ensemble sur deux pages : les points de la première s'écrivent, ceux de la seconde passeraient sur la première.
+#[test]
+fn les_points_d_une_relation_restent_sur_leur_page() {
+    let pages = ["p1", "p2"].map(|own| Page {
+        id: id(own),
+        name: own.to_owned(),
+    });
+    let twice = |own: &str, x: f64| Device {
+        page: Some(id("p1")),
+        elsewhere: vec![Presence {
+            page: id("p2"),
+            position: at(x, 9.0),
+        }],
+        ..Device::new(id(own), "switch", own, at(x, 0.0))
+    };
+    let document = Document::paged(
+        "A",
+        pages.to_vec(),
+        vec![twice("a", 0.0), twice("b", 300.0)],
+        vec![],
+    )
+    .unwrap();
+    for (page, points, left) in [("p1", 1, vec![]), ("p2", 0, vec![(Left::RelationRoute, 1)])] {
+        let own = Relation {
+            waypoints: vec![at(1.0, 2.0)],
+            page: Some(id(page)),
+            ..Relation::new(id("r"), RelationKind::Vpn, id("a"), id("b"))
+        };
+        let export = write(&document.clone().with_relations(vec![own]).unwrap()).unwrap();
+        assert_eq!(export.left, left, "{page}");
+        let file: Value = serde_json::from_str(&export.text).unwrap();
+        assert_eq!(
+            file["relations"][0]["points"].as_array().unwrap().len(),
+            points,
+            "{page}"
+        );
+    }
 }
 
 #[test]
@@ -529,7 +600,7 @@ fn ce_qui_n_a_pas_de_place_se_compte() {
     let loops = Link::new(id("l"), id("a"), id("a"), Medium::Copper);
     let relation = Relation {
         id: id("r"),
-        kind: RelationKind::Vpn,
+        kind: RelationKind::Hosting,
         a: id("a"),
         b: id("b"),
         name: String::new(),

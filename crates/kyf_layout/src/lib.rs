@@ -18,6 +18,7 @@ mod labels;
 mod live;
 mod number;
 mod placement;
+pub mod relations;
 mod routes;
 mod strokes;
 pub mod tiers;
@@ -27,9 +28,14 @@ mod trace;
 mod tests;
 
 pub use body::{DEVICE_SIZE, mark, side, sign};
+#[cfg(test)]
+pub(crate) fn signed_body(device: &Device) -> Rect {
+    body::signed(device).0
+}
 pub use budget::Shortcuts;
 pub use bundles::STRAND_STEP;
 pub use cables::{Cable, CableGroup, GroupKind};
+pub use exits::{Away, related};
 pub use hints::{Hints, Lost};
 pub use labels::{
     BOTH_ENDS, CableLabels, CableVlans, DeviceLabel, PortLabel, Sign, Signs, VlanLabel, cable_labels,
@@ -95,13 +101,15 @@ impl Layout {
     /// Écrit les étiquettes, et rend tout ce qui se dessine. `document` est celui qui a été tracé.
     pub fn write(self, document: &Document, texts: &Texts) -> Drawing {
         let exits = exits::place(document, &self.cables, texts);
-        let labels = placement::place(document, &self, &exits, texts);
+        let mut labels = placement::place(document, &self, &exits, texts);
+        let relations = relations::place(document, &mut labels, texts);
         let shortcuts = Shortcuts {
             labels: labels.is_partial(),
             ..self.shortcuts
         };
         let link = |rank: usize| Some(&document.links().get(rank)?.id);
         let mut scene = scene(self.cables, link, document.devices().iter());
+        scene.relations = relations;
         let leads = document.beyond().map_or(&[][..], |beyond| &beyond.leads);
         for (lead, exit) in leads.iter().zip(exits) {
             scene
@@ -167,5 +175,8 @@ fn scene<'a>(
             },
         });
     }
-    Scene { items }
+    Scene {
+        items,
+        relations: Vec::new(),
+    }
 }

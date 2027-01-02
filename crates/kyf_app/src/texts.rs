@@ -4,6 +4,7 @@ use crate::arrange;
 use crate::details;
 use crate::page_texts;
 use crate::plan::Version;
+use crate::relations;
 use crate::session::Refused;
 use kyf_edit::{Counted, Junction, PortBlock, PortChoice, Refusal, Report, Side, Unique};
 use kyf_model::{Device, Document, End, Link, MAX_NAME, Medium, PortKind};
@@ -53,11 +54,9 @@ pub fn removed(report: &Report, now: Version) -> Option<Notice> {
         (devices, _) => format!("{} équipements retirés", count(devices.len())),
     };
     if !report.devices.is_empty() {
-        text += &match report.links.len() {
-            0 => String::new(),
-            1 => ", avec 1 câble".to_owned(),
-            links => format!(", avec {} câbles", count(links)),
-        };
+        text += &relations::with(report);
+    } else if let Some(related) = relations::removed(report) {
+        (name, text) = related;
     }
     let undoes = (!text.is_empty()).then_some(now);
     if undoes.is_some() {
@@ -527,6 +526,11 @@ pub fn refused(refused: &Refused) -> Notice {
     }) = refused
     {
         return port_bundled(port, bundle);
+    }
+    if let Refused::Command(refusal) = refused
+        && let Some(notice) = relations::refusal(refusal)
+    {
+        return notice;
     }
     plain(match refused {
         Refused::Command(Refusal::SamePort) => "Un port ne peut pas être relié à lui-même.".to_owned(),

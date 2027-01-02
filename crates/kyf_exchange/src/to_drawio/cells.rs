@@ -1,8 +1,10 @@
 //! Les cellules d'un schéma : ses câbles et leurs étiquettes, les ellipses de ses agrégats, ses équipements, et la légende.
 
 mod exits;
+mod relations;
 
 pub use exits::{Way, only_end};
+pub use relations::{Arc, DASH, LINE};
 
 use super::pages::{Book, Past, Seen};
 use super::said::SaidPorts;
@@ -168,6 +170,8 @@ pub enum Owner {
     Cable(usize),
     /// Un renvoi, par son rang sur sa page.
     Exit(usize),
+    /// Une relation, par le rang de son arc.
+    Relation(usize),
 }
 
 /// Une étiquette de câble.
@@ -215,6 +219,8 @@ pub trait Ink {
     fn len(&self) -> usize;
     /// Vrai si ces dessins de types tiennent dans le fichier.
     fn has_room(&self, kinds: &mut dyn Iterator<Item = &'static DeviceKind>) -> bool;
+    /// Une relation. Toujours avant les câbles : elle passe dessous.
+    fn relation(&mut self, arc: &Arc);
     fn wire(&mut self, wire: &Wire);
     fn tag(&mut self, tag: &Tag);
     fn ring(&mut self, link: usize, ring: &Ellipse, token: Token);
@@ -243,6 +249,7 @@ pub fn draw<I: Ink>(
         report: past.report,
         seen: past.seen,
     };
+    writer.relations(drawing);
     writer.cables(layout, drawing);
     if let Some(book) = book {
         writer.exits(drawing, book);
@@ -574,6 +581,11 @@ impl<'a, I: Ink> Writer<'a, I> {
 
     /// Une étiquette posée près de son câble.
     fn cable_label(&mut self, link: usize, label: &Label, route: &[Point]) {
+        self.report.shown.voices += usize::from(says_voice(label));
+        self.label(Owner::Cable(link), label, route);
+    }
+
+    fn label(&mut self, owner: Owner, label: &Label, route: &[Point]) {
         let Some(placed) = self.view.label(label) else {
             return;
         };
@@ -584,9 +596,8 @@ impl<'a, I: Ink> Writer<'a, I> {
                 (line.token(), written.size / ZOOM)
             });
         let first = label.lines.first();
-        self.report.shown.voices += usize::from(says_voice(label));
         self.ink.tag(&Tag {
-            owner: Owner::Cable(link),
+            owner,
             route,
             place: self.on_plan(&placed.place),
             size,

@@ -1,6 +1,6 @@
 # 18. Lire un schéma de kyfRev : toutes ses pages, et dire le reste
 
-**Statut :** accepté, 31 décembre 2026. Revu le 1er janvier 2027 : un fichier donne un seul schéma, avec toutes ses pages. « Importer un schéma… » s'en sert.
+**Statut :** accepté, 31 décembre 2026. Revu le 1er janvier 2027 : un fichier donne un seul schéma, avec toutes ses pages. « Importer un schéma… » s'en sert. Revu le 2 janvier 2027 : les relations sont reprises (décision 31).
 
 **Décision.** Un schéma de kyfRev (`.json`) passe par le même écran que draw.io et Visio : même compte rendu, mêmes brouillons, fichier d'origine jamais changé. `kyf_exchange::kyfrev::read_with` lit les formats 1 à 4 et rend un document, avec toutes ses pages. `read`, qui ne lit que la première page, reste pour les modèles et les témoins.
 
@@ -14,7 +14,7 @@
 
 **Les zones, les textes, l'inventaire.** Une zone, une note et les informations d'un équipement, d'un câble, d'un port ou d'un VLAN sont reprises quand le document a une place pour elles. Une zone ou un texte sans position est laissé et compté, comme une flèche, une forme ou une image. La place d'une zone est lue comme le coin en haut à gauche, comme celle d'une annotation : **aucun vrai fichier ne l'a encore confirmé**.
 
-**Les relations restent dans le fichier de kyfRev.** kyfTopo sait les écrire, mais pas encore les montrer : un schéma qui en porte une s'ouvre en lecture seule. Les reprendre donnerait donc un schéma que l'on ne pourrait plus modifier après l'avoir enregistré. Elles sont comptées et dites dans le compte rendu ; le fichier d'origine, jamais changé, les garde. Les reprendre en silence, ou ouvrir quand même un schéma dont une partie ne se voit pas, serait pire. À reprendre avec l'écran des relations : un nouvel import les donnera.
+**Les relations sont reprises quand leur genre est connu.** Trois mots de kyfRev ont été vus dans de vrais fichiers : « flux », « haute-disponibilite » et « tunnel ». Au format 1, un câble VPN, ou sans fil depuis un point d'accès, est aussi une relation. Le nom, l'état et le tracé suivent. Un autre mot, un équipement qui manque ou une relation d'un équipement avec lui-même ne se devinent pas : la relation est laissée et comptée, et le fichier d'origine, jamais changé, la garde. Décocher une page suit la règle des câbles : une relation qui perd un de ses bouts, ou qui n'est dessinée que sur des pages décochées, est laissée et comptée à part. Les modèles et les exemples, lus par `read`, n'en ont pas.
 
 **Le titre.** Celui du schéma, et non le nom du fichier : dans un coffre, le fichier n'a pour nom qu'un identifiant. Sans titre, le nom du fichier sert.
 
@@ -30,4 +30,4 @@
 
 **Bornes.** 32 Mo, 200 pages, et celles du document : 20 000 équipements, 20 000 câbles, 100 000 places et autant de tracés hors de leur page, 500 000 ports, 64 Mo. Un petit fichier peut poser chaque équipement sur chaque page. Rien n'est copié au-delà : une copie coupée garde la place de ce qu'elle a perdu, et 11 Mo de fichier en prenaient 8 000. Un format plus récent que 4 est refusé, avec la marche à suivre.
 
-**À revoir** quand l'écran des relations existera, et quand kyfRev passera au format 5.
+**À revoir** quand kyfRev passera au format 5, et quand un de ses fichiers montrera le mot d'un autre genre de relation.

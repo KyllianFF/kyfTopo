@@ -65,16 +65,6 @@ pub enum Access {
     Newer(Newer),
     /// Le regarder seulement : il contient trop de choses inconnues pour toutes les garder.
     TooMuchUnknown,
-    /// Le regarder seulement : ce crate sait le réécrire, mais le programme qui l'ouvre ne sait pas encore modifier cela. [`read()`] ne le
-    /// rend jamais : c'est à ce programme de le dire, avec [`Kept::lock`].
-    NotYet(NotYet),
-}
-
-/// Ce que le programme ne sait pas encore modifier : voir [`Access::NotYet`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotYet {
-    /// Des relations entre équipements.
-    Relations,
 }
 
 /// Un fichier ouvert.

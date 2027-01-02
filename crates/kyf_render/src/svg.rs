@@ -3,7 +3,7 @@
 //! Il s'ouvre partout : aucun script, aucun lien vers le dehors, et des formes simples. Il ne contient que ce qui se voit : ni titre, ni
 //! commentaire, ni identifiant du schéma.
 
-use crate::{RenderError, font, mark, pale};
+use crate::{RenderError, font, mark, pale, relation};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
@@ -78,6 +78,8 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[b
     let mut icons: BTreeMap<(&'static str, Tone), &'static DeviceKind> = BTreeMap::new();
     let mut faces: BTreeSet<Face> = BTreeSet::new();
     let screen = Rect::from_points(Point::default(), Point::new(f64::from(size.0), f64::from(size.1)));
+    // Écrire dans une chaîne n'échoue jamais.
+    let _ = relation::write(&mut body, &scene.relations, view, (&screen, theme));
     for (item, is_pale) in pale::in_order(&scene.items, pale) {
         let is_near = item.painted(view).is_some_and(|place| place.intersects(&screen));
         let Some(place) = item.on_screen(view).filter(|_| is_near) else {
@@ -148,6 +150,15 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[b
                 .and_then(|()| write_lines(&mut body, lines, (look, is_pale)))
             }
         };
+    }
+
+    let words = scene.relations.iter().filter_map(|own| own.word.as_ref());
+    for word in words {
+        let Some(placed) = view.label(word).filter(|placed| placed.place.intersects(&screen)) else {
+            continue;
+        };
+        faces.extend(word.lines.iter().map(|line| line.face()));
+        let _ = write_label(&mut body, &placed, word, (look, false));
     }
 
     let (width, height) = size;

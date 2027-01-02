@@ -3,7 +3,7 @@
 
 use crate::bar::EDGE;
 use crate::cables::sample;
-use crate::canvas::signs;
+use crate::canvas::{relations, signs};
 use crate::ports::is_low;
 use crate::theme::{self, Palette, RADIUS_TOUCH, TEXT, regular, strong};
 use crate::widgets::{Button, Look, clip_node, faint, focus_ring, island, menu_rule, scroll_style, written};
@@ -111,6 +111,7 @@ impl Panel {
         let Some((_, legend)) = self.known.take() else {
             return;
         };
+        let legend = legend.relating(session);
         // Trop longue, elle défile à partir de la moitié de la fenêtre.
         let tall = (ui.max_rect().height() / 2.0).min(bottom - top) - TITLE - 2.0 * FRAME;
         let is_stuck = tall < LEAST;
@@ -203,7 +204,7 @@ impl Panel {
 
     fn content(&mut self, ui: &mut Ui, palette: &Palette, legend: &Legend) {
         let width = ui.available_width();
-        if legend.media.is_empty() && legend.statuses.is_empty() {
+        if legend.media.is_empty() && legend.statuses.is_empty() && legend.relations == [false; 2] {
             row(ui, palette, words::EMPTY, (width, SIGN.0), |_, _| {});
         }
         let shown: Vec<&Carried> = if self.is_whole {
@@ -259,6 +260,17 @@ impl Panel {
                     signs::paint(ui.painter(), palette, palette.ink, at, *status);
                 },
             );
+        }
+        if legend.relations.contains(&true) && !(legend.media.is_empty() && legend.statuses.is_empty()) {
+            menu_rule(ui, palette, width);
+        }
+        for (is_mutual, name) in [false, true].into_iter().zip(words::RELATIONS) {
+            if legend.relations[usize::from(is_mutual)] {
+                row(ui, palette, name, (width, left), |ui, rect| {
+                    let from = pos2(rect.left() + SIGN.0, rect.center().y);
+                    relations::sample(ui.painter(), palette, from, is_mutual);
+                });
+            }
         }
     }
 

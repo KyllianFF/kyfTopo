@@ -13,7 +13,7 @@ use kyf_model::{Beyond, Document, Lead, Medium};
 use kyf_scene::exit::{ARROW_FROM, BETWEEN, Exit, FULL_FROM, Form, SHORT_FROM, SIZES, Tag};
 use kyf_scene::font::Face;
 use kyf_scene::label::{Frame, Line, TEXT_SIZE};
-use kyf_scene::{Point, Rect, Stroke, Token};
+use kyf_scene::{Point, Rect, Scene, Shape, Stroke, Token};
 
 /// Du centre de l'équipement au cadre : sans étiquette de VLAN, puis avec une.
 const LENGTHS: (f64, f64) = (66.0, 100.0);
@@ -39,6 +39,8 @@ const ASIDE: f64 = 0.5;
 const SHIFTED: f64 = 7.0;
 /// Objets et cases lus, au plus. Au-delà, un renvoi se pose du côté voulu sans regarder.
 const MAX_WORK: usize = 20_000_000;
+/// Le zoom où un texte du plan compte, pour un renvoi qui se pose par-dessus : plus loin, il prend trop de place.
+const WRITTEN_AT: f64 = 0.85;
 
 /// La hauteur d'un type dans un réseau : Internet, les pare-feu et les routeurs, le cœur, la distribution, les switchs, le reste.
 fn level(kind: &str) -> u8 {
@@ -239,6 +241,35 @@ impl Field {
         }
     }
 
+    /// Ajoute ce qu'un plan dessiné a déjà : ses câbles, ses renvois et ses textes.
+    fn surround(&mut self, scene: &Scene) {
+        let area = scene.bounds().unwrap_or(Rect::square(Point::default(), 0.0));
+        let mut lines = Vec::new();
+        for item in &scene.items {
+            match &item.shape {
+                Shape::Path { path, .. } => {
+                    let points: Vec<Point> = path.points().collect();
+                    lines.extend(points.windows(2).filter_map(|ends| match ends {
+                        [a, b] => Some((*a, *b)),
+                        _ => None,
+                    }));
+                }
+                Shape::Label(label) if label.from <= 1.0 => {
+                    let zone = label.zone(label.from.max(WRITTEN_AT));
+                    self.body_grid.add(&zone);
+                    self.bodies.push(zone);
+                }
+                Shape::Exit(exit) => {
+                    self.exit_grid.add(&exit.reach(ARROW_FROM));
+                    self.exits.push((usize::MAX, (**exit).clone()));
+                }
+                Shape::Label(_) | Shape::Icon { .. } | Shape::Ring { .. } => {}
+            }
+        }
+        self.line_grid = Grid::of_lines(&area, CELLS, lines.iter().copied(), 1.0, MAX_ENTRIES);
+        self.lines = lines;
+    }
+
     /// Ce que coûtent ces renvois de l'équipement `own`, à 100 %.
     fn cost(&mut self, exits: &[Exit], own: usize) -> f64 {
         let [device, exit_cost, cable, _] = COSTS;
@@ -411,6 +442,82 @@ pub fn place(document: &Document, cables: &[Cable], texts: &Texts) -> Vec<Exit> 
         placed.append(&mut exits);
     }
     placed
+}
+
+/// Un équipement d'une autre page, à qui une relation mène.
+#[derive(Clone, Copy, Debug)]
+pub struct Away<'a> {
+    /// Son nom, et son type.
+    pub name: &'a str,
+    /// Voir [`Away::name`].
+    pub kind: &'a str,
+    /// Le nom de la page où il est.
+    pub page: &'a str,
+}
+
+/// Renvois d'un équipement choisi, au plus : au-delà, chacun réunit les équipements d'une page.
+const MOST_RELATED: usize = 6;
+
+/// Les renvois des relations de cet équipement vers d'autres pages, et les rangs de ce que chacun montre dans `all`. Ils se posent
+/// par-dessus un plan déjà dessiné : ils évitent ses textes, ses équipements, ses câbles et ses renvois.
+pub fn related(
+    document: &Document,
+    scene: &Scene,
+    device: usize,
+    all: &[Away<'_>],
+) -> Vec<(Exit, Vec<usize>)> {
+    let Some(own) = document.devices().get(device).filter(|_| !all.is_empty()) else {
+        return Vec::new();
+    };
+    let groups: Vec<Vec<usize>> = if all.len() <= MOST_RELATED {
+        (0..all.len()).map(|rank| vec![rank]).collect()
+    } else {
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for (rank, away) in all.iter().enumerate() {
+            let same = |group: &&mut Vec<usize>| {
+                let first = group.first().and_then(|first| all.get(*first));
+                first.is_some_and(|first| first.page == away.page)
+            };
+            match groups.iter_mut().find(same) {
+                Some(group) => group.push(rank),
+                None => groups.push(vec![rank]),
+            }
+        }
+        groups
+    };
+    let level_of = level(&own.kind);
+    let said = groups.iter().filter_map(|group| {
+        let first = all.get(*group.first()?)?;
+        let others = || group.iter().filter_map(|rank| all.get(*rank));
+        let above = others().filter(|other| level(other.kind) > level_of).count();
+        let name = match &**group {
+            [_] if first.name.trim().is_empty() => "?".to_owned(),
+            [_] => first.name.to_owned(),
+            _ => format!("{} équipements", group.len()),
+        };
+        Some(Said {
+            is_up: 2 * above > group.len(),
+            // À l'écran, il garde l'épaisseur et les tirets d'une relation : voir [`kyf_scene::relation::Ink`].
+            stroke: Stroke {
+                token: Token::Text,
+                width: kyf_scene::relation::Ink::STRONG.line,
+                dash: None,
+            },
+            name: Line::shortened(&name, Face::Strong, SIZES.0, Token::Text, MOST),
+            page: Line::shortened(first.page, Face::Regular, SIZES.1, Token::Second, MOST),
+            tag: None,
+        })
+    });
+    let said: Vec<Said> = said.collect();
+    let bodies: Vec<Body> = document.devices().iter().map(Body::new).collect();
+    let mut field = Field::new(&bodies, &[]);
+    field.surround(scene);
+    let Some(body) = bodies.get(device) else {
+        return Vec::new();
+    };
+    let mut exits = field.settle(body, device, &said);
+    field.grow(&mut exits, device);
+    exits.into_iter().zip(groups).collect()
 }
 
 /// La place que les renvois d'un équipement demandent pour tout dire à 100 %, au-dessus de lui et au-dessous. De chaque côté, celle du

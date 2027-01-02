@@ -2,6 +2,7 @@ use super::*;
 use crate::files::open;
 use crate::samples::{Template, bundles, generated, siege, template};
 use kyf_edit::Command;
+use kyf_format::Access;
 use kyf_model::{
     Aggregate, Cited, Criticality, Device, DeviceDetails, Document, End, Ignored, Interface, LabelSettings,
     Lacp, Link, LinkDetails, Medium, Member, ObjectId, PortDetails, PortVlans, Position, Property, Status,
@@ -17,6 +18,7 @@ mod pages;
 /// Le petit lecteur de PDF des essais de `kyf_render`.
 #[path = "../../../kyf_render/src/pdf/reader.rs"]
 pub(super) mod reader;
+mod relations;
 mod witness;
 
 const NOTHING: Hidden = Hidden {
@@ -762,13 +764,13 @@ fn une_page_seule_se_dit_meme_dans_un_fichier_plus_recent() {
     }
 }
 
-/// Aucun écran ne montre encore les zones, les notes ni les relations : un dessin qui ne les a pas le dit, le fichier de kyfTopo les a. Un
+/// Aucun écran ne montre encore les zones ni les notes : un dessin qui ne les a pas le dit, le fichier de kyfTopo les a. Un
 /// tableau n'a que les équipements.
 #[test]
 fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
     let zones = include_bytes!("../../../../testdata/format/format-1-zones.kyftopo");
     let session = open(zones).unwrap_or_else(|_| panic!("illisible")).session;
-    let missing = "les zones, les notes et les relations entre équipements n'y sont pas";
+    let missing = "les zones et les notes n'y sont pas";
     for format in Format::ALL {
         let subject = Subject {
             saving: session.saving(),
@@ -780,16 +782,22 @@ fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
         let is_own = format == Format::Kyftopo;
         let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
         if format == Format::KyfRev {
-            // Il a les zones et les notes ; leurs dessins et les relations, non.
+            // Il a les zones et les notes ; leurs dessins et les sortes de relations qu'il ne connaît pas, non.
             assert!(made.lacks.is_none() && !says(missing));
-            assert!(says("entre équipements n'y"), "{:?}", made.changes);
+            assert!(says("kyfRev n'a pas de mot connu"), "{:?}", made.changes);
             continue;
         }
         assert_eq!(says(missing), is_drawing, "{format:?} : {:?}", made.changes);
-        for name in ["zones", "notes du plan", "relations entre équipements"] {
+        for name in ["zones", "notes du plan"] {
             let is_told = whole.contains(name) || is_drawing;
             assert_eq!(is_told, !is_own, "{format:?} : {name}, {whole}");
         }
+        let is_table = format == Format::Csv;
+        assert_eq!(
+            whole.contains("relations entre équipements"),
+            is_table,
+            "{format:?} : {whole}"
+        );
         assert_eq!(says("les images n'y sont pas"), is_own, "{:?}", made.changes);
         assert_eq!(says("seule la page"), format.is_picture(), "{:?}", made.changes);
         if is_own {

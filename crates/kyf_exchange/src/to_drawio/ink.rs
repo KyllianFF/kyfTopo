@@ -1,6 +1,6 @@
 //! Le plan, dessiné en cellules de draw.io.
 
-use super::cells::{self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Owner, Tag, Way, Wire};
+use super::cells::{self, Arc, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Owner, Tag, Way, Wire};
 use super::pages::{Book, Look, Past, Sheet};
 use super::xml::{At, Color, Escaped, Number, Style, attribute};
 use super::{Loss, Options, Report, cells::draw};
@@ -17,6 +17,8 @@ use kyf_scene::{Point, Token};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+/// Le calque des relations.
+pub const RELATIONS_LAYER: &str = "relations";
 /// Octets de toutes les images, au plus. Chaque équipement porte la sienne : draw.io n'a pas de dessin partagé.
 const MAX_IMAGES: usize = 16 * 1024 * 1024;
 
@@ -108,6 +110,8 @@ fn bounded(text: String) -> Option<String> {
 struct Cells {
     theme: Theme,
     body: String,
+    /// Les relations, sur leur calque.
+    under: String,
     /// L'image de chaque type déjà employé.
     images: HashMap<&'static str, String>,
     /// Octets des pages d'avant.
@@ -123,6 +127,11 @@ fn cable_id(link: usize) -> String {
 /// Le cadre d'un renvoi.
 fn exit_id(rank: usize) -> String {
     format!("r{rank}")
+}
+
+/// Un arc de relation.
+fn relation_id(rank: usize) -> String {
+    format!("s{}", rank + 1)
 }
 
 /// Son trait.
@@ -142,6 +151,7 @@ impl Cells {
         Self {
             theme,
             body: String::new(),
+            under: String::new(),
             images: HashMap::new(),
             before: 0,
             others: 0,
@@ -154,11 +164,20 @@ impl Cells {
 
     /// La page, à ce rang à partir de 1.
     fn diagram(&self, rank: usize, name: &str) -> String {
+        // Leur calque vient avant celui des câbles : elles passent dessous, et se cachent d'un clic.
+        let under = if self.under.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "        <mxCell id=\"{RELATIONS_LAYER}\" value=\"Relations\" parent=\"0\"/>\n{}",
+                self.under
+            )
+        };
         format!(
             "  <diagram id=\"page-{rank}\" name=\"{}\">\n    \
              <mxGraphModel dx=\"1200\" dy=\"800\" grid=\"1\" gridSize=\"10\" guides=\"1\" tooltips=\"1\" connect=\"1\" \
              arrows=\"1\" fold=\"1\" page=\"0\" pageScale=\"1\" pageWidth=\"1169\" pageHeight=\"827\" \
-             background=\"{}\" math=\"0\" shadow=\"0\">\n      <root>\n        <mxCell id=\"0\"/>\n        \
+             background=\"{}\" math=\"0\" shadow=\"0\">\n      <root>\n        <mxCell id=\"0\"/>\n{under}        \
              <mxCell id=\"1\" parent=\"0\"/>\n{}      </root>\n    </mxGraphModel>\n  </diagram>\n",
             Escaped(name),
             self.color(Token::Plan),
@@ -169,12 +188,52 @@ impl Cells {
 
 impl Ink for Cells {
     fn len(&self) -> usize {
-        self.before + self.body.len()
+        self.before + self.under.len() + self.body.len()
     }
 
     /// Toutes les pages ont leurs icônes, ou aucune.
     fn has_room(&self, kinds: &mut dyn Iterator<Item = &'static DeviceKind>) -> bool {
         self.others + weight(kinds) <= MAX_IMAGES
+    }
+
+    /// Un seul point de passage : draw.io en fait exactement la même courbe. Ses bouts tiennent à leur équipement, même à côté de lui.
+    fn relation(&mut self, arc: &Arc) {
+        let mut style = Style::new("html=1;rounded=0;curved=1;endFill=0;startFill=0;endSize=7;startSize=7;")
+            .with("strokeColor", self.color(Token::Second))
+            .with("strokeWidth", Number(cells::LINE))
+            .with("dashed", 1)
+            .with(
+                "dashPattern",
+                format!("{} {}", Number(cells::DASH.0), Number(cells::DASH.1)),
+            )
+            .with("fixDash", 1);
+        let [from, bend, to] = arc.curve;
+        for (end, has_arrow) in [("startArrow", arc.arrows[0]), ("endArrow", arc.arrows[1])] {
+            style = style.with(end, if has_arrow { "open" } else { "none" });
+        }
+        for (side, (_, square), point) in [("exit", arc.ends[0], from), ("entry", arc.ends[1], to)] {
+            let parts = [
+                ("X", point.x - square.min.x, square.width()),
+                ("Y", point.y - square.min.y, square.height()),
+            ];
+            for (axis, at, size) in parts {
+                let inside = at.clamp(0.0, size);
+                style = style
+                    .with(&format!("{side}{axis}"), Fraction(inside / size))
+                    .with(&format!("{side}D{}", axis.to_lowercase()), Fraction(at - inside));
+            }
+            style = style.with(&format!("{side}Perimeter"), 0);
+        }
+        let [source, target] = arc.ends.map(|(rank, _)| rank + 1);
+        let _ = writeln!(
+            self.under,
+            "        <object id=\"{}\" label=\"\"{}><mxCell style=\"{style}\" edge=\"1\" parent=\"{RELATIONS_LAYER}\" \
+             source=\"d{source}\" target=\"d{target}\"><mxGeometry relative=\"1\" as=\"geometry\"><Array as=\"points\">\
+             <mxPoint {}/></Array></mxGeometry></mxCell></object>",
+            relation_id(arc.rank),
+            attributes(arc.data),
+            At(bend)
+        );
     }
 
     fn wire(&mut self, wire: &Wire) {
@@ -262,10 +321,15 @@ impl Ink for Cells {
         let owner = match tag.owner {
             Owner::Cable(link) => cable_id(link),
             Owner::Exit(rank) => exit_line(rank),
+            Owner::Relation(rank) => relation_id(rank),
         };
-        let (cable, number) = (owner, self.body.len());
+        let body = match tag.owner {
+            Owner::Relation(_) => &mut self.under,
+            Owner::Cable(_) | Owner::Exit(_) => &mut self.body,
+        };
+        let (cable, number) = (owner, body.len());
         let _ = writeln!(
-            self.body,
+            body,
             "        <object id=\"{cable}-t{number}\" label=\"{}\" decor=\"etiquette\"><mxCell style=\"{style}\" \
              vertex=\"1\" connectable=\"0\" parent=\"{cable}\"><mxGeometry x=\"{}\" relative=\"1\" as=\"geometry\">\
              <mxPoint {} as=\"offset\"/></mxGeometry></mxCell></object>",

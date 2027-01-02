@@ -1,6 +1,7 @@
 //! Les phrases d'un schéma de plusieurs pages.
 
 use crate::plan::Version;
+use crate::relations;
 use crate::texts::{Notice, count, named, removed};
 use kyf_edit::{Paged, Refusal, Report, page_name};
 use kyf_model::{Document, MAX_PAGE_NAME};
@@ -66,20 +67,8 @@ fn undone(name: Option<&str>, text: String, now: Version, removes: bool) -> Noti
     }
 }
 
-/// « 1 câble », « 3 câbles ».
-fn cables(number: usize) -> String {
-    match number {
-        1 => "1 câble".to_owned(),
-        _ => format!("{} câbles", count(number)),
-    }
-}
-
 /// « 4 équipements n'étaient que là, dont 2 verrouillés : ils quittent le schéma, avec 4 câbles. »
-fn only_there(devices: usize, links: usize, locked: usize, what: &str) -> String {
-    let with = match links {
-        0 => String::new(),
-        links => format!(", avec {}", cables(links)),
-    };
+fn only_there(devices: usize, with: &str, locked: usize, what: &str) -> String {
     let among = match (devices, locked) {
         (_, 0) => String::new(),
         (1, _) => ", même verrouillé".to_owned(),
@@ -97,10 +86,7 @@ fn only_there(devices: usize, links: usize, locked: usize, what: &str) -> String
 
 /// Ce qu'une suppression a fait sur la page que l'on regarde, à `now`, l'état du document qui en vient.
 pub(crate) fn left(report: &Report, paged: &Paged, now: Version) -> Option<Notice> {
-    let with = match report.links.len() {
-        0 => String::new(),
-        links => format!(", avec {}", cables(links)),
-    };
+    let with = relations::with(report);
     let mut notice = match (&*paged.devices, &*report.devices) {
         // Des câbles seuls, ou rien : rien ne parle de pages.
         ([], []) => {
@@ -130,7 +116,7 @@ pub(crate) fn left(report: &Report, paged: &Paged, now: Version) -> Option<Notic
             let all = count(left.len() + gone.len());
             let rest = match gone.len() {
                 0 => "Ils restent sur d'autres pages.".to_owned(),
-                gone => only_there(gone, report.links.len(), 0, ""),
+                gone => only_there(gone, &with, 0, ""),
             };
             undone(
                 None,
@@ -140,13 +126,15 @@ pub(crate) fn left(report: &Report, paged: &Paged, now: Version) -> Option<Notic
             )
         }
     };
-    if report.devices.is_empty() && !report.links.is_empty() {
-        let leave = if report.links.len() == 1 {
+    if report.devices.is_empty()
+        && let Some(gone) = relations::leaving(report)
+    {
+        let leave = if report.links.len() + report.relations.len() == 1 {
             "quitte"
         } else {
             "quittent"
         };
-        notice.text += &format!(" {} {leave} le schéma.", cables(report.links.len()));
+        notice.text += &format!(" {gone} {leave} le schéma.");
     }
     add_locked(&mut notice, report, now);
     Some(notice)
@@ -183,7 +171,7 @@ pub fn page_removed(report: &Report, now: Version) -> Option<Notice> {
         text.push(' ');
         text += &only_there(
             report.devices.len(),
-            report.links.len(),
+            &relations::with(report),
             paged.locked,
             match report.devices.len() {
                 1 => "équipement ",
@@ -204,10 +192,7 @@ pub fn erased(report: &Report, now: Version) -> Option<Notice> {
         [name] => (Some(&**name), " retiré".to_owned()),
         all => (None, format!("{} équipements retirés", count(all.len()))),
     };
-    let with = match report.links.len() {
-        0 => String::new(),
-        links => format!(", avec {}", cables(links)),
-    };
+    let with = relations::with(report);
     let mut notice = undone(name, format!("{devices} du schéma{with}."), now, true);
     add_locked(&mut notice, report, now);
     Some(notice)

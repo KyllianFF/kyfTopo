@@ -16,17 +16,18 @@ mod names;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use board::crosses;
+pub(crate) use board::{Board, crosses, touch};
 
 use crate::Layout;
 use crate::labels::{Signs, cable_labels_of, device_label};
-use board::{Board, MAX_WORK};
+use board::MAX_WORK;
 use cables::CableText;
-use kyf_model::Document;
+use kyf_model::{Document, ObjectId};
 use kyf_scene::NAMES_FROM;
 use kyf_scene::exit::Exit;
 use kyf_scene::label::{Label, Owner, Side};
 use names::Name;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Les zooms où ce qui attend réessaie.
@@ -49,6 +50,8 @@ pub struct Texts {
     pub cables: bool,
     /// Ce que chaque câble dit du VLAN que l'on suit, à la place de tous ses VLAN. `None` : on n'en suit aucun.
     pub signs: Option<Arc<Signs>>,
+    /// Les relations dont le fichier dit une sorte que cette version ne connaît pas : leur mot le dit, et elles n'ont pas de flèche.
+    pub newer: Arc<HashSet<ObjectId>>,
 }
 
 impl Texts {
@@ -59,6 +62,7 @@ impl Texts {
             addresses: document.devices().iter().map(address).collect(),
             cables: true,
             signs: None,
+            newer: Arc::default(),
         }
     }
 }
@@ -105,6 +109,15 @@ impl Labels {
     /// [`Speaker::Cables`].
     pub fn sets(&self) -> &[Vec<usize>] {
         &self.sets
+    }
+
+    /// Ce qu'une relation doit éviter.
+    pub(crate) fn board(&self) -> &Board {
+        &self.board
+    }
+
+    pub(crate) fn board_mut(&mut self) -> &mut Board {
+        &mut self.board
     }
 
     /// L'identifiant de ce dont parle une étiquette ; celui du premier, pour plusieurs câbles.

@@ -2,8 +2,10 @@
 
 use crate::drawn::furnished;
 use crate::{at, id, one, three};
-use kyf_edit::{Arrange, Clip, Command, History, Ids, PageCommand, Plug, PlugPort, plan, plan_on};
-use kyf_model::{Document, ObjectId, Page, PortKind, Position};
+use kyf_edit::{
+    Arrange, Clip, Command, History, Ids, PageCommand, Plug, PlugPort, RelationSetting, plan, plan_on,
+};
+use kyf_model::{Document, ObjectId, Page, PortKind, Position, RelationKind, Status};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -23,11 +25,12 @@ impl Dice {
         at(one(), one())
     }
 
-    /// Des équipements de cette page, et des câbles du schéma, dans le désordre.
+    /// Des équipements de cette page, des câbles et des relations du schéma, dans le désordre.
     fn objects(&mut self, document: &Document, sheet: &Document) -> Vec<ObjectId> {
         let devices = sheet.devices().iter().map(|device| &device.id);
         let links = document.links().iter().map(|link| &link.id);
-        let all: Vec<&ObjectId> = devices.chain(links).collect();
+        let relations = document.relations().iter().map(|own| &own.id);
+        let all: Vec<&ObjectId> = devices.chain(links).chain(relations).collect();
         let count = if all.is_empty() { 0 } else { self.roll(5) };
         (0..count).map(|_| all[self.roll(all.len())].clone()).collect()
     }
@@ -41,12 +44,36 @@ impl Dice {
         }
     }
 
+    /// Une relation à noter, parfois vers soi-même.
+    fn relate(&mut self, sheet: &Document) -> Command {
+        let [a, b] = [(); 2].map(|()| self.plug(sheet).device);
+        Command::Relate {
+            a,
+            b,
+            kind: [RelationKind::Vpn, RelationKind::Storage][self.roll(2)],
+            name: ["", "SQL"][self.roll(2)].to_owned(),
+        }
+    }
+
+    fn relation(&mut self, document: &Document) -> Command {
+        let own = document.relations().get(self.roll(document.relations().len()));
+        Command::SetRelation {
+            relation: own.map_or(id("absente"), |own| own.id.clone()),
+            setting: match self.roll(4) {
+                0 => RelationSetting::Turned,
+                1 => RelationSetting::Kind(RelationKind::Wifi),
+                2 => RelationSetting::Status([Status::Planned, Status::Active][self.roll(2)]),
+                _ => RelationSetting::Name(["", "Sauvegarde"][self.roll(2)].to_owned()),
+            },
+        }
+    }
+
     fn command(&mut self, document: &Document, sheet: &Document, here: usize) -> Command {
         let objects = self.objects(document, sheet);
         let count = document.page_count();
         // Parfois une page de trop.
         let page = self.roll(count * 8 + 1) / 8;
-        match self.roll(21) {
+        match self.roll(25) {
             0..=2 => Command::Move {
                 objects,
                 by: self.place(),
@@ -92,6 +119,8 @@ impl Dice {
                 from: here,
                 on: (self.roll(5) > 0).then_some(page),
             }),
+            20..=22 => self.relate(sheet),
+            23 => self.relation(document),
             _ => Command::Pages(PageCommand::Erase { objects }),
         }
     }

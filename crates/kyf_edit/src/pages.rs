@@ -137,7 +137,9 @@ pub fn plan_on(
             add::room(document, &[(Counted::Presences, 1)])?;
             Ok(arrived(here, crate::plan(document, command, ids)?))
         }
-        Command::Connect { .. } => Ok(arrived(here, crate::plan(document, command, ids)?)),
+        Command::Connect { .. } | Command::Relate { .. } => {
+            Ok(arrived(here, crate::plan(document, command, ids)?))
+        }
         Command::Delete { objects } => {
             let chosen = crate::chosen(document, objects)?;
             Ok(leave(document, page, &chosen))
@@ -391,6 +393,26 @@ fn lifted(document: &Document, page: usize, moved: &Transaction) -> Transaction 
             }
         }
     }
+    let bent = moved.patch.relations.iter();
+    let bent: HashMap<&ObjectId, &Relation> = bent
+        .filter_map(|change| change.after.as_ref())
+        .map(|(_, own)| (&own.id, own))
+        .collect();
+    for (rank, relation) in document.relations().iter().enumerate() {
+        // Sa place d'avant y est déjà : elle ne fait que bouger.
+        let Some(here) = bent.get(&relation.id) else {
+            continue;
+        };
+        let after = entry(&mut edit.relations, rank, relation);
+        if is_own(document, relation.page.as_ref(), page) {
+            after.waypoints.clone_from(&here.waypoints);
+            continue;
+        }
+        let id = document.pages().get(page).map(|page| &page.id);
+        if let Some(course) = after.elsewhere.iter_mut().find(|own| Some(&own.page) == id) {
+            course.waypoints.clone_from(&here.waypoints);
+        }
+    }
     Transaction {
         patch: edit.finish(),
         report: moved.report.clone(),
@@ -512,7 +534,7 @@ fn leave(document: &Document, page: usize, chosen: &HashSet<&ObjectId>) -> Trans
             gone.insert(&device.id);
         }
     }
-    // Ce qui n'est pas un équipement est un câble.
+    // Ce qui n'est pas un équipement est un câble, ou une relation.
     gone.extend(chosen.iter().copied().filter(|id| document.rank(id).is_none()));
     let mut done = delete::plan(document, &gone);
     add_to(&mut done.patch.devices, devices);

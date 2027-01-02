@@ -875,8 +875,9 @@ fn along(route: &[Position], to: Position) -> f64 {
 }
 
 /// Les données que kyfTopo écrit pour se relire, les mêmes que dans draw.io.
-const OURS: [&str; 11] = [
-    "type", "nom", "ip", "support", "portA", "portB", "vlanA", "vlanB", "debit", "vlan", "couleur",
+const OURS: [&str; 13] = [
+    "type", "nom", "ip", "support", "portA", "portB", "vlanA", "vlanB", "debit", "vlan", "couleur", "genre",
+    "statut",
 ];
 
 /// Les décors que kyfTopo écrit.

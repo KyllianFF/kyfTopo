@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(crate) mod plan;
 pub(crate) mod random;
+pub(crate) mod relations;
 pub(crate) mod secrets;
 pub(crate) mod sheets;
 
@@ -441,7 +442,14 @@ pub(crate) fn check_read(
         drawio::Reason::ShortenedRoute,
         drawio::Reason::UnnamedDevice,
     ];
+    let arcs = kyf_layout::layout(document).write(document, &kyf_layout::Texts::of(document));
+    let arcs = arcs.scene.relations.len();
+    assert_eq!(page.report.count(drawio::Reason::Relation), arcs, "{name}");
     for note in page.report.notes() {
+        // Ses données se citent avec elle.
+        if arcs > 0 && [drawio::Reason::Relation, drawio::Reason::Properties].contains(&note.reason) {
+            continue;
+        }
         let is_odd = note.reason == drawio::Reason::CableText && note.count == odd;
         assert!(is_odd || sure.contains(&note.reason), "{name} : {note:?}");
     }
@@ -477,8 +485,11 @@ fn check_diagram(name: &str, diagram: roxmltree::Node) {
     let mut ends = Vec::new();
     for (rank, node) in root.children().filter(roxmltree::Node::is_element).enumerate() {
         let (id, cell) = if node.has_tag_name("mxCell") {
-            assert!(rank < 2, "seuls la racine et le calque n'ont pas de données");
-            (node.attribute("id").unwrap(), node)
+            // Le calque des relations, s'il y en a, vient avant celui du reste.
+            let id = node.attribute("id").unwrap();
+            let is_first = rank < 2 || known.contains_key("relations") && id == "1";
+            assert!(is_first, "seuls la racine et les calques n'ont pas de données");
+            (id, node)
         } else {
             assert!(node.has_tag_name("object") && node.attribute("label").is_some());
             let cell = node.first_element_child().unwrap();
@@ -494,7 +505,7 @@ fn check_diagram(name: &str, diagram: roxmltree::Node) {
         }
         let is_edge = cell.attribute("edge") == Some("1");
         assert!(known.insert(id, is_edge).is_none(), "{name}, {id} en double");
-        if rank < 2 {
+        if node.has_tag_name("mxCell") {
             continue;
         }
         assert!(is_edge != (cell.attribute("vertex") == Some("1")));

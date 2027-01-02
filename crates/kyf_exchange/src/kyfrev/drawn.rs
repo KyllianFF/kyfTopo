@@ -21,10 +21,8 @@ pub struct Drawn {
     pub notes: Vec<bool>,
 }
 
-type Listed = Loose<List<Loose<RawDrawn>>>;
-
 /// Combien d'objets a cette liste. Illisible, elle compte pour un.
-pub fn count(list: &Listed) -> usize {
+pub fn count<T>(list: &Loose<List<T>>) -> usize {
     match list {
         Loose::Missing => 0,
         Loose::Wrong => 1,

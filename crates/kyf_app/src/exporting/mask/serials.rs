@@ -1,6 +1,6 @@
 //! Masquer les numéros de série et d'inventaire.
 //!
-//! Un numéro ne se remplace que dans son champ, dans les descriptions et dans les notes, entier : ailleurs, le même texte est un nom, un lieu ou un
+//! Un numéro ne se remplace que dans son champ, dans les descriptions, les notes et le nom d'une relation, entier : ailleurs, le même texte est un nom, un lieu ou un
 //! modèle. Il s'y annonce, comme un numéro trop court, ou qui peut être une année. À partir de quatre signes, il s'annonce aussi collé à
 //! un autre mot ou à un autre numéro. Un morceau de date, lui, ne dit rien de personne.
 
@@ -15,7 +15,7 @@ use std::ops::Range;
 /// Ce que l'on fait des numéros dans un texte.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Reading {
-    /// Ils se remplacent : c'est une description ou une note.
+    /// Ils se remplacent : c'est une description, une note ou le nom d'une relation.
     Replaced,
     /// Ils s'annoncent.
     #[default]
@@ -100,6 +100,11 @@ impl Serials {
 }
 
 impl Mask {
+    /// Le nom d'une relation, valeurs remplacées, numéros compris.
+    pub fn relation(&mut self, name: &str) -> String {
+        self.replacing(|own| own.text(name))
+    }
+
     /// Masque aussi les numéros de ce schéma, ceux des membres d'une pile compris. Un numéro qui est aussi un nom ou une adresse que l'on
     /// masque garde leur remplaçant : un même texte n'en a qu'un.
     #[must_use]

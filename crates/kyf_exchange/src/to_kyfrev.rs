@@ -6,13 +6,14 @@
 
 mod file;
 
+use crate::kyfrev::RELATIONS;
 use crate::to_drawio::medium_word;
 use file::{File, Number};
 use kyf_model::{
     Aggregate, Area, AreaKind, AreaShape, CableShape, Criticality, Device, DeviceDetails, DeviceSize,
     Document, End, Interface, Lacp, Landing, LineStyle, Link, MAX_COORDINATE, MAX_DETAIL, MAX_LONG_DETAIL,
-    MAX_SHORT_TEXT, Member, Note, NoteKind, ObjectId, PortKind, PortMode, PortNature, PortRole, PortVlans,
-    Position, Status, USAGES, View, Vlan, VlanLabels, one_line,
+    MAX_RELATION_NAME, MAX_SHORT_TEXT, Member, Note, NoteKind, ObjectId, PortKind, PortMode, PortNature,
+    PortRole, PortVlans, Position, Relation, Status, USAGES, View, Vlan, VlanLabels, one_line,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -43,8 +44,10 @@ impl fmt::Debug for Export {
 /// Une sorte de contenu que le fichier de kyfRev ne porte pas, ou pas telle quelle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Left {
-    /// Une relation entre deux équipements.
+    /// Une relation d'un équipement vers lui-même, ou d'une sorte dont le mot de kyfRev n'est pas connu.
     Relation,
+    /// Un tracé de relation, sur une autre page que la première où elle se dessine.
+    RelationRoute,
     /// Un groupe d'objets, qui se choisissent ensemble.
     Grouping,
     /// Une forme, une flèche ou une image.
@@ -256,6 +259,17 @@ pub fn has_note(note: &Note) -> bool {
     shape(note.kind).is_some() && !is_empty(note)
 }
 
+/// Vrai si cette relation s'y écrit.
+pub fn has_relation(relation: &Relation) -> bool {
+    genre(relation).is_some()
+}
+
+/// Le mot de kyfRev. `None` s'il n'est pas connu, ou si rien ne la dessinerait.
+fn genre(relation: &Relation) -> Option<&'static str> {
+    let own = RELATIONS.iter().find(|(_, kind)| *kind == relation.kind);
+    own.filter(|_| relation.a != relation.b).map(|(word, _)| *word)
+}
+
 /// La forme d'une note. `None` : un dessin, que ce format ne porte pas.
 fn shape(kind: NoteKind) -> Option<&'static str> {
     match kind {
@@ -340,7 +354,6 @@ impl<'d> Writer<'d> {
 
     fn file(&mut self) -> File {
         let document = self.document;
-        self.leave(Left::Relation, document.relations().len());
         self.leave(Left::IgnoredPoint, document.ignored().len());
         let groups = document.devices().iter().map(|device| &device.group);
         let groups = groups.chain(document.areas().iter().map(|area| &area.group));
@@ -371,7 +384,11 @@ impl<'d> Writer<'d> {
                 .iter()
                 .filter_map(|link| self.link(link))
                 .collect(),
-            relations: [],
+            relations: document
+                .relations()
+                .iter()
+                .filter_map(|own| self.relation(own))
+                .collect(),
             vlans: document.vlans().iter().map(|vlan| self.vlan(vlan)).collect(),
             agregats: document
                 .aggregates()
@@ -548,6 +565,37 @@ impl<'d> Writer<'d> {
             adresses,
             shared: port.shared,
         }
+    }
+
+    fn relation(&mut self, own: &Relation) -> Option<file::Relation> {
+        let Some(genre) = genre(own) else {
+            self.leave(Left::Relation, 1);
+            return None;
+        };
+        // Un fichier de kyfRev ne dit pas à quelle page sont ses points : ceux d'une autre que la première passeraient sur celle-là.
+        let document = self.document;
+        let pages = [&own.a, &own.b].map(|id| {
+            let device = document.device(id);
+            device.map_or_else(HashSet::new, |device| {
+                document.pages_of(device).collect::<HashSet<_>>()
+            })
+        });
+        let [a, b] = pages;
+        let first = a.intersection(&b).min().copied();
+        let is_first = first.is_none_or(|first| document.page_rank(own.page.as_ref()) == Some(first));
+        let others = own.elsewhere.len() + usize::from(!is_first && !own.waypoints.is_empty());
+        self.leave(Left::RelationRoute, others);
+        let points: &[Position] = if is_first { &own.waypoints } else { &[] };
+        Some(file::Relation {
+            id: id(&own.id),
+            genre,
+            de: id(&own.a),
+            vers: id(&own.b),
+            nom: self.lengths.bounded(one_line(&own.name), MAX_RELATION_NAME),
+            statut: status(own.status),
+            proprietes: file::Properties::default(),
+            points: points.iter().copied().map(place).collect(),
+        })
     }
 
     fn link(&mut self, link: &Link) -> Option<file::Link> {

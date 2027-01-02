@@ -10,7 +10,7 @@ use kyf_layout::tiers::{self, Fault, Flaws, Written};
 use kyf_layout::{Hints, Labels, Layout, Shortcuts, Texts};
 use kyf_model::{DeviceSize, Document, ObjectId, fold};
 use kyf_scene::{Item, Scene, Shape};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -259,6 +259,8 @@ pub struct Draft {
     pub(crate) memory: Arc<Hints>,
     /// Le VLAN à suivre.
     pub(crate) following: Option<Arc<Passing>>,
+    /// Les relations d'une sorte inconnue : voir [`Texts::newer`].
+    pub(crate) newer: Arc<HashSet<ObjectId>>,
 }
 
 impl Draft {
@@ -288,6 +290,7 @@ impl Draft {
     fn drawn(self, layout: Layout) -> Plan {
         let texts = Texts {
             signs: self.following.as_ref().map(|own| Arc::clone(own.signs())),
+            newer: Arc::clone(&self.newer),
             ..Texts::of(&self.document)
         };
         let mut plan = Plan::drawn(self.version, self.document, &texts, layout);

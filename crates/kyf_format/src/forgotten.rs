@@ -145,6 +145,14 @@ impl Kept {
         all
     }
 
+    /// La sorte inconnue de cette relation, si elle en a une : le document la lit comme une dépendance. Choisir celle-ci la remplace sans
+    /// changer le document.
+    pub fn unknown_relation(&self, relation: &ObjectId) -> Forgotten {
+        let mut all = Forgotten::default();
+        self.note(&Owner::of(relation), &[("kind", true)], &mut all);
+        all
+    }
+
     fn device_words(&self, before: &Device, after: &Device, all: &mut Forgotten) {
         let mut owner = Owner::of(&before.id);
         self.note(&owner, &[("size", before.size != after.size)], all);

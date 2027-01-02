@@ -18,7 +18,7 @@ pub mod legend;
 pub mod page_texts;
 pub mod plan;
 pub mod presenting;
-mod relations;
+pub mod relations;
 pub mod review;
 pub mod samples;
 pub mod session;

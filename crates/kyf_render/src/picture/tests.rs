@@ -27,6 +27,7 @@ fn scene(far: f64) -> Scene {
             Item::path("a".into(), path, stroke),
             Item::label("b".into(), label),
         ],
+        ..Scene::default()
     }
 }
 
@@ -174,6 +175,7 @@ fn trop_grand_ou_arrete_ne_reserve_rien() {
     };
     let tall = Scene {
         items: scene.items.iter().map(turned).collect(),
+        ..Scene::default()
     };
     let ink = picture(&tall, Ground::Plan).ink(&never).unwrap();
     assert!(matches!(ink.png(1.0, &stops), Err(RenderError::Stopped)));
@@ -191,7 +193,17 @@ fn turned(item: &Item) -> Item {
 
 #[test]
 fn un_plan_vide_n_a_pas_d_image() {
-    assert!(Picture::new(&Scene { items: Vec::new() }, Theme::Dark, Ground::Plan).is_none());
+    assert!(
+        Picture::new(
+            &Scene {
+                items: Vec::new(),
+                ..Scene::default()
+            },
+            Theme::Dark,
+            Ground::Plan
+        )
+        .is_none()
+    );
 }
 
 #[test]

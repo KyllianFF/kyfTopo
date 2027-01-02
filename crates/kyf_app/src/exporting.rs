@@ -20,7 +20,7 @@ use crate::files::{self, Folders, Saving, Unfinished, Version};
 use crate::session::Session;
 use kyf_exchange::to_drawio::{Loss, Place, WriteError};
 use kyf_exchange::to_kyfrev;
-use kyf_format::{Access, FormatError, Kept};
+use kyf_format::{FormatError, Kept};
 use kyf_layout::Hints;
 use kyf_model::{Document, ModelError, VlanId};
 use kyf_scene::theme::Theme;
@@ -286,8 +286,13 @@ impl Drop for Making {
 
 /// Une copie masquée, ses étiquettes placées d'après leurs nouveaux textes, qui suit ce VLAN. Par où il passe se relit sur elle : ses
 /// étiquettes nomment des équipements. `whole` : le même schéma masqué, avec toutes ses pages ; un VLAN d'une autre page se suit aussi.
-fn redrawn(document: &Document, memory: &Hints, whole: &Document, following: Option<VlanId>) -> Session {
-    let mut own = Session::reopened(document.clone(), memory, Kept::default(), Access::Write);
+fn redrawn(
+    (document, whole): (&Document, &Document),
+    memory: &Hints,
+    following: Option<VlanId>,
+    saving: &Saving,
+) -> Session {
+    let mut own = Session::copied(document.clone(), memory, saving);
     own.follow_in(whole, following);
     if let Some(draft) = own.draft() {
         own.receive(draft.compute());
@@ -389,9 +394,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                 } else {
                     saving.copied().map_err(unmade)?
                 };
-                // GARDE : verrouillé sans être plus récent, il n'a peut-être rien d'inconnu.
-                let is_newer = saving.kept.is_locked() && saving.not_yet.is_none();
-                let has_more = is_newer || saving.kept.has_unknown();
+                let has_more = saving.kept.is_locked() || saving.kept.has_unknown();
                 let has_images = original.notes().iter().any(|note| note.image.is_some());
                 (
                     bytes,
@@ -414,7 +417,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                 }
                 let is_whole =
                     is_field && wish.hidden.addresses || place == Place::DeviceName && wish.hidden.names;
-                if !is_whole {
+                if place == Place::RelationName {
+                    mask.relation(text);
+                } else if !is_whole {
                     mask.text(text);
                 }
             }
@@ -424,6 +429,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             has_numbers = report.shown.numbers > 0;
             let mut more = told::missing(&drawn.sources, report.shown.voices > 0);
             more.extend(crate::relations::left_out(&drawn.sources));
+            more.extend(crate::relations::unseen(drawn.unseen));
             // Le document la dit non précisée : ce qui écrit ne peut pas la compter.
             let newer = drawn.count_aggregates(|group| !saving.kept.unknown_negotiation(group).is_empty());
             more.extend(texts::newer_negotiations(newer));
@@ -434,29 +440,35 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         }
         Format::Svg | Format::Png => {
             // Les étiquettes se placent d'après leur texte masqué : leur largeur ne dit rien du vrai.
-            let own = redrawn(&document, &saving.memory, &entire, wish.following);
+            let own = redrawn((&document, &entire), &saving.memory, wish.following, saving);
             mask.forget();
             let all = ((&**whole, &**original), &own, &*saving.memory);
             let drawn = picture::draw(all, (&wish, &apart), sight, (&mut mask, &mut probe), stops)?;
             session = Some(own);
             let told = drawn.told;
+            let unseen = told.unseen();
             named_apart = told.apart;
             (addresses, names) = (told.addresses(), told.names());
             (has_numbers, places) = (told.has_numbers, told.places);
             (shot, warns) = (Some(drawn.shot), drawn.warns);
             closer = (told.has_ports, told.has_speeds);
-            (drawn.bytes, drawn.changes)
+            let mut all = drawn.changes;
+            all.extend(crate::relations::unseen(unseen));
+            (drawn.bytes, all)
         }
         Format::Pdf => {
             mask.forget();
             let printed = sheets::print(saving, (whole, &document), &wish, (&mut mask, &mut probe), stops)?;
             let told = printed.told;
+            let unseen = told.unseen();
             named_apart = told.apart;
             (addresses, names) = (told.addresses(), told.names());
             (has_numbers, places) = (told.has_numbers, told.places);
             (album, said) = (Some(Arc::new(printed.album)), Some(printed.stays));
             closer = (told.has_ports, told.has_speeds);
-            (printed.bytes, texts::lacking(told.waiting, told.cut))
+            let mut all = texts::lacking(told.waiting, told.cut);
+            all.extend(crate::relations::unseen(unseen));
+            (printed.bytes, all)
         }
         Format::Csv => {
             mask.forget();
@@ -547,7 +559,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let session = session.unwrap_or_else(|| {
         // L'aperçu montre la page que l'on regarde, ou la première de celles qui sortent.
         let sheet = Arc::unwrap_or_clone(entire.on_page(page));
-        Session::reopened(sheet, &saving.drawing(page), Kept::default(), Access::Write)
+        Session::copied(sheet, &saving.drawing(page), saving)
     });
     Ok(Made {
         wish,
