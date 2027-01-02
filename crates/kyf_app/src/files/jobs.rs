@@ -186,6 +186,8 @@ pub enum Failure {
     Taken(Work),
     /// Ses versions suivent encore un fichier retrouvé : on ne sait pas ce qui partirait, et rien n'est retiré.
     Moving,
+    /// Le disque n'a pas encore fini avec ce fichier, dont tout le travail est enregistré : rien n'est retiré.
+    Late,
     /// Un défaut du programme, arrêté avant de gêner les autres schémas.
     Crash,
 }
@@ -200,6 +202,7 @@ impl Failure {
             Self::Unsure => "APP-003",
             Self::Taken(_) => "APP-004",
             Self::Moving => "APP-005",
+            Self::Late => "APP-006",
         }
     }
 
@@ -215,7 +218,7 @@ impl Failure {
     pub(crate) fn is_doubtful(&self) -> bool {
         match self {
             Self::Storage(error) => matches!(error.step, Step::Replace | Step::Verify),
-            Self::Format(_) | Self::Unsure | Self::Taken(_) | Self::Moving => false,
+            Self::Format(_) | Self::Unsure | Self::Taken(_) | Self::Moving | Self::Late => false,
             Self::Crash => true,
         }
     }

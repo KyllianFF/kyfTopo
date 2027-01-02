@@ -286,7 +286,13 @@ impl Tabs {
             let work = open.unwrap_or_else(Work::start);
             match then {
                 Then::Recycle if is_blocked => {
-                    self.say(work, Notice::NotRecycled(shown_name(&path), open.is_some()));
+                    // Le disque peut tarder sans rien devoir : un contrôle sans réponse, une copie qui s'efface encore.
+                    let notice = if self.has_unsaved(&path) {
+                        Notice::NotRecycled(shown_name(&path), open.is_some())
+                    } else {
+                        Notice::NotRemoved(shown_name(&path), Failure::Late)
+                    };
+                    self.say(work, notice);
                 }
                 Then::Recycle => {
                     let away = self.set_away(&path, now);
