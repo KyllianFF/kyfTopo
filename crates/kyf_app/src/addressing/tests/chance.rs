@@ -147,8 +147,32 @@ fn au_hasard_aucune_adresse_ne_se_perd() {
     }
 }
 
-/// Un champ d'adresse, bien ou mal écrit, et toutes les adresses que l'on y lit.
-fn field(dice: &mut Dice, is_six: bool) -> (String, Vec<u32>) {
+/// Ce qui se lit dans un texte : des adresses, et des blocs, par leur première adresse et leurs bits libres.
+type Read = (Vec<u32>, Vec<(u32, u32)>);
+
+/// Un texte, bien ou mal écrit, et tout ce que l'on y lit. `is_field` : dans un champ d'adresse, « 10.0.0.0/25 » bien écrit n'est pas un
+/// bloc.
+fn field(dice: &mut Dice, is_six: bool, is_field: bool) -> (String, Read) {
+    let (text, all) = written(dice, is_six);
+    // Un bloc se reconnaît à son masque : le seul du texte, et rien d'autre que lui.
+    let block = text.split(' ').find_map(|word| {
+        let (own, free) = word.trim_end_matches(',').split_once('/')?;
+        let most: u32 = if is_six { 128 } else { 32 };
+        let free = most.checked_sub(free.parse().ok()?)?;
+        let own = (key(own.parse().ok()?).1 & 255) as u32;
+        (free > 1 && own >> free << free == own).then_some((own, free))
+    });
+    let is_alone = is_field && !text.contains(' ');
+    (text, (all, block.filter(|_| !is_alone).into_iter().collect()))
+}
+
+/// Un signe de suite, au hasard.
+fn joint(dice: &mut Dice) -> &'static str {
+    let all = ["-", " - ", "–", " – ", " à ", "à", " to ", "..", " … ", " au "];
+    all[dice.draw(all.len() as u32) as usize]
+}
+
+fn written(dice: &mut Dice, is_six: bool) -> (String, Vec<u32>) {
     let (a, b) = (dice.draw(256), dice.draw(256));
     let [one, two] = [a, b].map(|own| text(is_six, own));
     let most = if is_six { 128 } else { 32 };
@@ -158,7 +182,15 @@ fn field(dice: &mut Dice, is_six: bool) -> (String, Vec<u32>) {
         format!("{one}:443")
     };
     let single = |text: String| (text, vec![a]);
-    match dice.draw(14) {
+    let short = |own: u32| {
+        if is_six {
+            format!("{own:x}")
+        } else {
+            own.to_string()
+        }
+    };
+    let between = |a: u32, b: u32| (a.min(b)..=a.max(b)).collect::<Vec<u32>>();
+    match dice.draw(22) {
         0 => single(one),
         1 | 2 => single(format!("{one}/{}", most - dice.draw(9))),
         3 => single(format!("{one} (VIP)")),
@@ -168,10 +200,25 @@ fn field(dice: &mut Dice, is_six: bool) -> (String, Vec<u32>) {
         7 => single(port),
         8 => single(format!("http://{one}/")),
         9 => single(format!("{}%eth0", one.to_uppercase())),
-        10 => (
-            format!("{one}-{two}"),
-            if a <= b { (a..=b).collect() } else { vec![a, b] },
-        ),
+        10 | 14 => (format!("{one}{}{two}", joint(dice)), between(a, b)),
+        // Après une espace, « de » serait un mot.
+        15 if is_six => (format!("{one}-{}", short(b)), between(a, b)),
+        15 => (format!("{one}{}{}", joint(dice), short(b)), between(a, b)),
+        16 => {
+            let c = dice.draw(256);
+            let start = text(is_six, 0);
+            let start = &start[..start.len() - 1];
+            let text = format!("{start}[{},{}-{}]", short(a), short(b), short(c));
+            (text, [vec![a], between(b, c)].concat())
+        }
+        17 => (format!("{one}/{two}"), vec![a, b]),
+        18 if !is_six => (format!("{one}, .{b}"), vec![a, b]),
+        18 | 19 => (format!("{one},{}", short(b)), vec![a, b]),
+        20 => {
+            let free = dice.draw(8);
+            let own = a >> free << free;
+            (format!("DHCP {}/{}", text(is_six, own), most - free), vec![own])
+        }
         11 => ("DHCP".to_owned(), Vec::new()),
         12 if !is_six => single(format!("010.000.000.{a:03}")),
         12 => single(format!("2001:0db8:0:0:0:0:0:{a:04x} ?")),
@@ -186,33 +233,34 @@ fn au_hasard_ce_qui_est_ecrit_quelque_part_n_est_jamais_libre() {
     for round in 0..500 {
         let is_six = round % 2 == 1;
         let most = if is_six { 128 } else { 32 };
-        let mut seen = vec![false; 256];
-        let mut draw = |dice: &mut Dice| {
-            let (text, all) = field(dice, is_six);
+        let (mut seen, mut blocks) = (vec![false; 256], Vec::new());
+        let mut draw = |dice: &mut Dice, is_field: bool| {
+            let (text, (all, inside)) = field(dice, is_six, is_field);
             all.iter().for_each(|own| seen[*own as usize] = true);
+            blocks.extend(inside);
             text
         };
         let mut devices = Vec::new();
         for rank in 0..dice.draw(9) {
-            let mut own = pc(&format!("PC-{rank}"), &draw(&mut dice));
-            own = with_port(own, "eth0", PortNature::Physical, &draw(&mut dice));
+            let mut own = pc(&format!("PC-{rank}"), &draw(&mut dice, true));
+            own = with_port(own, "eth0", PortNature::Physical, &draw(&mut dice, true));
             own.interfaces[0].details = kyf_model::noted(PortDetails {
-                more_addresses: vec![draw(&mut dice)],
+                more_addresses: vec![draw(&mut dice, true)],
                 ..PortDetails::default()
             });
             own.details = kyf_model::noted(DeviceDetails {
                 gateway: if dice.draw(3) == 0 {
-                    draw(&mut dice)
+                    draw(&mut dice, false)
                 } else {
                     String::new()
                 },
                 dns: if dice.draw(4) == 0 {
-                    draw(&mut dice)
+                    draw(&mut dice, false)
                 } else {
                     String::new()
                 },
                 notes: if dice.draw(4) == 0 {
-                    draw(&mut dice)
+                    draw(&mut dice, false)
                 } else {
                     String::new()
                 },
@@ -234,7 +282,7 @@ fn au_hasard_ce_qui_est_ecrit_quelque_part_n_est_jamais_libre() {
             );
             one.id = id(&format!("v{rank}"));
             if dice.draw(4) == 0 {
-                one.name = draw(&mut dice);
+                one.name = draw(&mut dice, false);
             }
             vlans.push(one);
         }
@@ -254,7 +302,14 @@ fn au_hasard_ce_qui_est_ecrit_quelque_part_n_est_jamais_libre() {
             let range = held.min_by_key(|(first, last)| last - first);
             let is_usable =
                 range.is_some_and(|(first, last)| last - first <= 1 || at != first && (is_six || at != last));
-            let expected = is_usable && !seen[at as usize];
+            // Un bloc plus petit que la plage retient toutes les siennes.
+            let is_blocked = blocks.iter().any(|(own, free)| {
+                let (from, to) = (*own, own + (1 << free) - 1);
+                let is_inside =
+                    |(first, last): (u32, u32)| first <= from && to <= last && to - from < last - first;
+                (from..=to).contains(&at) && range.is_some_and(is_inside)
+            });
+            let expected = is_usable && !seen[at as usize] && !is_blocked;
             let address = ip(&text(is_six, at));
             let holds = |range: &&Range| {
                 let mut gaps = range.content.gaps.iter();

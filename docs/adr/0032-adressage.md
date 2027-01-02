@@ -10,7 +10,17 @@
 
 **Rien ne s'énumère.** Une plage est un intervalle, et les trous se lisent entre les adresses prises, triées. Un /8 ou un /64 coûte autant qu'un /30. Au-delà d'un million, en IPv6, le nombre exact n'aide plus : « plus d'un million ».
 
-**Une adresse qui apparaît quelque part n'est jamais dite libre.** Dans un champ d'adresse mal écrit (« 10.0.10.1 (VIP) », « 10.0.10.1/33 », deux adresses à la suite), ou dans une passerelle, elle est tenue pour prise, et le champ s'annonce. Une adresse que son masque donne pour un réseau ou une diffusion, mais qui est au milieu de la plage déclarée, aussi. Ailleurs (un nom, une description, un DNS, une note, un sous-réseau écrit « 10.0.10.1/24 »), elle ne compte pas comme prise, mais elle est « À vérifier » : elle n'est ni proposée, ni comptée dans les libres, et la recherche dit où elle est écrite. La lecture est celle du masque des exports : mieux vaut en lire une de trop. « 10.0.10.100-10.0.10.200 » retient toute la suite, si elle tient dans un même /24 ; sinon, ses deux bouts seulement.
+**Une adresse qui apparaît quelque part n'est jamais dite libre.** Dans un champ d'adresse mal écrit (« 10.0.10.1 (VIP) », « 10.0.10.1/33 », deux adresses à la suite), ou dans une passerelle, elle est tenue pour prise, et le champ s'annonce. Une adresse que son masque donne pour un réseau ou une diffusion, mais qui est au milieu de la plage déclarée, aussi. Ailleurs (un nom, une description, un DNS, une note, un sous-réseau écrit « 10.0.10.1/24 »), elle ne compte pas comme prise, mais elle est « À vérifier » : elle n'est ni proposée, ni comptée dans les libres, et la recherche dit où elle est écrite. Les écritures d'une adresse sont celles du masque des exports : mieux vaut en lire une de trop.
+
+**Une suite, une liste, un bloc.** Ils se lisent dans tous les textes, sur une même ligne.
+
+- « 10.0.10.1 - 10.0.10.10 », avec « – », « à », « au », « to », « .. » ou « … », espaces ou non, et « 10.0.10.1 - 10 » : rien de toute la suite ne se propose. Dans un champ d'adresse, ses deux bouts sont pris, et le milieu est « À vérifier ». Sur plusieurs plages, « 10.0.10.200 - 10.0.11.50 », elle se borne à chacune.
+- Une suite a 1 024 adresses au plus, et reste dans un seul réseau privé (10/8, 172.16/12 ou 192.168/16), ou toute publique ; en IPv6, dans un même /64. Sinon, « VPN 10.0.10.1 - 192.168.1.1 » ou « 10.0.10.1 - 10.0.20.1 » sont les deux bouts d'un lien : ils sont retenus, et rien entre.
+- « 10.0.10.5 - 250 Go » : après une espace, un nombre suivi d'une unité ou d'un mot n'est pas une fin d'adresse. Collé, « 10.0.10.100-150 réservées », il en est une.
+- « 10.0.10.1/10.0.10.2 », « 10.0.10.1, .2 », « 10.0.10.1,2 », « 10.0.10.[1-5] » : chacune compte.
+- « DHCP 10.0.10.128/25 » : le bloc ne se propose pas dans une plage plus grande, et il n'est pas pris. « LAN 10.0.10.0/24 » n'est que le nom de la plage : elle reste libre. Deux blocs joints, « 10.0.10.0/24 - 10.0.20.0/24 », sont un lien, pas une suite.
+
+**La limite.** Ce que l'on ne comprend pas à côté d'une adresse (un mot, un signe inconnu) ne fait pas deviner une suite. Seules les adresses écrites sont retenues, la ligne s'affiche « À vérifier », et la réserve à côté de « Prochaine libre » couvre le reste.
 
 **Une seule vérité.** Les doublons sont ceux de la Revue, calculés par le même code, avec les mêmes exceptions : paires en haute disponibilité, adresses virtuelles, clusters. L'adressage n'en trouve aucun de son côté. Une adresse secondaire y compte autant que la première.
 
