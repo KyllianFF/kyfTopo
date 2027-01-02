@@ -669,6 +669,7 @@ pub struct Button<'a> {
     soft: bool,
     size: f32,
     badge: Option<&'a str>,
+    is_old: bool,
     lit: bool,
     at_start: bool,
     why: Option<&'a str>,
@@ -703,6 +704,7 @@ impl<'a> Button<'a> {
             soft: false,
             size: TEXT,
             badge: None,
+            is_old: false,
             lit: false,
             at_start: false,
             why: None,
@@ -880,6 +882,12 @@ impl<'a> Button<'a> {
     /// Un nombre, en clair sur un carré d'encre, après son texte.
     pub fn badge(mut self, badge: Option<&'a str>) -> Self {
         self.badge = badge;
+        self
+    }
+
+    /// Ce nombre n'est plus sûr : il reste à sa place, en gris, sans son carré plein.
+    pub fn old_badge(mut self, is_old: bool) -> Self {
+        self.is_old = is_old;
         self
     }
 
@@ -1082,8 +1090,15 @@ impl<'a> Button<'a> {
             } else {
                 (palette.ink, palette.on_ink)
             };
-            painter.rect_filled(place, corner, ground);
-            painter.galley(place.center() - badge.size() / 2.0, badge, sign);
+            let at = place.center() - badge.size() / 2.0;
+            if self.is_old && self.enabled {
+                let grey = if is_contrast && lit { ink } else { palette.second };
+                painter.rect_stroke(place, corner, Stroke::new(1.0, grey), StrokeKind::Inside);
+                painter.galley(at, badge, grey);
+            } else {
+                painter.rect_filled(place, corner, ground);
+                painter.galley(at, badge, sign);
+            }
             left = place.right() + INNER_GAP;
         }
         if let Some(key) = key {

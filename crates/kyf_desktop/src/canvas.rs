@@ -185,16 +185,16 @@ impl Canvas {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::CLICK | Sense::DRAG);
         response.widget_info(|| {
             let document = session.sheet();
-            WidgetInfo::labeled(
-                accesskit::Role::Canvas,
-                true,
-                format!(
-                    "Plan : {}, {} équipements, {} câbles",
-                    document.title(),
+            let title = document.title();
+            let said = match session.neighbours() {
+                Some(near) => format!("Plan : {title}. {}", near.spoken()),
+                None => format!(
+                    "Plan : {title}, {} équipements, {} câbles",
                     document.devices().len(),
                     document.links().len()
                 ),
-            )
+            };
+            WidgetInfo::labeled(accesskit::Role::Canvas, true, said)
         });
         ui.ctx().accesskit_node_builder(response.id, |node| {
             // Une « image » de toute la place qui se clique prendrait les clics demandés à ce qui est posé dessus. Les équipements, eux,
@@ -834,7 +834,7 @@ impl Canvas {
             // Rien ne vient du plan que ses étiquettes : le reste est dans la couche vivante, sans elles.
             let area = kyf_scene::Rect::from_points(Point::default(), session.size());
             let is_near = |item: &&Item| {
-                let place = item.painted(&view);
+                let place = item.painted(&view).filter(|_| !session.hides(&item.object));
                 place.is_some_and(|place| place.intersects(&area.expand(f64::from(RELIEF))))
             };
             let of = |item: &Item| plan.target(&item.object);
@@ -891,7 +891,7 @@ impl Canvas {
         }
         painted += session.late_frames().len() + session.late_notes().len();
         // De trop loin pour lire une alerte, son triangle dit au moins où elle est.
-        for item in plan.halts() {
+        for item in plan.halts().filter(|item| !session.hides(&item.object)) {
             let id = ObjectId::new(&*item.object);
             if let kyf_scene::Shape::Label(label) = &item.shape
                 && session.live().is_none_or(|live| !live.touches(&id))

@@ -270,9 +270,9 @@ pub enum Action {
     Settings,
     /// Montrer le plan seul, en plein écran. À la fenêtre.
     Present,
-    /// Ne montrer qu'un équipement et ses voisins, ou revenir à tout le plan. À la fenêtre.
-    Near,
-    /// Montrer la légende, ou la retirer. À la fenêtre.
+    /// Montrer le voisinage de l'équipement choisi, ou revenir à toute la page : la fenêtre s'en charge.
+    Neighbours,
+    /// Ouvrir ou fermer la légende : la fenêtre s'en charge.
     Legend,
     /// Mener le clavier à la partie suivante de la fenêtre. À la fenêtre, et depuis un champ aussi.
     NextRegion,
@@ -667,7 +667,7 @@ pub const ALL: &[Shortcut] = &[
         repeats: false,
     },
     Shortcut {
-        action: Action::Near,
+        action: Action::Neighbours,
         chords: &[sign('n')],
         name: "Voisinage",
         tip: "Voisinage (N)",
@@ -852,7 +852,7 @@ mod tests {
         assert_eq!(action(Mods::SHIFT, Key::Char('+')), Some(Action::ZoomIn));
         assert_eq!(action(Mods::NONE, Key::Char('z')), Some(Action::Area));
         assert_eq!(action(Mods::NONE, Key::Char('t')), Some(Action::Text));
-        assert_eq!(action(Mods::NONE, Key::Char('n')), Some(Action::Near));
+        assert_eq!(action(Mods::NONE, Key::Char('n')), Some(Action::Neighbours));
         assert_eq!(action(Mods::SHIFT, Key::Char('L')), Some(Action::Legend));
         assert_eq!(action(Mods::NONE, Key::Char('x')), None);
     }

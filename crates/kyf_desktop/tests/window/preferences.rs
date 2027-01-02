@@ -275,6 +275,8 @@ fn la_grille_et_l_aimantation_se_voient_sur_le_plan() {
         (by.x * zoom, by.x / 10.0)
     };
     let (_, steps) = moved(&mut window);
+    // Le nombre de la Revue est déjà là : il ne compte pas dans ce qui change.
+    rest(&mut window);
     assert!((steps - steps.round()).abs() < 1e-6, "{steps}");
     window.event(Event::PointerGone);
     settle(&mut window);

@@ -193,6 +193,7 @@ impl App {
             Ok(report) => page_texts::erased(&report, self.session().version()),
             Err(refused) => return self.refuse(&refused, ctx),
         };
+        let notice = self.session().with_unseen(notice);
         notice.into_iter().for_each(|notice| self.say(notice));
         ctx.request_repaint();
     }

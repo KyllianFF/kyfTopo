@@ -305,10 +305,12 @@ impl Session {
         if all.is_empty() || plan.following().is_some() {
             return;
         }
-        if self.seen != plan.version() {
+        if self.seen != plan.version() || self.near.is_some() {
             self.related.gone = self.gone(all);
         }
         self.related.kinds = self.kinds(all);
+        // Ce qu'un voisinage cache ne prend la place d'aucun mot.
+        let all: Vec<&Relation> = all.iter().filter(|own| self.shows_arc(own)).collect();
         let zoom = self.view.zoom;
         let labels = self.revealed.items.iter();
         let mut taken: Vec<Rect> = labels
@@ -321,7 +323,7 @@ impl Session {
         let words = |own: &&Relation| own.word.as_ref().is_some_and(|word| word.shows(zoom));
         let zone = |own: &Relation| own.word.as_ref().map(|word| word.area(zoom));
         if is_all && !taken.is_empty() {
-            let covered = all.iter().filter(words).filter(|own| {
+            let covered = all.iter().copied().filter(words).filter(|own| {
                 let zone = zone(own);
                 zone.is_some_and(|zone| taken.iter().any(|taken| taken.intersects(&zone)))
             });
@@ -330,9 +332,8 @@ impl Session {
         if self.chosen.devices.is_empty() && self.chosen.relations.is_empty() {
             return;
         }
-        let strong = all
-            .iter()
-            .filter(|own| self.is_strong(own) || self.is_picked(own));
+        let strong = all.iter().copied();
+        let strong = strong.filter(|own| self.is_strong(own) || self.is_picked(own));
         let mut strong: Vec<Relation> = strong.cloned().collect();
         let around = strong
             .iter()
@@ -340,7 +341,7 @@ impl Session {
             .reduce(|all, one| all.union(&one));
         let Some(around) = around else { return };
         if is_all {
-            let others = all.iter().filter(words);
+            let others = all.iter().copied().filter(words);
             let others = others.filter(|own| !self.is_strong(own) && !self.is_picked(own));
             let others = others.filter_map(zone);
             taken.extend(others.filter(|zone| zone.intersects(&around)));
@@ -393,12 +394,16 @@ impl Session {
         kinds
     }
 
-    /// Les arcs du plan dont une relation n'est plus là, par leur première.
+    /// Les arcs du plan dont une relation n'est plus là, et ceux qu'un voisinage cache, par leur première.
     fn gone(&self, all: &[Relation]) -> HashSet<usize> {
         let own: HashSet<&ObjectId> = self.sheet.relations().iter().map(|own| &own.id).collect();
         let shown = self.plan.document().relations();
         let is_gone = |rank: &usize| shown.get(*rank).is_none_or(|was| !own.contains(&was.id));
-        let gone = all.iter().filter(|own| own.relations.iter().any(is_gone));
+        let is_old = self.seen != self.plan.version();
+        let gone = all.iter().filter(|own| {
+            let is_gone = is_old && own.relations.iter().any(is_gone);
+            is_gone || !self.shows_arc(own)
+        });
         gone.filter_map(|own| own.relations.first().copied()).collect()
     }
 
@@ -409,7 +414,13 @@ impl Session {
             .chosen
             .device()
             .or_else(|| self.near_end())
-            .filter(|_| !is_hidden && self.document.page_count() > 1);
+            .filter(|_| !is_hidden && self.document.page_count() > 1)
+            .filter(|rank| {
+                // D'un voisinage, seul l'équipement du centre montre ce qui mène ailleurs.
+                let device = self.plan.document().devices().get(*rank);
+                let centre = self.neighbours().map(|near| &near.centre);
+                centre.is_none_or(|centre| device.is_some_and(|device| device.id == *centre))
+            });
         let device =
             chosen.and_then(|rank| Some((rank, self.plan.document().devices().get(rank)?.id.clone())));
         let Some((rank, id)) = device else {

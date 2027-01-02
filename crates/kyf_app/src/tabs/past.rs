@@ -305,6 +305,8 @@ impl Tabs {
             Ok(found) => {
                 let (mut session, secrecy) = *found;
                 session.look_like(tab.session());
+                // Une version se regarde en entier.
+                session.leave_near();
                 tab.viewed = Some(Box::new(session));
                 (history.seen, history.secrecy) = (Some(id), secrecy);
             }

@@ -42,7 +42,7 @@ const NAME: (f32, f32) = (130.0, 24.0);
 /// Entre la pastille et le nom.
 const AFTER: f32 = 6.0;
 
-/// « Voisinage » : ce qu'il faut en savoir ici. Il se calcule ailleurs : voir `App::near`.
+/// « Voisinage » : ce qu'il faut en savoir ici.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Near {
     /// Il est enfoncé.
@@ -112,6 +112,8 @@ struct Wanted {
     /// Une page de plus se demande.
     adds: bool,
     said: Option<f32>,
+    /// Celle de « Voisinage », qui passe devant. Elle ne plie rien : allumer ne déplace pas son bouton, et un second clic l'éteint.
+    near_said: Option<f32>,
     arrange: (f32, f32),
     /// Celle du bouton de la vue, et la plus petite.
     view: (f32, f32),
@@ -216,7 +218,13 @@ fn lay(width: f32, wanted: &Wanted) -> Laid {
             *page += left.min(wanted.alone.0 - *page).max(0.0);
         }
     }
-    let [left, right] = parts;
+    let [mut left, right] = parts;
+    if let Some(said) = wanted.near_said {
+        left.retain(|(part, _)| *part != Part::Said);
+        let said = said + 2.0 * AROUND;
+        let free = room - left.iter().chain(&right).map(|(_, width)| width).sum::<f32>();
+        left.extend((said <= free).then_some((Part::Said, said)));
+    }
     let mut all = Vec::new();
     let mut at = SIDE;
     for (part, width) in left {
@@ -240,12 +248,13 @@ fn lay(width: f32, wanted: &Wanted) -> Laid {
 pub fn show(ui: &Ui, palette: &Palette, pages: &mut Pages, see: &See<'_>) -> Vec<Ask> {
     let session = see.session;
     let passing = session.following();
-    let (said, is_uneven) = match (&see.near.said, passing) {
-        (Some(near), _) => (Some(near.clone()), false),
-        (None, Some(own)) => (Some(sentence(own)), own.is_uneven()),
-        (None, None) => (None, false),
-    };
-    let sign = if is_uneven { GLYPH + AFTER } else { 0.0 };
+    // Sa largeur, même si « Voisinage » passe devant : rien ne bouge quand il s'allume.
+    let followed = passing.map(|own| {
+        let sign = if own.is_uneven() { GLYPH + AFTER } else { 0.0 };
+        (sentence(own), sign)
+    });
+    let breadth = |(said, sign): &(String, f32)| sign + wide(ui, said, SMALL);
+    let near_said = see.near.said.clone().map(|said| (said, 0.0));
     let count = session.document().page_count();
     let all: Vec<Tab> = (0..count)
         .map(|page| Tab::new(ui, session, page, false))
@@ -264,7 +273,8 @@ pub fn show(ui: &Ui, palette: &Palette, pages: &mut Pages, see: &See<'_>) -> Vec
         pages: all.iter().map(|tab| tab.widths().0).collect(),
         alone: alone.widths(),
         adds: session.changes(),
-        said: said.as_ref().map(|said| sign + wide(ui, said, SMALL)),
+        said: followed.as_ref().map(breadth),
+        near_said: near_said.as_ref().map(breadth),
         arrange: (whole.0, short.0),
         view: view.widths(),
         follows: passing.is_some(),
@@ -275,6 +285,7 @@ pub fn show(ui: &Ui, palette: &Palette, pages: &mut Pages, see: &See<'_>) -> Vec
     let row = ui.max_rect().with_min_y(ui.max_rect().bottom() - FOOTER);
     let laid = lay(row.width(), &wanted);
     pages.adds = laid.fold == Fold::Most;
+    let said = near_said.or(followed);
     let place = |own: &Range<f32>| {
         let center = row.top() + 0.5 + FOOTER / 2.0;
         let y = center - TOUCH.0 / 2.0..=center + TOUCH.0 / 2.0;
@@ -311,21 +322,22 @@ pub fn show(ui: &Ui, palette: &Palette, pages: &mut Pages, see: &See<'_>) -> Vec
                 see,
                 passing,
                 fold: laid.fold,
+                is_told: laid.parts.iter().any(|(part, _)| *part == Part::Said),
                 asks: &mut asks,
             };
             for (part, own) in &laid.parts {
                 match part {
                     Part::Page(_) => {}
                     Part::Said => {
-                        let Some(text) = &said else { continue };
+                        let Some((text, sign)) = &said else { continue };
                         let place = place(own);
                         let label = ui.interact(place, Id::unique("Phrase du pied"), Sense::hover());
                         label.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
                         let mut at = place.min + vec2(AROUND, 0.0);
-                        if is_uneven {
+                        if *sign > 0.0 {
                             let middle = pos2(at.x + GLYPH / 2.0, place.center().y);
                             Glyph::Warning.paint_in(ui.painter(), middle, 14.0, palette.ink);
-                            at.x += sign;
+                            at.x += *sign;
                         }
                         let room = vec2(place.right() - at.x, place.height());
                         written(ui, text, regular(SMALL), palette.second, at, room);
@@ -358,6 +370,8 @@ struct Foot<'a, 'b> {
     see: &'a See<'a>,
     passing: Option<&'a Passing>,
     fold: Fold,
+    /// La phrase se montre.
+    is_told: bool,
     asks: &'b mut Vec<Ask>,
 }
 
@@ -428,6 +442,12 @@ impl Foot<'_, '_> {
             Part::Near => {
                 let own = self.see.near;
                 let button = near(has_word(Fold::Said)).held(own.is_on);
+                // Sans la place de la phrase, sa bulle la dit.
+                let said = own.said.as_deref().filter(|_| !self.is_told);
+                let button = match said {
+                    Some(said) => button.tip(said),
+                    None => button,
+                };
                 let why = own.why.as_deref().filter(|_| !own.is_on);
                 let button = match why {
                     Some(why) => button.because(ui, why),
@@ -589,7 +609,7 @@ fn menu((name, glyph): (&'static str, Glyph), has_word: bool) -> Button<'static>
 
 /// « Voisinage ».
 fn near(has_word: bool) -> Button<'static> {
-    let line = shortcuts::of(Action::Near);
+    let line = shortcuts::of(Action::Neighbours);
     let (name, hint) = line.map_or(("", ""), |line| (line.name, line.tip));
     let own = if has_word {
         button(name)
@@ -617,7 +637,8 @@ mod tests {
             pages: vec![110.0; pages],
             alone: (150.0, 105.0),
             adds: true,
-            said: (follows || is_near).then_some(150.0),
+            said: follows.then_some(70.0),
+            near_said: is_near.then_some(190.0),
             arrange: (132.0, 48.0),
             view: if follows { (210.0, 82.0) } else { (94.0, 94.0) },
             follows,
@@ -632,7 +653,7 @@ mod tests {
     fn chacun_a_sa_place_a_toutes_les_largeurs() {
         for width in 470..=3440 {
             for pages in [1, 2, 4, 30] {
-                for (follows, is_near) in [(false, false), (true, false), (true, true)] {
+                for (follows, is_near) in [(false, false), (false, true), (true, false), (true, true)] {
                     let laid = lay(width as f32, &wanted(pages, follows, is_near));
                     let what = format!("{width} px, {pages} pages, VLAN {follows} : {laid:?}");
                     let all = &laid.parts;
@@ -641,6 +662,12 @@ mod tests {
                         all.windows(2).all(|pair| pair[0].1.end <= pair[1].1.start + 0.01),
                         "{what}"
                     );
+                    // « Voisinage » ne bouge pas quand il s'allume.
+                    let near = |is_near| {
+                        let laid = lay(width as f32, &wanted(pages, follows, is_near));
+                        laid.parts.into_iter().find(|(part, _)| *part == Part::Near)
+                    };
+                    assert_eq!(near(false), near(true), "{what}");
                     let (last, place) = all.last().unwrap();
                     assert_eq!((*last, place.end), (Part::Fit, width as f32 - SIDE), "{what}");
                     let has = |part| all.iter().any(|(own, _)| *own == part);

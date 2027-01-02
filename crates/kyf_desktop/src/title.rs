@@ -5,6 +5,7 @@
 //! `native` la transmet. Le fond, le signe et les boutons de la fenêtre sont dans `kyf_ui::title`.
 
 use crate::bar::{self, drop_down};
+use crate::review::Points;
 use crate::search::{self, Search};
 use crate::strip::{self, CLICKS, Drawn, HEIGHT, MARK, Others, Strip, WIDTH, arrange, cell, needed};
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
@@ -15,7 +16,7 @@ use eframe::egui::{
 };
 use kyf_app::bar_texts as texts;
 use kyf_app::details::READ_ONLY;
-use kyf_app::review::texts::NAME as REVIEW;
+use kyf_app::review::texts::{self as words, NAME as REVIEW};
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::tidy;
@@ -79,7 +80,7 @@ pub struct Plan<'a> {
     /// La revue est ouverte.
     pub reviews: bool,
     /// Les points à vérifier. `None` : pas encore su.
-    pub points: Option<usize>,
+    pub points: Option<Points>,
     /// Un aperçu attend sa réponse : rien d'autre que la fenêtre ne répond.
     pub is_still: bool,
 }
@@ -656,9 +657,15 @@ impl Title {
                 press(ui, button, Ask::Bar(bar::Ask::Addressing));
             }
             Tool::Review => {
-                let (spoken, hint) = (texts::spoken_review(plan.points), texts::review_tip(plan.points));
-                let badge = texts::badge(plan.points);
+                let sure = plan
+                    .points
+                    .filter(|points| points.is_sure)
+                    .map(|points| points.count);
+                let old = plan.points.filter(|points| !points.is_sure);
+                let hint = old.map_or_else(|| words::tip(sure), |old| words::old_tip(old.count));
+                let (spoken, badge) = (words::button(sure), badge(plan.points));
                 let button = review(&spoken, fold < Fold::Field).badge(badge.as_deref());
+                let button = button.old_badge(old.is_some());
                 let button = button.tip(&hint).lit(plan.reviews).expands(plan.reviews);
                 let response = press(ui, button, Ask::Bar(bar::Ask::Review));
                 if self.enters.take_if(|own| *own == Enter::Review).is_some() {
@@ -852,6 +859,11 @@ fn addresses(has_word: bool) -> Button<'static> {
     worded(texts::ADDRESSES, Glyph::Grid, has_word).tip(texts::ADDRESSES_TIP)
 }
 
+/// Le nombre de « Revue », sûr ou non.
+fn badge(points: Option<Points>) -> Option<String> {
+    points.and_then(|points| words::badge(points.count))
+}
+
 fn review(spoken: &str, has_word: bool) -> Button<'_> {
     if has_word {
         Button::text(spoken, Look::Bare).with(Glyph::Shield).shows(REVIEW)
@@ -871,7 +883,7 @@ fn present(has_word: bool) -> Button<'static> {
 }
 
 fn sizes(ui: &Ui, plan: &Plan<'_>) -> Sizes {
-    let badge = texts::badge(plan.points);
+    let badge = badge(plan.points);
     let review = |has_word| review("", has_word).badge(badge.as_deref()).needs(ui).ceil();
     Sizes {
         addresses: addresses(true).needs(ui).ceil(),

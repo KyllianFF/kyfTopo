@@ -114,7 +114,7 @@ impl Session {
         if let Target::Area(rank) = target {
             let id = shown.areas().get(rank).map(|area| &area.id);
             return id
-                .filter(|id| self.area(id).is_some())
+                .filter(|id| self.area(id).is_some() && !self.is_fixed(target))
                 .cloned()
                 .into_iter()
                 .collect();
@@ -123,7 +123,7 @@ impl Session {
             // Sans parcourir la page : un lecteur d'écran le demande pour chaque note, à chaque image.
             let id = shown.notes().get(rank).map(|note| &note.id);
             return id
-                .filter(|id| self.note(id).is_some())
+                .filter(|id| self.note(id).is_some() && !self.hides(id.as_str()))
                 .cloned()
                 .into_iter()
                 .collect();
@@ -141,6 +141,7 @@ impl Session {
     /// Les équipements dont le centre est dans cette zone du plan, dans l'ordre du document.
     pub fn devices_in(&self, area: &Rect) -> Vec<ObjectId> {
         let devices = self.sheet.devices().iter();
+        let devices = devices.filter(|device| !self.hides(device.id.as_str()));
         let inside = devices.filter(|device| area.contains(Point::new(device.position.x, device.position.y)));
         inside.map(|device| device.id.clone()).collect()
     }
@@ -191,7 +192,8 @@ impl Session {
 
 impl Session {
     /// Ceux de ces objets qui touchent cette page, chacun une fois, dans l'ordre donné : ses équipements, ses zones, ses notes dessinées, et
-    /// tout câble ou toute relation dont un bout au moins y est. Une note que rien ne montre s'effacerait sans que personne le voie.
+    /// tout câble ou toute relation dont un bout au moins y est. Une note que rien ne montre s'effacerait sans que personne le voie ; ce que
+    /// cache un voisinage, de même, et ce qu'emporterait une zone que l'on y voit.
     pub(super) fn existing(&self, ids: impl IntoIterator<Item = ObjectId>) -> Vec<ObjectId> {
         let is_here = |id: &ObjectId| self.sheet.rank(id).is_some();
         let mut seen = HashSet::new();
@@ -221,6 +223,9 @@ impl Session {
                 }
             }
             known.retain(|id| !seen.contains(id));
+        }
+        if let Some(near) = self.neighbours() {
+            known.retain(|id| !near.refuses(id.as_str()));
         }
         known
     }

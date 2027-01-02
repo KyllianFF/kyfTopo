@@ -6,8 +6,8 @@ use super::follow::view_name;
 use super::modify::{at, click, focused};
 use super::page_list::{four, open_list, page_tabs};
 use super::ports::key;
+use super::review::{planche, put};
 use super::*;
-use kyf_app::bar_texts::NOT_YET;
 use kyf_app::model::VlanId;
 use kyf_app::tidy::BUSY;
 
@@ -445,19 +445,136 @@ fn letters(window: &mut Window, text: &str) {
     super::add::letters(window, text);
 }
 
-/// « Voisinage » attend d'être construit : grisé, il dit pourquoi, et N le dit aussi.
+fn chooses(window: &mut Window, names: &[&str]) {
+    let all: Vec<_> = names.iter().map(|name| super::ports::id(window, name)).collect();
+    window.state_mut().session_mut().select_only(all);
+    window.run();
+}
+
+/// Le bouton « Voisinage » : sa place, s'il répond, et s'il est enfoncé.
+fn near_button(window: &Window) -> (egui::Rect, bool, bool) {
+    let node = find(window, Role::Button, "Voisinage").unwrap();
+    let own = node.accesskit_node();
+    let is_on = own.toggled() == Some(egui::accesskit::Toggled::True);
+    (node.rect(), !own.is_disabled(), is_on)
+}
+
+/// Grisé, « Voisinage » dit pourquoi. Il s'allume et s'éteint sans bouger sous la souris, à toutes les tailles, un VLAN suivi ou non.
 #[test]
-fn voisinage_attend_et_le_dit() {
+fn voisinage_s_allume_et_s_eteint_au_meme_endroit() {
     for size in SIZES {
+        for vlan in [None, Some(30)] {
+            let what = format!("{size:?} {vlan:?}");
+            let mut window = ours(size);
+            let vlan = vlan.and_then(VlanId::new);
+            window.state_mut().session_mut().follow(vlan);
+            for (names, why) in [
+                (&[][..], "Choisissez d'abord un équipement."),
+                (&["SW-Core", "FW-1"][..], "Choisissez un seul équipement."),
+            ] {
+                chooses(&mut window, names);
+                let (_, answers, is_on) = near_button(&window);
+                assert!(!answers && !is_on, "{what}");
+                let said = described(&window, "Voisinage");
+                assert!(said.is_some_and(|said| said.contains(why)), "{what}");
+            }
+            chooses(&mut window, &["SW-Core"]);
+            let (place, answers, is_on) = near_button(&window);
+            assert!(answers && !is_on, "{what}");
+            for turned in [true, false] {
+                click(&mut window, place.center(), Modifiers::NONE);
+                settle(&mut window);
+                assert_eq!(near_button(&window), (place, true, turned), "{what}");
+                assert_eq!(window.state().session().neighbours().is_some(), turned, "{what}");
+                assert_eq!(
+                    window.state().session().following().is_some(),
+                    vlan.is_some(),
+                    "{what}"
+                );
+            }
+            // Rien de choisi : enfoncé, il répond encore.
+            letters(&mut window, "n");
+            chooses(&mut window, &[]);
+            assert_eq!(near_button(&window), (place, true, true), "{what}");
+        }
+    }
+}
+
+/// La phrase de « Voisinage » passe devant celle du VLAN. Sans sa place, la bulle du bouton la dit.
+#[test]
+fn la_phrase_du_voisinage_passe_devant_celle_du_vlan() {
+    for (size, vlan) in SIZES
+        .into_iter()
+        .flat_map(|size| [None, VlanId::new(30)].map(|own| (size, own)))
+    {
         let mut window = ours(size);
-        let all = inside(&window, FOOT);
-        let own = all.iter().find(|(_, name, ..)| name == "Voisinage");
-        assert!(!own.unwrap().2, "{size:?}");
-        let why = described(&window, "Voisinage");
-        assert!(why.is_some_and(|why| why.contains(NOT_YET)), "{size:?}");
+        window.state_mut().session_mut().follow(vlan);
+        chooses(&mut window, &["SW-Core"]);
         letters(&mut window, "n");
         window.run();
-        assert!(window.query_all_by_label(NOT_YET).next().is_some(), "{size:?}");
+        settle(&mut window);
+        let wanted = window.state().session().neighbours().unwrap().line();
+        let foot = area(&window, FOOT);
+        let all = window.query_all_by_role(Role::Label);
+        let all = all.filter(|node| foot.contains(node.rect().center()));
+        let said: Vec<String> = all.filter_map(|node| node.accesskit_node().value()).collect();
+        assert!(said.iter().all(|text| *text == wanted), "{size:?} {said:?}");
+        // Un VLAN suivi prend déjà, à 1280, la place qu'il lui faudrait.
+        let least = if vlan.is_some() { 3440.0 } else { 1280.0 };
+        assert!(size[0] < least || said.len() == 1, "{size:?} {said:?}");
+        if said.is_empty() {
+            let (place, ..) = near_button(&window);
+            window.hover_at(place.center());
+            window.run_steps(60);
+            assert!(window.query_by_label(&wanted).is_some(), "{size:?}");
+        }
+    }
+}
+
+/// Le nombre de « Revue », lu comme à jour. `None` : il n'en dit pas.
+fn told(window: &Window) -> Option<String> {
+    let all = inside(window, TITLE_BAR);
+    let mut all = all.into_iter().map(|(_, name, ..)| name);
+    all.find_map(|name| Some(name.strip_prefix("Revue, ")?.to_owned()))
+}
+
+/// Le nombre de la Revue : rien tant qu'il n'est pas su. Après un changement, l'ancien n'est plus dit comme à jour, et rien ne bouge.
+#[test]
+fn un_nombre_perime_ne_se_dit_pas_a_jour() {
+    for size in [[620.0, 540.0], [1280.0, 800.0]] {
+        let mut window = ours(size);
+        put(&mut window, planche());
+        assert_eq!(told(&window), None, "{size:?}");
+        rest(&mut window);
+        let points = window.state().review().points().unwrap();
+        assert!(points.count > 0);
+        let wanted = kyf_app::review::texts::counted(points.count);
+        assert_eq!(told(&window), Some(wanted.clone()), "{size:?}");
+        let place = |window: &Window| {
+            let mut all = window.query_all_by_role(Role::Button);
+            let own = all.find(|node| {
+                let name = node.accesskit_node().label().unwrap_or_default();
+                name.starts_with("Revue")
+            });
+            own.unwrap().rect()
+        };
+        let before = place(&window);
+        let device = window.state().session().document().devices()[0].id.clone();
+        let moved = kyf_app::Command::Move {
+            objects: vec![device],
+            by: kyf_app::model::Position { x: 8.0, y: 0.0 },
+        };
+        window.state_mut().session_mut().play(&moved).unwrap();
+        window.run_steps(2);
+        assert!(!window.state().review().points().unwrap().is_sure);
+        assert_eq!(told(&window), None, "{size:?}");
+        assert_eq!(place(&window), before, "{size:?}");
+        window.hover_at(before.center());
+        window.run_steps(40);
+        let old = kyf_app::review::texts::old_tip(points.count);
+        assert!(window.query_by_label(&old).is_some(), "{size:?}");
+        rest(&mut window);
+        assert_eq!(told(&window), Some(wanted), "{size:?}");
     }
 }
 
@@ -644,7 +761,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 9] = [
+        let scenes: [(&str, Act); 17] = [
             ("1-pages", |_| {}),
             ("2-vlan-tiroir", |window| {
                 follow(window, 30);
@@ -684,6 +801,51 @@ mod images {
                     window.step();
                 }
             }),
+            ("10-voisinage", |window| {
+                rest(window);
+                near(window, "SW-Core");
+            }),
+            ("11-voisinage-grise", |window| {
+                let place = window.get_by_label("Voisinage").rect().center();
+                window.hover_at(place);
+                window.run_steps(60);
+            }),
+            ("12-voisinage-legende", |window| {
+                near(window, "SW-Core");
+                typed(window, "l");
+            }),
+            ("13-voisinage-vlan-tiroir", |window| {
+                follow(window, 30);
+                near(window, "SW-Core");
+                window.key_press_modifiers(Modifiers::ALT, Key::Enter);
+                window.run();
+            }),
+            ("14-revue-0", |window| {
+                put(window, doubled(0));
+                rest(window);
+            }),
+            ("14-revue-7", |window| {
+                put(window, doubled(7));
+                rest(window);
+            }),
+            ("15-revue-120", |window| {
+                put(window, doubled(120));
+                rest(window);
+                let name = review_name(window, Role::Button);
+                let place = name.map(|name| window.get_by_label(&name).rect().center());
+                place.into_iter().for_each(|place| window.hover_at(place));
+                window.run_steps(60);
+            }),
+            ("16-revue-perime", |window| {
+                window.state_mut().review_with(slow);
+                put(window, doubled(7));
+                rest(window);
+                let session = window.state_mut().session_mut();
+                let device = session.document().devices()[0].id.clone();
+                let by = kyf_app::model::Position { x: 8.0, y: 0.0 };
+                let objects = vec![device];
+                session.play(&kyf_app::Command::Move { objects, by }).unwrap();
+            }),
         ];
         let only = std::env::var("KYFTOPO_SCENE").unwrap_or_default();
         for (theme, tone) in [
@@ -721,6 +883,40 @@ mod images {
         let vlan = kyf_app::model::VlanId::new(vlan);
         window.state_mut().session_mut().follow(vlan);
         window.run();
+    }
+
+    fn near(window: &mut Window, name: &str) {
+        chooses(window, &[name]);
+        typed(window, "n");
+        window.run();
+        settle(window);
+    }
+
+    /// Le premier se fait ; celui d'après le déplacement n'arrive pas pendant l'image.
+    fn slow(document: &std::sync::Arc<kyf_app::model::Document>) -> kyf_app::review::Review {
+        if document.devices()[0].position.x != -1200.0 {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        kyf_app::review::review(document)
+    }
+
+    /// Des postes sans câble, et autant d'adresses en double.
+    fn doubled(points: usize) -> kyf_app::model::Document {
+        use kyf_app::model::{Device, Document, Interface, ObjectId, Position};
+        let mut devices = Vec::new();
+        for rank in 0..(2 * points).max(1) {
+            let (column, row) = ((rank % 24) as f64, (rank / 24) as f64);
+            let at = Position {
+                x: column * 160.0 - 1200.0,
+                y: row * 160.0,
+            };
+            let mut device = Device::new(ObjectId::new(format!("d{rank}")), "pc", format!("PC-{rank}"), at);
+            let mut port = Interface::new(ObjectId::new(format!("p{rank}")), "eth0");
+            port.address = Some(format!("10.9.{}.1/24", rank / 2));
+            device.interfaces.push(port);
+            devices.push(device);
+        }
+        Document::new("Essai", devices, Vec::new()).unwrap()
     }
 
     fn open_drawer(window: &mut Window) {

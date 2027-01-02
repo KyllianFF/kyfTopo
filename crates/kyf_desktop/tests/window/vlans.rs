@@ -441,7 +441,10 @@ fn une_declaration_en_cours_se_garde_ou_se_dit_perdue() {
         ("la croix", |window| {
             press(window, Role::Button, "Fermer les VLAN du schéma")
         }),
-        ("la revue", |window| press(window, Role::Button, "Revue")),
+        ("la revue", |window| {
+            let name = review_name(window, Role::Button).unwrap();
+            press(window, Role::Button, &name);
+        }),
         ("les propriétés", |window| {
             click(window, egui::pos2(300.0, 420.0), Modifiers::NONE);
             click_on(window, "SW-Core");

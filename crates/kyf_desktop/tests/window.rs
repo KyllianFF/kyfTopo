@@ -131,6 +131,12 @@ mod modify;
 mod names;
 #[path = "window/natural.rs"]
 mod natural;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/neighbours.rs"]
+mod neighbours;
 #[path = "window/network.rs"]
 mod network;
 #[allow(
@@ -385,6 +391,32 @@ fn start_model(window: &mut Window, sample: Sample) {
     window.run();
 }
 
+/// Ce que dit « Revue », dans l'en-tête ou le menu : son nom, et le nombre de points s'il est su. `None` : ce rôle ne le dit pas.
+fn review_name(window: &Window, role: Role) -> Option<String> {
+    let all = window.query_all_by_role(role);
+    let mut all = all.filter_map(|node| node.accesskit_node().label());
+    all.find(|name| name == "Revue" || name.starts_with("Revue, "))
+}
+
+/// Attend que le nombre de la Revue soit su : il se compte une seconde après le dernier changement, et réveille la fenêtre.
+fn rest(window: &mut Window) {
+    let start = Instant::now();
+    while !window
+        .state()
+        .review()
+        .points()
+        .is_some_and(|points| points.is_sure)
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "le nombre n'arrive pas"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        window.step();
+    }
+    window.run();
+}
+
 fn window(sample: Sample) -> Window {
     build(builder(Theme::Light, [900.0, 700.0], 1.0), sample)
 }
@@ -630,6 +662,7 @@ fn chaque_bouton_et_chaque_equipement_a_un_nom() {
 fn rien_ne_se_redessine_au_repos() {
     for sample in [Sample::Siege, Sample::Generated(500)] {
         let mut window = window(sample);
+        rest(&mut window);
         for closer in [true, true, false] {
             window.state_mut().session_mut().zoom_step(closer);
             settle(&mut window);
@@ -1145,6 +1178,7 @@ fn frames(window: &Window) -> Vec<(String, egui::Color32, egui::Color32, egui::C
 #[test]
 fn survoler_un_vlan_garde_son_cable_et_palit_les_autres_etiquettes() {
     let mut window = around_core(true, 1.0);
+    rest(&mut window);
     let before = frames(&window);
     assert_eq!(before.len(), 11);
     let plan = theme::background(&window.ctx);
@@ -1189,6 +1223,7 @@ fn survoler_un_vlan_garde_son_cable_et_palit_les_autres_etiquettes() {
 #[test]
 fn le_survol_ecrit_ce_qui_attend_puis_l_enleve() {
     let mut window = window(Sample::Generated(500));
+    rest(&mut window);
     animate(&mut window);
     // Un équipement dont le survol révèle des étiquettes.
     let mut found = None;
@@ -1545,6 +1580,7 @@ fn delay(window: &Window) -> Duration {
 #[test]
 fn survoler_souleve_l_icone_et_palit_le_reste() {
     let mut window = around_core(true, 1.0);
+    rest(&mut window);
     let (rest, letters) = (pictures(&window), names(&window));
     let place = rest
         .iter()

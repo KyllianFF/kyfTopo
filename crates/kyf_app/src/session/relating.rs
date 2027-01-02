@@ -46,6 +46,7 @@ impl Session {
     pub fn arrive_at_relation(&mut self, id: &ObjectId, insets: super::Insets) {
         let Some(own) = self.relation(id) else { return };
         let ends = [own.a.clone(), own.b.clone()];
+        self.uncover([id]);
         self.select_only([id.clone()]);
         self.move_keyboard(id);
         let view = self.view_of(&ends, insets);
@@ -56,6 +57,7 @@ impl Session {
     pub fn arrive_at_cable(&mut self, id: &ObjectId, insets: super::Insets) {
         let Some(own) = self.link(id) else { return };
         let ends = [own.a.device.clone(), own.b.device.clone()];
+        self.uncover([id]);
         self.select_only([id.clone()]);
         self.move_keyboard(id);
         let view = self.view_of(&ends, insets);
@@ -143,7 +145,7 @@ impl Session {
             Relations::Chosen => self.is_strong(arc),
             Relations::Hidden => false,
         };
-        self.plan.following().is_none() && (is_seen || self.is_picked(arc))
+        self.plan.following().is_none() && self.shows_arc(arc) && (is_seen || self.is_picked(arc))
     }
 
     /// La place d'un arc à l'écran, avec son mot : là où il se voit, déplacement compris.

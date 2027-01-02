@@ -1264,7 +1264,7 @@ impl App {
         let now = self.open.now(ui.ctx());
         self.files.looks = self.looks(now);
         let saved = self.file_state(ui.ctx()).file;
-        let (points, types) = (self.review_points(), self.is_typing());
+        let (points, types) = (self.review.points(), self.is_typing());
         let open = &self.open;
         let bubble = |tab: &Tab| {
             let line = open.dated(|clock| file_texts::line(tab, now, clock));

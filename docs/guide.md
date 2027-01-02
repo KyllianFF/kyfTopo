@@ -10,7 +10,7 @@ kyfTopo dessine des schémas de réseau sous Windows. Il marche sans Internet, e
 - **Sur le plan**, les sept outils : sélection, déplacement, « Ajouter », « Connecter », « Relation », « Zone » et « Texte ».
 - **En bas, la page et la façon de la regarder.** Les pages, « + », « Réorganiser », la vue (« Physique » ou un VLAN), « Voisinage », « Légende », « Affichage », le zoom et « Tout voir ».
 
-Dans une fenêtre étroite, des boutons perdent leur mot. Plus étroite encore, ceux du haut passent dans le menu « kyfTopo », « Légende » dans « Affichage », « Nouvelle page » dans la liste des pages, et le pourcentage ouvre le zoom. « Voisinage » n'est pas encore disponible.
+Dans une fenêtre étroite, des boutons perdent leur mot. Plus étroite encore, ceux du haut passent dans le menu « kyfTopo », « Légende » dans « Affichage », « Nouvelle page » dans la liste des pages, et le pourcentage ouvre le zoom.
 
 `F6` mène du haut au plan, puis au panneau ouvert et au pied.
 
@@ -83,7 +83,9 @@ Plusieurs équipements choisis se règlent ensemble.
 
 **Suivre un VLAN.** La liste « Physique », en bas, contient les VLAN du schéma. Le plan pâlit là où celui que vous choisissez ne passe pas. Son nom prend la place de « Physique », avec deux flèches pour passer au précédent ou au suivant, et une croix pour revenir. Si la place le permet, le pied dit combien de câbles le portent, et combien d'un seul côté.
 
-**Ce que le plan écrit.** L'œil, en bas (« Affichage »), montre « Noms », « Adresses et VLAN » ou « Tout », change la forme des câbles, et montre ou cache les relations. « Légende », à côté (`L`), ouvre la légende. Les ports s'écrivent à partir de 150 %.
+**Voisinage** (`N`). Choisissez un équipement, puis « Voisinage », en bas. Le plan ne montre plus que lui et ceux qu'un câble relie directement à lui sur cette page. Rien ne bouge. « + 4 » à côté d'un voisin compte ses câbles cachés : un clic passe à son voisinage. `N` de nouveau rend la page, au même endroit. Aller à un équipement caché, par la recherche ou la Revue, la rend aussi. Tout se modifie pendant ce temps, et ce que vous ajoutez reste visible. Retirer un voisin retire aussi ses câbles cachés : le message le dit. Une zone se voit, mais ne se choisit pas. Images, PDF et « Présenter » gardent la page entière.
+
+**Ce que le plan écrit.** L'œil, en bas (« Affichage »), montre « Noms », « Adresses et VLAN » ou « Tout », change la forme des câbles, et montre ou cache les relations. « Légende », à côté (`L`), montre ou cache la légende. Les ports s'écrivent à partir de 150 %.
 
 ## Adressage
 
@@ -139,6 +141,8 @@ Une zone suit ses équipements. Si elle devait en couvrir d'autres, elle reste e
 - un équipement dont la panne coupe plusieurs parties du réseau.
 
 « Ignorer » met de côté un point accepté, et « Rétablir » le ramène. Il revient seul si ce qu'il signale change.
+
+Le nombre à côté de « Revue » compte les points de tout le schéma, sans ceux que vous ignorez. Il suit vos changements après une seconde ; en attendant, l'ancien nombre reste, en gris. Au-delà de 99, « 99+ » : la bulle donne le vrai nombre.
 
 **Pour les pannes**, le plan doit contenir l'équipement « Internet », relié au reste. kyfTopo cherche alors les points uniques de panne d'après les câbles de la page affichée. Il ne simule pas une panne, et ne connaît ni spanning tree, ni bascule, ni routage.
 
@@ -246,7 +250,7 @@ La liste complète se cherche dans « Paramètres », « Raccourcis ».
 | `Menu` ou `Maj+F10` | le menu du clic droit |
 | `+` · `-` · `Ctrl+0` · `Ctrl+1` | zoom avant · arrière · 100 % · tout voir |
 | `Ctrl+Page préc.` · `Ctrl+Page suiv.` | page précédente · suivante |
-| `L` | montrer ou cacher la légende |
+| `N` · `L` | voisinage de l'équipement choisi · légende |
 | `F6` · `Maj+F6` | partie suivante · précédente : en-tête, plan, panneau, pied |
 | `P` | présenter |
 | `Ctrl+N` · `Ctrl+O` · `Ctrl+S` · `Ctrl+Maj+S` | nouveau · ouvrir · enregistrer · enregistrer sous |

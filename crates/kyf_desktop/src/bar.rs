@@ -432,7 +432,7 @@ fn press(response: &Response, palette: &Palette, does: Does, state: &State<'_>, 
 }
 
 /// Les lignes du menu de kyfTopo, quand un schéma se voit. `fold` : ce que l'en-tête n'a pas la place de montrer y est aussi. `points` : ceux que
-/// la revue a trouvés.
+/// la revue a trouvés, s'ils sont sûrs.
 pub fn top_menu(
     ui: &mut Ui,
     palette: &Palette,

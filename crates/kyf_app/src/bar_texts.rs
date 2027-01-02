@@ -30,38 +30,6 @@ pub const EXPORT_LINE: &str = "Exporter…";
 pub const ZOOM: &str = "Zoom";
 /// Ce que dit un lecteur d'écran de la page que l'on regarde.
 pub const PAGE_HINT: &str = "Entrée ouvre la liste des pages";
-/// Pourquoi « Voisinage » attend encore.
-pub const NOT_YET: &str = "Pas encore disponible.";
-
-/// Au-delà, le bouton « Revue » n'écrit plus le nombre exact : sa bulle le dit.
-const MOST: usize = 99;
-
-/// Le nombre que porte « Revue ». `None` : rien à vérifier, ou pas encore su.
-pub fn badge(points: Option<usize>) -> Option<String> {
-    let points = points.filter(|points| *points > 0)?;
-    Some(if points > MOST {
-        format!("{MOST}+")
-    } else {
-        points.to_string()
-    })
-}
-
-/// « Revue », ou « Revue, 3 points à vérifier ».
-pub fn spoken_review(points: Option<usize>) -> String {
-    let name = crate::review::texts::NAME;
-    match points.filter(|points| *points > 0) {
-        Some(points) => format!("{name}, {}", crate::review::texts::counted(points)),
-        None => name.to_owned(),
-    }
-}
-
-/// La bulle de « Revue » : le vrai nombre y est toujours.
-pub fn review_tip(points: Option<usize>) -> String {
-    match points.filter(|points| *points > 0) {
-        Some(points) => format!("Revue\u{a0}: {}", crate::review::texts::counted(points)),
-        None => crate::review::texts::TIP.to_owned(),
-    }
-}
 
 /// « 3 points », à droite de la ligne « Revue » du menu.
 pub fn points(points: Option<usize>) -> Option<String> {
@@ -84,17 +52,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn le_nombre_de_la_revue_se_tait_a_zero_et_s_arrete_a_99() {
-        for points in [None, Some(0)] {
-            assert_eq!(badge(points), None);
-            assert_eq!(spoken_review(points), "Revue");
-            assert_eq!(super::points(points), None);
-        }
-        assert_eq!(badge(Some(3)).as_deref(), Some("3"));
-        assert_eq!(badge(Some(99)).as_deref(), Some("99"));
-        assert_eq!(badge(Some(120)).as_deref(), Some("99+"));
-        assert!(review_tip(Some(120)).contains("120 points"));
-        assert_eq!(spoken_review(Some(3)), "Revue, 3 points à vérifier");
-        assert_eq!(super::points(Some(1)).as_deref(), Some("1 point"));
+    fn la_ligne_de_la_revue_se_tait_a_zero() {
+        assert_eq!(points(None), None);
+        assert_eq!(points(Some(0)), None);
+        assert_eq!(points(Some(1)).as_deref(), Some("1 point"));
+        assert_eq!(points(Some(120)).as_deref(), Some("120 points"));
     }
 }

@@ -87,21 +87,21 @@ struct Of {
 
 /// Ce qu'une place couvre.
 #[derive(Clone, Copy, PartialEq)]
-enum Hides {
+pub(crate) enum Hides {
     Text,
     Icon,
     Mark,
 }
 
 /// Ce qui se lit dans la fenêtre, rangé par cases : chercher une place libre ne regarde que ses voisins.
-struct Board {
+pub(crate) struct Board {
     free: Rect,
     columns: usize,
     cells: Vec<Vec<(Rect, Hides)>>,
 }
 
 impl Board {
-    fn new(session: &Session, whole: Rect, free: Rect) -> Self {
+    pub fn new(session: &Session, whole: Rect, free: Rect) -> Self {
         let columns = (free.width().max(0.0) / CELL) as usize + 1;
         let rows = (free.height().max(0.0) / CELL) as usize + 1;
         let mut board = Self {
@@ -128,7 +128,7 @@ impl Board {
         down.flat_map(move |row| across.clone().map(move |column| row * columns + column))
     }
 
-    fn add(&mut self, place: Rect, kind: Hides) {
+    pub fn add(&mut self, place: Rect, kind: Hides) {
         if !place.intersects(self.free) {
             return;
         }
@@ -140,7 +140,7 @@ impl Board {
     }
 
     /// Combien gêne quelque chose posé là. Zéro : rien n'est caché. Un texte ou un numéro caché gêne le plus.
-    fn harm(&self, place: Rect) -> usize {
+    pub fn harm(&self, place: Rect) -> usize {
         let cells = self.near(place).filter_map(|cell| self.cells.get(cell));
         let under = cells.flatten().filter(|(own, _)| own.intersects(place));
         let worst = under
@@ -172,7 +172,7 @@ impl Board {
     }
 }
 
-fn on_window(whole: Rect, min: Point, max: Point) -> Rect {
+pub(crate) fn on_window(whole: Rect, min: Point, max: Point) -> Rect {
     let pos = |point: Point| whole.min + vec2(point.x as f32, point.y as f32);
     Rect::from_min_max(pos(min), pos(max))
 }
@@ -239,7 +239,7 @@ impl Marks {
         let mut pressed = None;
         // Le plan n'écrit rien de si loin : ce sont les seuls noms à lire, et les numéros les évitent.
         let names = if is_far { named } else { &[] };
-        for id in names {
+        for id in names.iter().filter(|id| !session.hides(id.as_str())) {
             name((ui, &painter), id, session, palette, (whole, &mut board));
         }
         let mut taken = Vec::new();

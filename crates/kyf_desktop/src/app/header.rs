@@ -11,7 +11,6 @@ use eframe::egui::{Id, LayerId, Order, Ui};
 use kyf_app::Command;
 use kyf_app::bar_texts as texts;
 use kyf_app::shortcuts::Action;
-use kyf_app::texts::Notice;
 
 /// Les parties de la fenêtre, pour F6 et Maj+F6.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,31 +22,15 @@ enum Region {
 }
 
 impl App {
-    /// BRANCHEMENT du nombre de la Revue : les points non ignorés de tout le schéma. `None` : pas encore su, et il n'y a pas de nombre.
-    pub(super) fn review_points(&self) -> Option<usize> {
-        None
-    }
-
-    /// BRANCHEMENT de « Voisinage » : s'il est enfoncé, pourquoi il ne sert pas, et ce qu'il dit dans le pied.
-    pub(super) fn near(&self) -> Near {
+    /// « Voisinage » dans le pied : s'il est enfoncé, pourquoi il ne sert pas, et ce qu'il dit.
+    fn near_state(&self) -> Near {
+        let session = self.session();
+        let own = session.neighbours();
         Near {
-            why: Some(texts::NOT_YET.to_owned()),
-            ..Near::default()
+            is_on: own.is_some(),
+            why: session.can_turn_near().err().map(|why| why.text()),
+            said: own.map(|own| own.line()),
         }
-    }
-
-    /// BRANCHEMENT de « Voisinage » : son bouton, ou N. Il l'allume, ou l'éteint. S'il ne sert pas, il dit pourquoi.
-    pub(super) fn turn_near(&mut self, ui: &Ui) {
-        if let Some(why) = self.near().why {
-            self.say(Notice {
-                before: "",
-                name: None,
-                text: why,
-                undoes: None,
-                removes: false,
-            });
-        }
-        ui.ctx().request_repaint();
     }
 
     /// Une saisie n'est pas encore écrite : « Annuler » la garde, puis la défait.
@@ -62,7 +45,7 @@ impl App {
     /// Pose le pied, et fait ce qu'il demande. Devant un aperçu, seul le zoom répond.
     pub(super) fn show_foot(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
         let is_still = self.tidying.holds(self.open.session()).is_some();
-        let near = self.near();
+        let near = self.near_state();
         let see = foot::See {
             session: self.open.session(),
             zoom: if is_still {
@@ -90,7 +73,9 @@ impl App {
 
     /// Pose l'en-tête d'un schéma, les résultats de la recherche, et fait ce qu'ils demandent.
     pub(super) fn show_header(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
-        let (file, points, mut asks) = (self.file_state(ui.ctx()), self.review_points(), Vec::new());
+        let (file, points, mut asks) = (self.file_state(ui.ctx()), self.review.points(), Vec::new());
+        // Au menu, un nombre ne se montre que s'il est à jour : rien n'y dirait le contraire.
+        let points = points.filter(|points| points.is_sure).map(|points| points.count);
         let mut menu = |ui: &mut Ui, fold| bar::top_menu(ui, palette, &file, (fold, points), &mut asks);
         let asked = self.show_title(ui, palette, true, Some(&mut menu));
         asks.extend(asked);
@@ -135,7 +120,7 @@ impl App {
             Ask::NewPage => self.new_page(ui),
             Ask::Versions => self.show_history(ctx),
             Ask::Review => self.turn_review(ui),
-            Ask::Near => self.turn_near(ui),
+            Ask::Near => self.turn_near(ui, bars),
             Ask::Cable(medium) => self.take_cable(ui, medium, bars),
             Ask::Relation(pick) => self.take_relation(ui, pick, bars),
             Ask::Relations(how) => self.session_mut().show_relations(how),

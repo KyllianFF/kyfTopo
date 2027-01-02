@@ -674,7 +674,7 @@ fn ce_qui_prend_le_clavier_se_voit() {
                 };
                 let own = node.accesskit_node();
                 let label = own.label().unwrap_or_default();
-                let is_around = ["Câble entre ", "SW-Core, ", "SW-Etage1, "].iter();
+                let is_around = ["Câble entre ", "SW-Core, ", "SW-Etage1, ", "Revue, "].iter();
                 if around.contains(&label) || is_around.clone().any(|start| label.starts_with(start)) {
                     continue;
                 }
