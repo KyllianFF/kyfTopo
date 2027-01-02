@@ -331,20 +331,8 @@ fn les_details_se_masquent_dans_le_fichier() {
         let parent = |rank: usize| ports[rank].details.as_ref().unwrap().parent.clone().unwrap();
         assert_eq!(parent(0), ports[1].id);
         assert!(ports.iter().all(|port| port.id != parent(1)));
-        let cited = &opened.ignored()[0].objects;
-        let (devices, links) = (opened.devices(), opened.links());
-        assert_eq!(
-            (&cited[0].object, cited[0].port.as_ref()),
-            (&devices[0].id, Some(&ports[1].id))
-        );
-        assert_eq!(
-            (&cited[1].object, &cited[2].object),
-            (&devices[1].id, &links[0].id)
-        );
-        assert_eq!(
-            (&cited[3].object, &cited[4].object),
-            (&opened.aggregates()[0].id, &opened.vlans()[0].id)
-        );
+        // Un point ignoré ne suit pas un fichier masqué.
+        assert_eq!(opened.ignored().len(), usize::from(!hidden.any()));
         assert!(
             made.left.is_empty(),
             "{:?}",

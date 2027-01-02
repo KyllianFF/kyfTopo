@@ -1,7 +1,7 @@
 //! Les mots qui disent qu'un nombre est une adresse matérielle : « MAC », « BSSID », « adresse physique ».
 //!
 //! La règle : un indice ne désigne qu'une adresse, sur sa ligne. C'est la première qui le suit ; sinon, celle qui le précède de peu. S'il ferme
-//! une parenthèse ou une phrase, c'est l'inverse. S'il finit sa ligne, il annonce le début de la suivante. Une adresse coupée par un retour
+//! une parenthèse ou une phrase, c'est l'inverse. Ce qui est sur la ligne suivante se lit seul. Une adresse coupée par un retour
 //! à la ligne est une seule adresse.
 
 use super::GAP;
@@ -34,12 +34,17 @@ const BEFORE: usize = 2;
 const REACH: usize = 120;
 
 /// Ce que les indices d'un texte désignent.
-pub(super) struct Hints(Vec<Range<usize>>);
+#[derive(Default)]
+pub(super) struct Hints {
+    own: Vec<Range<usize>>,
+    /// Où commence la ligne que précède un indice : il n'y désigne rien, mais un doute s'y dit.
+    next: Vec<usize>,
+}
 
 impl Hints {
     /// `text` : avec ses retours à la ligne.
     pub(super) fn read(text: &[char]) -> Self {
-        let (mut all, mut at) = (Vec::new(), 0);
+        let (mut all, mut lines, mut at) = (Vec::new(), Vec::new(), 0);
         while let Some(word) = word_from(text, at) {
             at = word.end;
             let own: String = text[word.clone()].iter().collect();
@@ -47,16 +52,28 @@ impl Hints {
                 all.extend(target(text, &word));
             } else if NEXT_WORDS.contains(&&*own) {
                 all.extend(after(text, word.end, 1, whole));
+            } else {
+                continue;
             }
+            let next = word_from(text, at).map(|next| next.start);
+            lines.extend(next.filter(|next| text[at..*next].contains(&'\n')));
         }
-        Self(all)
+        Self {
+            own: all,
+            next: lines,
+        }
     }
 
     /// Vrai si l'un d'eux désigne ce qui est là.
     pub(super) fn has(&self, own: &Range<usize>) -> bool {
-        self.0
+        self.own
             .iter()
             .any(|hint| hint.start < own.end && own.start < hint.end)
+    }
+
+    /// Vrai s'il faut au moins le dire : un indice le désigne, ou finit la ligne d'avant.
+    pub(super) fn may_have(&self, own: &Range<usize>) -> bool {
+        self.has(own) || self.next.contains(&own.start)
     }
 }
 
@@ -85,7 +102,7 @@ fn after(
     for rank in 0..most {
         let word = word_from(text, at)?;
         let gap = &text[at..word.start];
-        if gap.len() > GAP || rank > 0 && gap.contains(&'\n') {
+        if gap.len() > GAP || gap.contains(&'\n') {
             return None;
         }
         if let Some(own) = read(text, word.start).filter(|_| !gap.is_empty() || rank == 0) {

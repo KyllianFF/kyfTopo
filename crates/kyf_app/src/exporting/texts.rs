@@ -326,12 +326,13 @@ pub(super) const REPLACED: &str =
     "les valeurs masquées sont remplacées pour de bon\u{a0}: le rouvrir ne les rend pas";
 
 /// Ce qu'il faut savoir d'un fichier de kyfTopo. `hides` : il a des adresses que son plan ne montre pas.
-/// `has_images` : ses notes ont des images. `pages` : combien il en a.
+/// `has_images` : ses notes ont des images. `has_ignored` : on y ignore des points de la Revue. `pages` : combien il en a.
 pub(super) fn kept(
     is_masked: bool,
     has_more: bool,
     hides: bool,
     has_images: bool,
+    has_ignored: bool,
     pages: usize,
 ) -> Vec<String> {
     let mut all = Vec::new();
@@ -349,6 +350,9 @@ pub(super) fn kept(
         }
         if has_images {
             all.push("les images n'y sont pas\u{a0}: elles peuvent montrer ce que vous masquez".to_owned());
+        }
+        if has_ignored {
+            all.push("les points ignorés de la Revue n'y sont pas".to_owned());
         }
     } else {
         all.push("rien ne se perd".to_owned());

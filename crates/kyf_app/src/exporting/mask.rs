@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::ops::Range;
 pub(crate) use veil::without_addresses;
-use written::{Plain, Starts, address_at, folded, humps, like_addresses};
+use written::{Plain, Starts, address_at, folded, four_at, humps, is_private, like_addresses};
 
 mod broken;
 mod cards;
@@ -178,6 +178,11 @@ impl Stand {
     }
 }
 
+/// Vrai si cette adresse ressemble à un numéro de version : « 7.2.4.1 ».
+fn is_version(address: IpAddr) -> bool {
+    matches!(address, IpAddr::V4(own) if own.octets()[0] < 20 && !is_private(own.octets()))
+}
+
 /// Une valeur à masquer.
 enum Value {
     Known(Stand),
@@ -207,6 +212,19 @@ impl Sight {
             lists,
             ..Self::bare(signs)
         }
+    }
+
+    /// Celles qu'un retour à la ligne coupe, et qui peuvent être un numéro de version.
+    fn cut_versions(&self) -> impl Iterator<Item = Range<usize>> {
+        let starts = (0..self.glued.len()).filter(|at| {
+            let is_start = *at == 0 || !self.glued[at - 1].is_alphanumeric() && self.glued[at - 1] != '.';
+            is_start && self.glued[*at].is_ascii_digit()
+        });
+        starts.filter_map(|start| {
+            let (address, end) = four_at(&self.glued, start)?;
+            let own = self.places[start]..self.places[end - 1] + 1;
+            (is_version(address.into()) && self.signs[own.clone()].contains(&'\n')).then_some(own)
+        })
     }
 
     /// Une valeur seule, que rien n'entoure.
@@ -465,7 +483,8 @@ impl Mask {
         let humps = humps(&line, &places);
         // Un indice peut être dans une autre partie.
         let pieces = if self.hidden.addresses {
-            broken::pieces(&sight.signs, &sight.hints, &sight.lists)
+            let pieces = broken::pieces(&sight.signs, &sight.hints, &sight.lists);
+            pieces.into_iter().chain(sight.cut_versions()).collect()
         } else {
             Vec::new()
         };
@@ -603,7 +622,14 @@ impl Mask {
         if end == own.flat.len() {
             return found;
         }
-        let whole = || self.value_in(&own.flat, &own.lists, at);
+        // Une adresse coupée n'est pas une adresse aux points espacés : elle se lit au-dessus.
+        let whole = || {
+            let found = self.value_in(&own.flat, &own.lists, at);
+            found.filter(|(value, _, _)| match value {
+                Value::Address(address) => !is_version(*address) || self.addresses.contains_key(address),
+                Value::Known(_) => true,
+            })
+        };
         let longer = match &found {
             None => self.address_over(own, at).or_else(whole),
             // Son préfixe, ou sa suite, est sur l'autre ligne.
@@ -616,7 +642,7 @@ impl Mask {
         let half: String = own.flat[at..end].iter().collect();
         let mut groups = half.split(':').filter(|own| !own.is_empty());
         let is_half = found.is_none()
-            && half.matches(':').count() > 1
+            && (half.matches(':').count() > 1 || half.contains(':') && own.signs.get(end + 1) == Some(&':'))
             && half.chars().all(|sign| sign == ':' || sign.is_ascii_hexdigit())
             && groups.any(|own| own.len() > 2 || own.contains(|sign: char| sign.is_ascii_alphabetic()));
         let is_free = |last: usize| {
@@ -634,7 +660,12 @@ impl Mask {
         let start = own.places.binary_search(&at).ok()?;
         let found = address_at(&own.glued, start)?;
         let is_listed = is_listed(&own.lists, &(at..at + 1));
-        let is_sure = found.is_sure && !is_listed || self.addresses.contains_key(&found.address);
+        let is_known = self.addresses.contains_key(&found.address);
+        // « Firmware 7.2. », puis « 4.1 » : un doute, qui se dit. Des tirets en bout de ligne sont ceux d'une suite.
+        let is_dotted = own.glued[start..found.end]
+            .iter()
+            .any(|sign| matches!(sign, '.' | ':'));
+        let is_sure = found.is_sure && !is_listed && is_dotted && !is_version(found.address) || is_known;
         is_sure.then(|| {
             (
                 Value::Address(found.address),
@@ -790,8 +821,6 @@ impl Mask {
         }
         let title = shorten(&self.text(document.title()), MAX_TITLE).0;
         let description = self.replacing(|own| own.lines(document.description(), MAX_LONG_DETAIL));
-        let mut ignored = document.ignored().to_vec();
-        self.ignored(&mut ignored);
         let mut devices = document.devices().to_vec();
         for device in &mut devices {
             going(stops)?;
@@ -855,7 +884,8 @@ impl Mask {
         let about = About {
             title,
             description,
-            ignored,
+            // Une empreinte se retrouve en essayant toutes les adresses, et une règle que l'on ne connaît pas peut tout dire.
+            ignored: Vec::new(),
         };
         going(stops)?;
         made(document, about, pages, (devices, links), groups, vlans, drawn).map_err(Unmade::Model)
@@ -960,9 +990,8 @@ impl Renamed {
             ignored: Vec::new(),
         };
         let own = made(document, about, pages, (devices, links), groups, vlans, drawn)?;
-        let ignored = details::rename_cited(document, &own);
         Ok(Self {
-            document: own.with_ignored(ignored)?,
+            document: own,
             links: ids,
         })
     }

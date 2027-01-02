@@ -16,6 +16,8 @@ const TOLD: &str = "Koala5502";
 /// Celui d'un membre de la pile.
 const STACKED: &str = "Ibis9903";
 const NAME: &str = "Tapir01";
+/// La règle d'un point ignoré, que cette version ne connaît pas : rien n'en sort.
+const RULE: &str = "Dahu7704:77";
 const ADDRESS: &str = "10.77.1.1";
 /// Une carte que seuls des textes citent, dans ses trois écritures, puis en majuscules.
 const CARDS: [&str; 4] = [
@@ -284,7 +286,7 @@ fn document() -> (Document, Witnesses) {
         description: own.prose(),
         view: View::Logical,
         ignored: vec![Ignored {
-            rule: own.told(),
+            rule: format!("{RULE} {NAME} {ADDRESS} {} {TOLD}", CARDS[0]),
             objects: vec![Cited {
                 object: own.id(),
                 port: Some(own.id()),
@@ -410,7 +412,7 @@ fn nothing_gets_out(session: &Session, own: &Witnesses) {
     }
     assert!(own.macs.len() >= CARDS.len() && CARDS.iter().all(|text| is_in(&whole, text)));
     let numbers = [REPLACED, TOLD, STACKED];
-    assert!(numbers.iter().all(|text| is_in(&whole, text)));
+    assert!(numbers.iter().chain([&RULE]).all(|text| is_in(&whole, text)));
     // Le retour vers kyfRev n'a ni les relations, ni les points ignorés : le reste y est.
     let back = make(&subject, wish(Format::KyfRev, NOTHING)).unwrap_or_else(|why| panic!("{why:?}"));
     let back = parts_of(&back.bytes);
@@ -443,6 +445,10 @@ fn nothing_gets_out(session: &Session, own: &Witnesses) {
             }
             absent(REPLACED);
             absent(STACKED);
+            absent(RULE);
+            absent("Dahu7704");
+            let is_told = made.changes.iter().any(|line| line.contains("points ignorés"));
+            assert!(is_told || format != Format::Kyftopo, "{what}");
             let left = made.left.iter().find(|left| left.text == TOLD);
             let count = left.map_or(0, |left| left.count);
             if format == Format::Kyftopo {

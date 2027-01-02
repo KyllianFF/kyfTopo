@@ -228,6 +228,7 @@ fn une_adresse_ip_coupee_par_une_ligne_se_masque() {
         ("vlan 30.\n10.0.0.1", "vlan 30.\nAdresse 1"),
         ("Interface:\n2001:db8::1", "Interface:\nAdresse 1"),
         ("2001:db8:\n77::1:5", "Adresse 1\n"),
+        ("2001:9026\n:1e59::4", "Adresse 1\n"),
         ("Port 443:\n2001:db8::1", "Port 443:\nAdresse 1"),
         ("à 12:30:\n2001:db8::1", "à 12:30:\nAdresse 1"),
         ("10.0.0.1\n24 ports", "Adresse 1\n24 ports"),
@@ -343,8 +344,55 @@ fn un_indice_ne_sert_qu_une_fois() {
             }
         }
     }
-    // Une ligne qui finit par l'indice annonce la suivante.
-    assert_eq!(note("MAC :\n345678901234").0, "MAC :\nAdresse 1");
+}
+
+/// Un indice ne vaut que pour sa ligne. La suivante se masque si elle a d'elle-même la forme d'une adresse.
+#[test]
+fn un_indice_ne_passe_pas_a_la_ligne() {
+    for hint in ["Filtrage MAC", "Filtrage MAC :", "Adresse MAC", "BSSID", "Carte"] {
+        for own in [
+            "VLAN 10 20 30 40 50 60",
+            "Ports 01-02-03-04-05-06",
+            "Client 450122880012",
+            "Relevé le 01-02-27 10:20:30",
+            "10 20 30 40 50 60",
+        ] {
+            let text = format!("{hint}\n{own}");
+            assert_eq!((note(&text), veil(&text)), ((text.clone(), 0), text));
+        }
+        let text = format!("{hint}\n3c:5a:b4:9f:e1:7d");
+        assert_eq!(note(&text), (format!("{hint}\nAdresse 1"), 0));
+    }
+    // Douze chiffres au début de cette ligne sont un doute : il se dit.
+    let text = "MAC :\n345678901234";
+    assert_eq!(
+        (note(text), veil(text)),
+        ((text.to_owned(), 1), format!("MAC :\n{VEIL}"))
+    );
+}
+
+/// Une suite protégée finit avec sa ligne : ce qui la suit se lit seul.
+#[test]
+fn une_suite_ne_protege_pas_la_ligne_d_apres() {
+    for own in [
+        "Ports 01-02-03-04-05-06",
+        "VLAN 10 20 30 40 50 60",
+        "Baies A1 A2 A3 B1 B2 B3",
+    ] {
+        for (next, wanted) in [
+            ("10.51.92.\n6", "Adresse 1\n"),
+            ("10.51.92.6", "Adresse 1"),
+            ("10.51.\n92.6/24", "Adresse 1\n"),
+            ("70:71:72:73:74:75", "Adresse 1"),
+            ("3c:5a:b4:\n9f:e1:7d", "Adresse 1\n"),
+            ("10.51.92 à voir", "10.51.92 à voir"),
+        ] {
+            let text = format!("{own}\n{next}");
+            let (shown, count) = note(&text);
+            assert_eq!(shown, format!("{own}\n{wanted}"));
+            assert_eq!(count, usize::from(next == wanted), "{text}");
+        }
+    }
 }
 
 /// Ce qui reste d'une adresse s'annonce dans un export, et s'efface d'une présentation.
@@ -365,6 +413,17 @@ fn un_morceau_d_adresse_s_annonce() {
         assert_eq!(left, [piece], "{text}");
         assert_eq!(veil(text), text.replace(piece, VEIL));
     }
+}
+
+/// « 7.2.4.1 » coupé par un retour à la ligne est plutôt une version : il reste et se dit. Une présentation ne peut rien dire : elle l'efface.
+#[test]
+fn une_version_coupee_par_une_ligne_s_annonce() {
+    let text = "Firmware 7.2.\n4.1";
+    assert_eq!(
+        (note(text), veil(text)),
+        ((text.to_owned(), 1), format!("Firmware {VEIL}\n"))
+    );
+    assert_eq!(note("Firmware 7.2\n4.1 ports").1, 0);
 }
 
 /// Des baies, des dates et des heures ressemblent à une adresse, et restent.
@@ -620,12 +679,13 @@ fn au_hasard_aucune_adresse_coupee_ou_melee_ne_sort() {
             let groups = broken::Groups::read(&folded(&card).0, 0, 2);
             let signs = folded(&card).0;
             let has_list = || {
-                let lines = groups.lines();
+                let lines = groups.lines(&signs);
                 lines.iter().any(|own| own.len() > 2 && own.go_up(&signs))
             };
             let is_list = before.starts_with("VLAN")
                 && (groups.go_up(&signs) || groups.are_lists(&signs) || has_list());
-            let has_date = groups.are_dates(&signs) || groups.lines().iter().any(|own| own.are_dates(&signs));
+            let has_date =
+                groups.are_dates(&signs) || groups.lines(&signs).iter().any(|own| own.are_dates(&signs));
             let is_date = is_number && !is_hinted && (has_date || is_list);
             assert!(
                 !is_out || is_told || is_date,
@@ -635,7 +695,8 @@ fn au_hasard_aucune_adresse_coupee_ou_melee_ne_sort() {
     }
 }
 
-/// L'inverse : des VLAN, des ports, des baies, des dates et des heures, coupés ou mêlés, restent tels quels et ne s'annoncent pas.
+/// L'inverse : des VLAN, des ports, des baies, des dates et des heures, mêlés, restent tels quels et ne s'annoncent pas. Seules les dates et
+/// les heures passent à la ligne : une suite finit avec la sienne.
 #[test]
 fn au_hasard_aucune_suite_coupee_ni_aucune_date_ne_s_efface() {
     let mut dice = Dice(0x5eed_0005);
@@ -652,7 +713,7 @@ fn au_hasard_aucune_suite_coupee_ni_aucune_date_ne_s_efface() {
                     format!("{at:02}")
                 });
                 let own = own.collect();
-                (dice.one_of(&list), own, &["-", " ", "\n", "-\n", " - ", "_"])
+                (dice.one_of(&list), own, &["-", " ", " - ", "_"])
             }
             1 => {
                 let mut at = dice.below(6);
@@ -664,7 +725,7 @@ fn au_hasard_aucune_suite_coupee_ni_aucune_date_ne_s_efface() {
                 (
                     dice.one_of(&["Baies ", "Racks ", "Salles : ", "Prises "]),
                     own,
-                    &["-", " ", "\n", "_"],
+                    &["-", " ", "_"],
                 )
             }
             2 => {
@@ -738,6 +799,10 @@ fn au_hasard_une_note_melee_ne_perd_que_ses_adresses() {
                 1 => lines.push((format!("Ports {list} du switch"), vec![])),
                 2 => lines.push((format!("Client {digits}"), vec![])),
                 3 => lines.push((format!("Relevé le {day:02}-01-27 {hour:02}:20:30"), vec![])),
+                4 if dice.below(2) == 0 => {
+                    let words = ["Filtrage MAC", "Filtrage MAC :", "Carte", "Adresse MAC"];
+                    lines.push((dice.one_of(&words).to_owned(), vec![]));
+                }
                 4 => lines.push((
                     dice.one_of(&["Baies A1 A2 B1 B2 C1 C2", "", "RAS", "24 ports"])
                         .to_owned(),
@@ -745,7 +810,9 @@ fn au_hasard_une_note_melee_ne_perd_que_ses_adresses() {
                 )),
                 5 => {
                     let (one, two) = (1 + dice.below(200), 1 + dice.below(200));
-                    let (own, cut) = match dice.below(3) {
+                    let (own, cut) = match dice.below(5) {
+                        3 => (format!("10.{one}.{two}."), "6".to_owned()),
+                        4 => (format!("2001:9{one:03}"), format!(":1{two:03}::7")),
                         0 => (format!("10.{one}."), format!("{two}.7/24")),
                         1 => (format!("10.{one}.{two}.0/"), "24".to_owned()),
                         _ => (format!("2001:db8:{one}:"), format!("{two}::7")),
@@ -784,7 +851,7 @@ fn au_hasard_une_note_melee_ne_perd_que_ses_adresses() {
                             lines.push((format!("{hint}{first}{mark}").trim_end().to_owned(), secrets.0));
                             lines.push((last, secrets.1));
                         }
-                        1 if !hint.is_empty() => {
+                        1 if !hint.is_empty() && !is_number => {
                             lines.push((hint.trim_end().to_owned(), vec![]));
                             lines.push((format!("{first}{mark}{last}"), vec![first, last]));
                         }

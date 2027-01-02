@@ -61,10 +61,10 @@ fn groups(text: &[char], hints: &Hints) -> Vec<Range<usize>> {
     while at < text.len() {
         let is_start = at == 0 || !text[at - 1].is_alphanumeric();
         let own = Groups::read(text, if is_start { at } else { text.len() }, 2);
-        // Toutes les lignes ensemble, ou la première seule.
-        let line = own.line();
+        // Une suite finit avec sa ligne.
+        let line = own.before_break(text);
         let end = line.end();
-        let found = [own, line].into_iter().find(|own| {
+        let found = Some(line).filter(|own| {
             let range = at..own.end();
             let is_apart = !text.get(range.end).is_some_and(|sign| sign.is_alphanumeric());
             own.len() >= LEAST && is_apart && !own.is_open && is_ordinary(text, own, &range, hints)

@@ -305,7 +305,7 @@ fn after_joint(text: &[char], at: usize) -> Option<usize> {
 }
 
 /// Vrai pour une adresse de réseau privé : c'est presque toujours ce qu'un plan contient.
-fn is_private(parts: [u8; 4]) -> bool {
+pub(super) fn is_private(parts: [u8; 4]) -> bool {
     let address = Ipv4Addr::from(parts);
     address.is_private() || address.is_link_local()
 }

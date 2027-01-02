@@ -37,6 +37,8 @@ Les adresses se lisent en premier, puis les noms les plus rares ; « et 4 autres
 
 **Ce que l'on ne masque pas se dit toujours.** Dès qu'une case est cochée, une phrase sous les cases cite le titre, le nom du fichier, et les noms de ports, d'agrégats, de VLAN ou de types inconnus. Elle ne cite que ce que ce format écrit et que ce schéma contient. Le titre n'est pas remplacé d'office : lui seul dit de quel plan il s'agit. Sa place est gardée avant de cocher, pour que rien ne bouge sous la souris. Tant que tout tient, rien ne défile non plus : l'aperçu cède la place qu'il faut.
 
+**Un fichier masqué n'a aucun point ignoré de la Revue, et le dit.** L'empreinte d'une adresse la rendrait à qui les essaierait toutes. La règle d'une version plus récente est un texte que l'on ne sait pas lire : la couper pourrait laisser une valeur, la garder aussi.
+
 Ce qui reste en clair sans être annoncé :
 
 - une adresse IP écrite en un seul nombre, décimal ou hexadécimal ;
