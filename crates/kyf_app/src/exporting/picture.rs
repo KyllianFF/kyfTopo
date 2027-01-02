@@ -189,12 +189,23 @@ pub(super) struct Told {
     pub waiting: usize,
     /// Les noms coupés, que rien n'y montre en entier.
     pub cut: usize,
+    /// Les pages que ce fichier n'a pas, et combien de renvois les nomment.
+    left: BTreeSet<usize>,
+    pub apart: usize,
     /// Un câble a des ports, puis des débits, que le plan n'écrit que de plus près.
     pub has_ports: bool,
     pub has_speeds: bool,
 }
 
 impl Told {
+    /// Rien encore, d'un fichier qui n'a pas ces pages.
+    pub fn without(left: BTreeSet<usize>) -> Self {
+        Self {
+            left,
+            ..Self::default()
+        }
+    }
+
     /// Combien de noms d'équipement se lisent.
     pub fn names(&self) -> usize {
         self.names.len()
@@ -265,6 +276,10 @@ impl Told {
         let leads = leads.flat_map(|beyond| beyond.leads.iter().map(move |lead| (beyond, lead)));
         for ((beyond, lead), form) in leads.zip(&written.exits) {
             let Some(form) = form else { continue };
+            let rank = whole.page_rank(Some(&lead.page.id)).unwrap_or_default();
+            // Masqué, il n'en nomme plus aucune : son équipement et sa page ont un nom de remplacement.
+            let is_apart = self.left.contains(&rank);
+            self.apart += usize::from(is_apart && !hidden.names);
             if let [only] = &*lead.others
                 && let Some(other) = beyond.document.device(only)
                 && !other.name.trim().is_empty()
@@ -275,9 +290,8 @@ impl Told {
                     mask.text(&other.name);
                 }
             }
-            if *form == Form::Full {
+            if *form == Form::Full && !(is_apart && hidden.names) {
                 self.places.insert(Place::PageName);
-                let rank = whole.page_rank(Some(&lead.page.id)).unwrap_or_default();
                 let name = kyf_edit::page_name(whole, rank);
                 if self.pages.insert(name.clone()) {
                     self.others += usize::from(probe.has_address(&name));
@@ -332,10 +346,10 @@ pub(super) fn failed(error: RenderError) -> Unmade {
 }
 
 /// Dessine. `original` ne sert qu'à dire ce qui reste lisible ; l'image ne vient que de `session`, le schéma masqué. `whole` : avec
-/// toutes ses pages.
+/// toutes ses pages. `left` : celles que l'image n'a pas.
 pub(super) fn draw(
     ((whole, original), session, memory): ((&Document, &Document), &Session, &Hints),
-    wish: &Wish,
+    (wish, left): (&Wish, &BTreeSet<usize>),
     sight: Sight,
     (mask, probe): (&mut Mask, &mut Mask),
     stops: &dyn Fn() -> bool,
@@ -351,7 +365,7 @@ pub(super) fn draw(
     let picture = picture.paling(&pale);
     going(stops)?;
 
-    let mut told = Told::default();
+    let mut told = Told::without(left.clone());
     told.add(((whole, original), session, memory), wish, (mask, probe), stops)?;
 
     let size = picture.size();

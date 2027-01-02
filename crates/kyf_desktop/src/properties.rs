@@ -14,6 +14,7 @@ mod port_fields;
 mod ports;
 mod union;
 pub mod vlans;
+mod voice;
 
 pub use cable::Deed;
 
@@ -208,6 +209,10 @@ pub enum Ask {
     Deed(Deed),
     /// Ouvrir « VLAN du schéma ».
     Vlans,
+    /// Revenir à la revue.
+    Review {
+        by_key: bool,
+    },
 }
 
 /// Le champ où va le clavier.
@@ -314,6 +319,8 @@ pub struct Properties {
     inventory: inventory::Inventory,
     links: cable::Links,
     picture: Option<(String, Drawings)>,
+    /// On y est venu d'un point de la revue, pour ce que l'on montre : « Revue » y revient.
+    from_review: bool,
     /// Ses boutons, ses onglets et ses champs, à la dernière image.
     own: Vec<Id>,
 }
@@ -367,6 +374,11 @@ impl Properties {
         self.calm = 0.0;
     }
 
+    /// On y vient d'un point de la revue.
+    pub fn comes_from_review(&mut self) {
+        self.from_review = true;
+    }
+
     /// Sa place est prise, ou lui est rendue. Prise, aucun clic ne l'ouvre.
     pub fn step_aside(&mut self, is_aside: bool) {
         self.is_aside = is_aside;
@@ -378,9 +390,15 @@ impl Properties {
     /// Le ferme : un clic ne le rouvrira plus. La saisie doit être gardée avant.
     pub fn close(&mut self) {
         (self.is_open, self.is_refused, self.waits) = (false, true, false);
-        (self.active, self.enters) = (None, None);
+        (self.active, self.enters, self.from_review) = (None, None, false);
         self.ports.form = None;
         self.links.close();
+    }
+
+    /// Rend la place à la revue. Un clic les rouvrira : on ne les a pas refusées.
+    pub fn give_back(&mut self) {
+        self.close();
+        self.is_refused = false;
     }
 
     /// Abandonne le nom d'un VLAN que l'on déclare, ou d'un agrégat que l'on crée. Faux si rien n'y est tapé.
@@ -393,7 +411,9 @@ impl Properties {
     pub fn give_up_shared(&mut self, is_left: bool) -> bool {
         let is_typed = |active: &mut Active| active.typed.field.is_shared() && !active.is_intact();
         let active = self.active.take_if(is_typed);
-        active.is_some() || is_left && self.ports.draft.take_if(is_typed).is_some()
+        let draft = self.ports.draft.take_if(|active| is_left && is_typed(active));
+        let voice = self.ports.voice.take_if(|active| is_left && is_typed(active));
+        active.is_some() || draft.is_some() || voice.is_some()
     }
 
     /// Perd ce qui est tapé pour les ports choisis si l'on est passé à autre chose, ou si le schéma ne change plus (`changes`). Rend combien de
@@ -409,7 +429,12 @@ impl Properties {
             field.is_shared() && !is_here
         };
         let active = self.active.take_if(is_lost);
-        let typed = active.or_else(|| self.ports.draft.take_if(is_lost))?.typed;
+        let waits = [
+            active,
+            self.ports.draft.take_if(is_lost),
+            self.ports.voice.take_if(is_lost),
+        ];
+        let typed = waits.into_iter().flatten().next()?.typed;
         self.ports.bulk = None;
         let count = self.ports.checked.len();
         (count > 0 && !typed.field.erases(&typed.text)).then_some((count, typed))
@@ -418,7 +443,7 @@ impl Properties {
     /// Ce qui est tapé pour les ports choisis attend sous eux : changer le choix ne l'écrit pas. Toute autre saisie est rendue.
     fn set_aside(&mut self, active: Active) -> Option<Active> {
         if active.typed.field.is_shared() {
-            self.ports.draft = Some(active);
+            self.ports.put_aside(active);
             return None;
         }
         Some(active)
@@ -428,7 +453,10 @@ impl Properties {
     /// champ d'où ils viennent.
     pub fn wrote(&mut self, version: Version, field: Option<&Entry>) {
         self.ports.since = Some(version);
-        let is_bulk = matches!(field, Some(Entry::PortsAccess(_) | Entry::PortsTrunk(_)));
+        let is_bulk = matches!(
+            field,
+            Some(Entry::PortsAccess(_) | Entry::PortsBoth(..) | Entry::PortsTrunk(_))
+        );
         self.ports.is_done |= is_bulk;
         // Déclarer le premier VLAN d'une liste laisse la place au suivant, là où il s'est écrit.
         self.ports.offers = is_bulk || self.ports.offers && matches!(field, Some(Entry::NewVlan(..)));
@@ -484,15 +512,21 @@ impl Properties {
     pub fn refuse(&mut self, mut typed: Typed, value: String, why: String) {
         // Le choix des ports peut encore changer.
         typed.field = typed.field.with_ports(&[]);
-        (self.enters, self.explains) = (Some(Enter::Own(typed.field.clone())), true);
-        self.active = Some(Active {
+        self.explains = true;
+        let refused = Active {
             typed,
             value,
             refusal: Some(why),
             is_cut: false,
             rect: Rect::NOTHING,
             is_shown: true,
-        });
+        };
+        let (wrong, other) = refused.parted();
+        self.enters = Some(Enter::Own(wrong.typed.field.clone()));
+        if let Some(other) = other {
+            self.ports.put_aside(other);
+        }
+        self.active = Some(wrong);
     }
 
     /// Fait dire au lecteur d'écran ce que la saisie a changé : à l'écran, cela se voit déjà.
@@ -517,7 +551,7 @@ impl Properties {
     /// Le clavier reste dans ce champ, son texte choisi. Le champ des ports choisis se referme : c'est fait.
     pub fn stay(&mut self, field: Entry) {
         self.enters = Some(match field {
-            Entry::PortsAccess(_) | Entry::PortsTrunk(_) => {
+            Entry::PortsAccess(_) | Entry::PortsBoth(..) | Entry::PortsTrunk(_) => {
                 (self.ports.bulk, self.ports.is_done) = (None, false);
                 let is_trunk = matches!(field, Entry::PortsTrunk(_));
                 Enter::Press(if is_trunk { TRUNK_FOR } else { ACCESS_FOR })
@@ -597,6 +631,11 @@ impl Properties {
             (self.slides, self.is_new) = (true, was != self.room);
             self.resets |= before != self.target;
         }
+        // Passer à autre chose oublie d'où l'on venait.
+        self.from_review &= is_shown
+            && before
+                .as_ref()
+                .is_none_or(|own| Some(own) == self.target.as_ref());
         if !is_shown || before != self.target {
             // Aller ailleurs abandonne la question : rien n'est encore créé.
             self.links.form = None;
@@ -802,7 +841,15 @@ impl Properties {
         }
         let active = if is_field { self.take(ctx, rank) } else { None };
         let typed = if then == Then::Stay {
-            match active.map_or(Done::Nothing, |active| active.done(true)) {
+            let has_other = active
+                .as_ref()
+                .is_some_and(|active| self.ports.has_other(&active.typed.field));
+            let done = |active: Active| match active.done(true) {
+                // Vide, mais le champ d'à côté a de quoi écrire.
+                Done::Waits(active) if has_other => Done::Write(active.typed),
+                done => done,
+            };
+            match active.map_or(Done::Nothing, done) {
                 Done::Write(typed) => Some(self.ports.for_chosen(typed)),
                 Done::Nothing => None,
                 Done::Waits(active) => {

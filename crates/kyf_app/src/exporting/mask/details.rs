@@ -259,8 +259,11 @@ impl Mask {
         }
     }
 
-    pub(super) fn ignored(&mut self, all: &mut [Ignored]) {
+    pub(super) fn ignored(&mut self, all: &mut Vec<Ignored>) {
+        // L'empreinte d'une adresse la dirait à qui les essaierait toutes, et sans elle un point ne se tait plus : il ne sort pas.
+        all.retain(|own| !crate::review::ignored::is_known(&own.rule));
         for Ignored { rule, objects: _ } in all {
+            *rule = crate::review::ignored::bare(rule).to_owned();
             self.free(rule, MAX_RULE);
         }
     }

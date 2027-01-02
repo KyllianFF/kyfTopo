@@ -220,18 +220,18 @@ impl Plan {
     }
 }
 
-/// Imprime. `document` : le schéma entier, déjà masqué ; l'original ne sert qu'à dire ce qui reste lisible.
+/// Imprime. `document` : le schéma entier, déjà masqué ; `whole`, le même avant le masque, ne sert qu'à dire ce qui reste lisible. Ni
+/// l'un ni l'autre n'a plus ce qui n'est que sur une page laissée.
 pub(super) fn print(
     saving: &Saving,
-    document: &Arc<Document>,
+    (whole, document): (&Arc<Document>, &Arc<Document>),
     wish: &Wish,
     (mask, probe): (&mut Mask, &mut Mask),
     stops: &dyn Fn() -> bool,
 ) -> Result<Printed, Unmade> {
     let asked = &wish.sheets;
-    let whole = saving.document();
     let chosen = (0..whole.page_count()).filter(|page| !asked.apart.contains(page));
-    let mut told = Told::default();
+    let mut told = Told::without(asked.apart.clone());
     // Ce que le cartouche et la légende écrivent, tel que c'était.
     let mut written = BTreeSet::new();
     let mut plans = Vec::new();

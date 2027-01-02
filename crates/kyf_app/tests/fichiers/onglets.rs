@@ -5,7 +5,7 @@ use crate::monde::{A, B, FOLDER, World, bytes, ms, s, small};
 use crate::reprise::restarted;
 use kyf_app::display::Level;
 use kyf_app::files::{Leaving, Lock, State, Trouble, Unopened, Work};
-use kyf_app::model::{CableShape, Document, Position};
+use kyf_app::model::{Area, CableShape, Document, Extent, Note, NoteKind, Position};
 use kyf_app::settings::NewLook;
 use kyf_app::tabs::{Choice, Event, Notice, Question, Save};
 use kyf_app::{Command, file_texts, samples};
@@ -1089,4 +1089,45 @@ fn un_fichier_chiffre_a_une_reprise_chiffree() {
     world.pass(s(1));
     assert!(world.said().is_empty() && world.disk.dress(B).encrypted);
     assert_eq!(world.state(), State::Saved);
+}
+
+/// Un fichier qui a `network` ou un champ inconnu le dit une fois à l'ouverture, et s'ouvre comme un autre. Zones, notes et images n'en
+/// sont pas ; ni un fichier en lecture seule, dont le bandeau dit déjà pourquoi.
+#[test]
+fn des_reglages_que_l_on_ne_montre_pas_se_disent_une_fois() {
+    let network = include_bytes!("../../../../testdata/format/format-1-reseau-a-venir.kyftopo");
+    let mut world = World::new();
+    world.disk.put(A, network);
+    world.open(A);
+    assert_eq!(world.said(), [Notice::Unshown]);
+    assert_eq!(
+        kyf_app::file_texts::notice(&Notice::Unshown).text,
+        "Ce fichier contient des réglages que cette version ne montre pas. Ils sont gardés. Une copie d'équipement ne les reprend pas."
+    );
+    world.edit(20.0);
+    world.pass(s(60));
+    assert_eq!(world.state(), State::Saved);
+    assert!(!world.said().contains(&Notice::Unshown));
+
+    // Un fichier qui n'a que des zones et des notes ne dit rien.
+    let (here, id) = (Position::default(), kyf_app::model::ObjectId::new);
+    let area = Area::new(
+        id("zone"),
+        here,
+        Extent {
+            width: 90.0,
+            height: 60.0,
+        },
+    );
+    let note = Note::new(id("note"), NoteKind::Info, "À revoir", here);
+    let document = samples::siege().unwrap().with_areas(vec![area]).unwrap();
+    let document = document.with_notes(vec![note]).unwrap();
+    // Et le bandeau d'un fichier en lecture seule dit déjà qu'il y a plus.
+    let tunnel = include_bytes!("../../../../testdata/format/format-1-tunnel-a-venir.kyftopo");
+    for content in [&*bytes(document), tunnel] {
+        let mut world = World::new();
+        world.disk.put(A, content);
+        world.open(A);
+        assert_eq!(world.said(), []);
+    }
 }

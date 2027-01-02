@@ -14,6 +14,7 @@ mod detail;
 mod device;
 mod history;
 mod ids;
+mod ignore;
 mod pages;
 mod paste;
 mod place;
@@ -23,6 +24,7 @@ mod rename;
 mod setting;
 mod shift;
 mod view;
+mod voice;
 
 pub use areas::{AreaCommand, AreaSetting, SMALLEST_AREA, held, inside, surface};
 pub use arrange::{Arrange, side};
@@ -45,9 +47,9 @@ pub use ports::{
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Color, Criticality, Device, DeviceSize, Document, Extent, LabelSettings, Lacp, MAX_AREA_NAME,
-    MAX_MEMBERS, MAX_NAME, MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode,
-    Position, Speed, Status, VlanId, VlanList,
+    CableShape, Color, Criticality, Device, DeviceSize, Document, Extent, Ignored, LabelSettings, Lacp,
+    MAX_AREA_NAME, MAX_IGNORED, MAX_MEMBERS, MAX_NAME, MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_VLANS, Medium,
+    ObjectId, Patch, PortMode, Position, Speed, Status, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -258,6 +260,13 @@ pub enum Command {
         /// Le réglage.
         setting: VlanSetting,
     },
+    /// Le VLAN voix de ports, chacun de son équipement, d'un seul pas. Leur mode ne change pas.
+    SetVoice {
+        /// L'équipement et son port.
+        ends: Vec<(ObjectId, ObjectId)>,
+        /// Le VLAN ; `None` : aucun.
+        voice: Option<VlanId>,
+    },
     /// Réunit des ports en agrégat, à un bout ou à plusieurs, d'un seul pas. Leurs câbles restent. L'agrégat prend les VLAN du premier
     /// de ses ports qui en a, et ils n'en gardent aucun.
     Bundle {
@@ -296,6 +305,8 @@ pub enum Command {
     Areas(AreaCommand),
     /// Règle le plan entier, d'un seul pas.
     SetView(ViewSetting),
+    /// Remplace les points de la revue que l'on ne veut plus voir.
+    SetIgnored(Vec<Ignored>),
     /// Ajoute, range ou retire des pages, ou ce qu'elles montrent.
     Pages(PageCommand),
 }
@@ -389,6 +400,25 @@ pub enum VlanSetting {
     Untagged(Option<VlanId>),
     /// Les VLAN tagués seuls. Un port sans réglage, ou en accès, passe en trunk : sinon ils ne compteraient pas.
     Tagged(Option<VlanList>),
+    /// Le VLAN voix seul. Il ne compte qu'en accès ; le mode ne change pas.
+    Voice(Option<VlanId>),
+    /// En accès, avec l'un de ces VLAN ou les deux. Avec la voix seule, chacun garde son mode, comme [`Self::Voice`].
+    AccessWith {
+        /// Celui du port.
+        untagged: VlanChoice,
+        /// Celui du téléphone.
+        voice: VlanChoice,
+    },
+}
+
+/// Ce que devient un VLAN.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VlanChoice {
+    /// Il reste.
+    #[default]
+    Kept,
+    /// Il devient celui-ci ; `None` : aucun.
+    Is(Option<VlanId>),
 }
 
 /// Un réglage d'un câble.
@@ -629,6 +659,8 @@ pub enum Refusal {
     PageNameTooLong,
     /// Le nom d'une zone dépasse [`MAX_AREA_NAME`] caractères.
     AreaNameTooLong,
+    /// Un schéma garde [`kyf_model::MAX_IGNORED`] points ignorés au plus.
+    TooManyIgnored,
 }
 
 impl Refusal {
@@ -680,6 +712,7 @@ impl Refusal {
             Self::PageNameTooLong => "EDT-043",
             Self::DetailTooLong { .. } => "EDT-044",
             Self::AreaNameTooLong => "EDT-045",
+            Self::TooManyIgnored => "EDT-050",
         }
     }
 }
@@ -769,6 +802,7 @@ impl fmt::Display for Refusal {
             Self::LinksApart => write!(f, "{} : câbles entre des équipements différents", self.code()),
             Self::UnknownVlan(number) => write!(f, "{} : VLAN {number} pas déclaré", self.code()),
             Self::TooManyVlans => write!(f, "{} : plus de {MAX_VLANS} VLAN", self.code()),
+            Self::TooManyIgnored => write!(f, "{} : plus de {MAX_IGNORED} points ignorés", self.code()),
             Self::DetailTooLong { most } => write!(f, "{} : texte de plus de {most} caractères", self.code()),
             Self::VlanNameTooLong => {
                 write!(
@@ -846,6 +880,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::SetDetail { objects, detail } => detail::plan(document, &chosen(document, objects)?, detail),
         Command::Areas(command) => areas::plan(document, command, ids),
         Command::SetView(setting) => Ok(view::plan(document, *setting)),
+        Command::SetIgnored(points) => ignore::plan(document, points),
         Command::Pages(command) => pages::plan(document, command, ids),
         Command::SetAddress {
             device,
@@ -872,6 +907,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::RenameBundle { bundle, name } => bundle::rename(document, bundle, name),
         Command::SetMembers { bundle, ports } => bundle::set_members(document, bundle, ports),
         Command::Unbundle { bundle } => bundle::undo(document, bundle),
+        Command::SetVoice { ends, voice } => voice::plan(document, ends, *voice),
         Command::SetLinkVlans { objects, setting } => {
             port::set_link_vlans(document, &chosen(document, objects)?, setting)
         }

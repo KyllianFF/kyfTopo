@@ -79,6 +79,12 @@ mod follow;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/ignoring.rs"]
+mod ignoring;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/inventory.rs"]
 mod inventory;
 #[allow(
@@ -169,6 +175,12 @@ mod tidying;
 )]
 #[path = "window/vlans.rs"]
 mod vlans;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/voice.rs"]
+mod voice;
 
 type Window = Harness<'static, App>;
 

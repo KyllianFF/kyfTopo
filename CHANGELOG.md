@@ -133,10 +133,16 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - **Zones.** Tracez un cadre, ou entourez les équipements choisis (Z) : nom, sorte, couleur, coins arrondis, verrou. Une zone se déplace avec son contenu ; avec Alt, elle bouge seule.
 - Les zones se voient dans les exports SVG, PNG, PDF, draw.io et Visio. Leur nom se masque comme le reste, numéros de série compris.
 - Ranger des zones choisies range leurs équipements. Une zone verrouillée ne bouge pas.
+- **Revue.** « Ignorer » met de côté un point accepté ; « Rétablir » le ramène. Il revient seul si ce qu'il signale change.
+- La Revue signale un agrégat dont les deux bouts ne s'accordent pas.
+- VLAN voix : sur un port, sur plusieurs à la fois, ou sur un câble.
+- À l'ouverture, kyfTopo dit si le fichier contient des réglages qu'il ne montre pas encore. Ils sont gardés.
 - Importer un fichier de plusieurs pages donne un seul schéma avec toutes ses pages, depuis kyfRev, draw.io ou Visio. On choisit celles que l'on garde.
 - Un schéma repris de kyfRev garde les équipements présents sur plusieurs pages, les câbles d'une page à une autre, ses zones, ses notes et son inventaire. Les notes ne se voient pas encore.
 - Une page illisible n'arrête plus l'import : le compte rendu la nomme, et les autres arrivent.
 - Les relations d'un schéma de kyfRev sont comptées et restent dans son fichier d'origine.
+- Exporter plusieurs pages d'un coup vers draw.io et Visio : vous cochez les pages, et les renvois d'une page à l'autre restent des liens.
+- Exporter vers kyfRev (.json), toujours dans un nouveau fichier. Ce que kyfRev ne sait pas garder est dit avant.
 
 ### Corrigé
 

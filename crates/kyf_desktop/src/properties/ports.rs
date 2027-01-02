@@ -7,7 +7,7 @@ use super::addresses::shortened;
 use super::panel::{BODY_PAD, See};
 use super::pieces::{Note, Tone};
 use super::port_fields::Form;
-use super::{Active, Ask, Enter, Entry, Properties, Typed};
+use super::{Active, Ask, Enter, Entry, Properties};
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, regular, strong};
 use crate::widgets::{
     Button, Field, Glyph, Look, MOST_SEARCHED, SMALL_HEIGHT, announce, bound_to, clip_node, focus_ring,
@@ -88,6 +88,8 @@ pub(super) struct Ports {
     pub(super) bulk: Option<Bulk>,
     /// Ce qui y est tapé, quand le clavier est ailleurs : cela vaudra pour les ports choisis au moment de valider.
     pub(super) draft: Option<Active>,
+    /// Le VLAN voix, de même.
+    pub(super) voice: Option<Active>,
     /// Ce que disait ce champ de ces ports, tant que ni eux ni le schéma ne changent.
     pub(super) shared: Option<(Version, HashSet<ObjectId>, Vec<String>)>,
     /// Ce champ a servi : il se ferme.
@@ -229,14 +231,6 @@ impl Ports {
         own.map(|line| &line.id)
     }
 
-    /// Cette saisie, pour les ports choisis maintenant si elle en règle plusieurs.
-    pub(super) fn for_chosen(&self, mut typed: Typed) -> Typed {
-        if typed.field.is_shared() {
-            typed.field = typed.field.with_ports(&self.chosen());
-        }
-        typed
-    }
-
     /// Ce que dit le champ des ports choisis : à quels agrégats il vaut. Avec des milliers de ports, ce n'est pas à refaire à chaque image.
     pub(super) fn shared_notes(&mut self, see: &See<'_>, device: &ObjectId) -> Vec<String> {
         let version = see.session.version();
@@ -348,7 +342,7 @@ impl Properties {
             };
         }
         let changes = see.session.changes();
-        if !changes && self.ports.draft.is_some() {
+        if !changes && (self.ports.draft.is_some() || self.ports.voice.is_some()) {
             // À l'image suivante, la fenêtre dira que cette saisie est perdue.
             ui.ctx().request_repaint();
         } else if !changes {
@@ -678,7 +672,8 @@ impl Properties {
         if response.clicked() {
             asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
             self.ports.checked.clear();
-            (self.ports.bulk, self.ports.draft, self.ports.offers) = (None, None, false);
+            (self.ports.bulk, self.ports.offers) = (None, false);
+            (self.ports.draft, self.ports.voice) = (None, None);
             self.enters = Some(Enter::First);
         }
         let mut left = if fits {
@@ -702,7 +697,7 @@ impl Properties {
             if own.is_some() {
                 asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
                 self.ports.bulk = own.filter(|own| bulk != Some(*own));
-                (self.ports.draft, self.ports.form) = (None, None);
+                (self.ports.draft, self.ports.voice, self.ports.form) = (None, None, None);
                 if let Some(field) = self.bulk_field() {
                     self.enters = Some(Enter::Own(field));
                 }

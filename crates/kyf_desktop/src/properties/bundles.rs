@@ -17,9 +17,9 @@ use eframe::egui::{
     WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use kyf_app::Command;
-use kyf_app::details::{self, BundleLine};
+use kyf_app::details::{self, Agreement, BundleLine};
 use kyf_app::files::Work;
-use kyf_app::model::ObjectId;
+use kyf_app::model::{Lacp, ObjectId};
 use kyf_app::plan::Version;
 use std::sync::Arc;
 
@@ -45,10 +45,16 @@ pub(super) struct Bundles {
 struct Seen {
     key: (Work, ObjectId, Version),
     lines: Vec<BundleLine>,
+    /// Ce qu'ils disent de celui d'en face.
+    agreements: Vec<Agreement>,
 }
 
 fn line_id(bundle: &ObjectId) -> Id {
     Id::unique(("Agrégat", bundle))
+}
+
+fn negotiation_id(bundle: &ObjectId) -> Id {
+    Id::unique(("Négociation d'un agrégat", bundle))
 }
 
 impl Properties {
@@ -58,6 +64,14 @@ impl Properties {
         self.enters = Some(Enter::At(line_id(&bundle)));
         self.links.bundles.open = Some(bundle);
         self.links.bundles.reveals = true;
+    }
+
+    /// La même chose, le clavier sur sa négociation.
+    pub fn show_negotiation(&mut self, bundle: ObjectId, lacp: Option<Lacp>) {
+        let rank = details::NEGOTIATIONS.iter().position(|(own, _)| *own == lacp);
+        let choice = negotiation_id(&bundle).with(rank.unwrap_or_default());
+        self.show_bundle(bundle);
+        self.enters = Some(Enter::At(choice));
     }
 
     /// La rubrique, si l'équipement a des agrégats.
@@ -77,7 +91,12 @@ impl Properties {
             .is_none_or(|seen| seen.key != key)
         {
             let lines = details::bundles(see.session.document(), &key.1);
-            self.links.bundles.seen = Some(Arc::new(Seen { key, lines }));
+            let agreements = details::agreements(see.session.document(), &key.1);
+            self.links.bundles.seen = Some(Arc::new(Seen {
+                key,
+                lines,
+                agreements,
+            }));
         }
         let Some(seen) = self.links.bundles.seen.clone() else {
             return;
@@ -241,10 +260,7 @@ impl Properties {
         let mut all = details::NEGOTIATIONS.iter();
         let chosen = all.position(|(lacp, _)| *lacp == line.lacp && !is_newer);
         let parts = details::NEGOTIATIONS.map(|(_, name)| name);
-        let what = (
-            details::NEGOTIATION,
-            Id::unique(("Négociation d'un agrégat", &line.id)),
-        );
+        let what = (details::NEGOTIATION, negotiation_id(&line.id));
         let changes = see.session.changes();
         let asked = choice(inner, palette, what, &parts, chosen, changes, &mut self.own);
         if let Some((lacp, _)) = asked.and_then(|rank| details::NEGOTIATIONS.get(rank)) {
@@ -256,6 +272,21 @@ impl Properties {
         if is_newer {
             inner.add_space(5.0);
             Note::new(Tone::Plain, details::NEWER_NEGOTIATION.to_owned()).show(inner, palette);
+        }
+        let seen = self.links.bundles.seen.clone();
+        let all = seen.iter().flat_map(|seen| &seen.agreements);
+        for own in all.filter(|own| own.bundle == line.id) {
+            inner.add_space(5.0);
+            let note = Note {
+                tone: if own.is_wrong { Tone::Warning } else { Tone::Agreed },
+                parts: [String::new(), own.name.clone(), own.text.to_owned()],
+                to: Some(own.device.clone()),
+            };
+            let response = note.show(inner, palette);
+            self.own.push(response.id);
+            if response.clicked() {
+                asks.push(Ask::Go(own.device.clone()));
+            }
         }
         if changes {
             inner.add_space(ROWS);

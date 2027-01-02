@@ -1,14 +1,16 @@
 //! Le plan, dessiné en cellules de draw.io.
 
-use super::Options;
-use super::cells::{self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Tag, Title, Wire, Zone};
+use super::cells::{
+    self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Owner, Tag, Title, Way, Wire, Zone,
+};
+use super::pages::{Book, Look, Past, Sheet};
 use super::xml::{At, Color, Escaped, Number, Style, attribute};
-use super::{Report, cells::draw};
+use super::{Loss, Options, Report, cells::draw};
 use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
-use kyf_layout::{Drawing, Layout};
+use kyf_layout::{Drawing, Layout, Texts};
 use kyf_model::{CableShape, Document, one_line};
 use kyf_scene::label::{Side, TEXT_SIZE};
 use kyf_scene::path::Ellipse;
@@ -27,16 +29,82 @@ pub fn write(
     drawing: &Drawing,
     options: &Options,
 ) -> Option<(String, Report)> {
-    let ink = Cells {
-        theme: options.theme,
-        body: String::new(),
-        images: HashMap::new(),
+    let ink = Cells::new(options.theme);
+    let (ink, past) = draw(document, layout, drawing, options, ink, (Past::default(), None))?;
+    let title = one_line(document.title());
+    let name = if title.is_empty() { "Page-1" } else { &title };
+    let text = bounded(file(&ink.diagram(1, name)))?;
+    Some((text, past.finish()))
+}
+
+/// Écrit toutes ces pages. Comme [`write`], `None` si le fichier est trop gros.
+pub fn write_pages(sheets: &[Sheet], look: Look) -> Option<(String, Report)> {
+    let (options, book) = (look.options(), Book::new(sheets));
+    let (mut past, mut body, mut images) = (Past::default(), String::new(), HashMap::new());
+    let weight = |sheet: &Sheet| {
+        weight(
+            sheet
+                .document
+                .devices()
+                .iter()
+                .map(|device| kyf_catalog::find_or_generic(&device.kind)),
+        )
     };
-    let (ink, report) = draw(document, layout, drawing, options, ink)?;
-    let text = ink.finish(document.title());
+    let all: usize = sheets.iter().map(weight).sum();
+    for (rank, sheet) in sheets.iter().enumerate() {
+        let drawing = sheet
+            .layout
+            .clone()
+            .write(sheet.document, &Texts::of(sheet.document));
+        let ink = Cells {
+            images,
+            before: body.len(),
+            others: all - weight(sheet),
+            ..Cells::new(look.theme)
+        };
+        let (ink, told) = draw(
+            sheet.document,
+            sheet.layout,
+            &drawing,
+            &options,
+            ink,
+            (past, Some(&book)),
+        )?;
+        let name = book.name(rank);
+        let name = if name.is_empty() {
+            format!("Page-{}", rank + 1)
+        } else {
+            name
+        };
+        body.push_str(&ink.diagram(rank + 1, &name));
+        (past, images) = (told, ink.images);
+    }
+    past.report.add(
+        Loss::TitleOff,
+        usize::from(
+            sheets
+                .iter()
+                .any(|sheet| !one_line(sheet.document.title()).is_empty()),
+        ),
+    );
+    Some((bounded(file(&body))?, past.finish()))
+}
+
+/// Le fichier, une fois ses pages écrites.
+fn file(pages: &str) -> String {
+    format!("<mxfile host=\"kyfTopo\">\n{pages}</mxfile>\n")
+}
+
+/// Ce que pèsent les images de ces types.
+fn weight(kinds: impl Iterator<Item = &'static DeviceKind>) -> usize {
+    kinds.map(|kind| kind.svg.len() * 4 / 3).sum()
+}
+
+/// Ce texte, si notre lecture l'accepte.
+fn bounded(text: String) -> Option<String> {
     let bytes = text.as_bytes();
     let elements = bytes.windows(2).filter(|pair| pair[0] == b'<' && pair[1] != b'/');
-    (text.len() <= MAX_BYTES && elements.count() <= MAX_ELEMENTS).then_some((text, report))
+    (text.len() <= MAX_BYTES && elements.count() <= MAX_ELEMENTS).then_some(text)
 }
 
 struct Cells {
@@ -44,10 +112,24 @@ struct Cells {
     body: String,
     /// L'image de chaque type déjà employé.
     images: HashMap<&'static str, String>,
+    /// Octets des pages d'avant.
+    before: usize,
+    /// Octets des images des autres pages.
+    others: usize,
 }
 
 fn cable_id(link: usize) -> String {
     format!("c{}", link + 1)
+}
+
+/// Le cadre d'un renvoi.
+fn exit_id(rank: usize) -> String {
+    format!("r{rank}")
+}
+
+/// Son trait.
+fn exit_line(rank: usize) -> String {
+    format!("r{rank}-trait")
 }
 
 fn attributes(data: &Data) -> String {
@@ -58,19 +140,29 @@ fn attributes(data: &Data) -> String {
 }
 
 impl Cells {
+    fn new(theme: Theme) -> Self {
+        Self {
+            theme,
+            body: String::new(),
+            images: HashMap::new(),
+            before: 0,
+            others: 0,
+        }
+    }
+
     fn color(&self, token: Token) -> Color {
         Color(self.theme.color(token))
     }
 
-    fn finish(self, title: &str) -> String {
-        let title = Some(one_line(title)).filter(|title| !title.is_empty());
+    /// La page, à ce rang à partir de 1.
+    fn diagram(&self, rank: usize, name: &str) -> String {
         format!(
-            "<mxfile host=\"kyfTopo\">\n  <diagram id=\"page-1\" name=\"{}\">\n    \
+            "  <diagram id=\"page-{rank}\" name=\"{}\">\n    \
              <mxGraphModel dx=\"1200\" dy=\"800\" grid=\"1\" gridSize=\"10\" guides=\"1\" tooltips=\"1\" connect=\"1\" \
              arrows=\"1\" fold=\"1\" page=\"0\" pageScale=\"1\" pageWidth=\"1169\" pageHeight=\"827\" \
              background=\"{}\" math=\"0\" shadow=\"0\">\n      <root>\n        <mxCell id=\"0\"/>\n        \
-             <mxCell id=\"1\" parent=\"0\"/>\n{}      </root>\n    </mxGraphModel>\n  </diagram>\n</mxfile>\n",
-            Escaped(title.as_deref().unwrap_or("Page-1")),
+             <mxCell id=\"1\" parent=\"0\"/>\n{}      </root>\n    </mxGraphModel>\n  </diagram>\n",
+            Escaped(name),
             self.color(Token::Plan),
             self.body
         )
@@ -79,11 +171,12 @@ impl Cells {
 
 impl Ink for Cells {
     fn len(&self) -> usize {
-        self.body.len()
+        self.before + self.body.len()
     }
 
+    /// Toutes les pages ont leurs icônes, ou aucune.
     fn has_room(&self, kinds: &mut dyn Iterator<Item = &'static DeviceKind>) -> bool {
-        kinds.map(|kind| kind.svg.len() * 4 / 3).sum::<usize>() <= MAX_IMAGES
+        self.others + weight(kinds) <= MAX_IMAGES
     }
 
     fn zone(&mut self, zone: &Zone) {
@@ -215,7 +308,11 @@ impl Ink for Cells {
         let lines = tag.lines.iter().map(|line| Escaped(line).to_string());
         let lines = lines.collect::<Vec<String>>().join("<br>");
         let offset = Point::new(center.x - point.x, center.y - point.y);
-        let (cable, number) = (cable_id(tag.link), self.body.len());
+        let owner = match tag.owner {
+            Owner::Cable(link) => cable_id(link),
+            Owner::Exit(rank) => exit_line(rank),
+        };
+        let (cable, number) = (owner, self.body.len());
         let _ = writeln!(
             self.body,
             "        <object id=\"{cable}-t{number}\" label=\"{}\" decor=\"etiquette\"><mxCell style=\"{style}\" \
@@ -321,6 +418,89 @@ impl Ink for Cells {
             At(entry.corner)
         );
     }
+
+    fn exit(&mut self, way: &Way) {
+        let (id, line) = (exit_id(way.rank), exit_line(way.rank));
+        let style = exit_style(way, self.color(way.stroke.token));
+        let _ = write!(
+            self.body,
+            "        <object id=\"{line}\" label=\"\" decor=\"renvoi\"><mxCell style=\"{style}\" edge=\"1\" parent=\"1\" \
+             source=\"d{}\" target=\"{id}\"><mxGeometry relative=\"1\" as=\"geometry\">",
+            way.device.0 + 1
+        );
+        let inner = way
+            .route
+            .get(1..way.route.len().saturating_sub(1))
+            .unwrap_or_default();
+        if !inner.is_empty() {
+            self.body.push_str("<Array as=\"points\">");
+            for point in inner {
+                let _ = write!(self.body, "<mxPoint {}/>", At(*point));
+            }
+            self.body.push_str("</Array>");
+        }
+        self.body.push_str("</mxGeometry></mxCell></object>\n");
+
+        let [size, small] = way.sizes;
+        let html = format!(
+            "vers <b>{}</b><br><span style=\"font-size:{}px;color:{}\">{}</span>",
+            Escaped(way.name),
+            Number(small),
+            self.color(Token::Second),
+            Escaped(way.page)
+        );
+        let style = Style::new("rounded=1;absoluteArcSize=1;arcSize=4;html=1;whiteSpace=nowrap;align=center;verticalAlign=middle;spacing=0;")
+            .with("fillColor", self.color(Token::Plan))
+            .with("strokeColor", self.color(Token::Second))
+            .with("fontSize", Number(size))
+            .with("fontColor", self.color(Token::Text));
+        // draw.io nomme ainsi un lien vers une page du même fichier.
+        let link = way.target.map_or_else(String::new, |page| {
+            format!(" link=\"data:page/id,page-{}\"", page + 1)
+        });
+        let _ = writeln!(
+            self.body,
+            "        <object id=\"{id}\" label=\"{}\" decor=\"renvoi\"{link}><mxCell style=\"{style}\" vertex=\"1\" parent=\"1\">\
+             <mxGeometry {} width=\"{}\" height=\"{}\" as=\"geometry\"/></mxCell></object>",
+            Escaped(&html),
+            At(way.frame.min),
+            Number(way.frame.width()),
+            Number(way.frame.height())
+        );
+    }
+}
+
+/// Le trait d'un renvoi est collé à son équipement et à son cadre : l'un et l'autre se déplacent sans le perdre. Ni l'un ni l'autre ne se
+/// relisent : le câble est dit par les pages où il est entier.
+fn exit_style(way: &Way, color: Color) -> Style {
+    let mut style = Style::new(
+        "endArrow=none;startArrow=none;html=1;rounded=1;edgeStyle=orthogonalEdgeStyle;noEdgeStyle=1;",
+    )
+    .with("strokeColor", color)
+    .with("strokeWidth", Number(way.stroke.width));
+    if let Some(dash) = way.stroke.dash {
+        style = style
+            .with("dashed", 1)
+            .with("dashPattern", dash_pattern(dash))
+            .with("fixDash", 1);
+    }
+    for (side, square, point) in [
+        ("exit", way.device.1, way.route.first()),
+        ("entry", way.frame, way.route.last()),
+    ] {
+        let Some(point) = point else { continue };
+        style = style
+            .with(
+                &format!("{side}X"),
+                Fraction((point.x - square.min.x) / square.width()),
+            )
+            .with(
+                &format!("{side}Y"),
+                Fraction((point.y - square.min.y) / square.height()),
+            )
+            .with(&format!("{side}Perimeter"), 0);
+    }
+    style
 }
 
 /// Une part d'une longueur : le plan peut mesurer cent mille unités, trois décimales n'y suffiraient pas.
