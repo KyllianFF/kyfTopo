@@ -4,9 +4,8 @@ use super::add::message;
 use super::display::press;
 use super::follow::show as show_views;
 use super::modify::{at, click, focused, names_chosen};
-use super::ports::{click_on, id, key};
+use super::ports::{id, key};
 use super::properties::{alt_enter, calm, is_open as has_drawer, retype, show, tab, undo};
-use super::review::put;
 use super::*;
 use kyf_app::addressing::texts;
 use kyf_app::model::{
@@ -110,6 +109,7 @@ pub(crate) fn planche() -> Document {
 }
 
 /// De très grands réseaux, de l'IPv6, des chevauchements, et trente VLAN.
+#[cfg(windows)]
 fn grand() -> Document {
     let mut devices = Vec::new();
     let mut put = |name: String, kind: &str, address: &str| {
@@ -1045,6 +1045,8 @@ fn mesurer_les_images() {
 
 #[cfg(windows)]
 mod images {
+    use super::super::ports::click_on;
+    use super::super::review::put;
     use super::*;
     use std::path::PathBuf;
     use std::sync::PoisonError;
