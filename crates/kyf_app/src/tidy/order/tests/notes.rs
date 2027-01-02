@@ -261,18 +261,143 @@ fn stolen(page: &Document, bodies: &[Rect], own: usize, frame: &Rect) -> Option<
     })
 }
 
+/// Les zones qu'un agrandissement rapproche à moins d'un air d'une autre, ou d'un équipement du dehors.
+fn crowded(page: &Document, bodies: &[Rect], grown: &[(usize, Rect)]) -> Vec<String> {
+    let before: Vec<Rect> = page
+        .areas()
+        .iter()
+        .map(|area| kyf_layout::area_frame(area).rect)
+        .collect();
+    let mut after = before.clone();
+    for (rank, frame) in grown {
+        after[*rank] = *frame;
+    }
+    let mut found = Vec::new();
+    for (rank, _) in grown {
+        let (from, to) = (before[*rank], after[*rank]);
+        let zones = before
+            .iter()
+            .zip(&after)
+            .zip(page.areas())
+            .map(|((was, is), area)| (was, is, &area.name));
+        let devices = bodies
+            .iter()
+            .zip(page.devices())
+            .map(|(own, device)| (own, own, &device.name));
+        for (was, is, name) in zones.chain(devices) {
+            let least = gap(&from, was).min(12.0);
+            if !from.intersects(was) && (to.intersects(is) || gap(&to, is) < least - 1e-6) {
+                found.push(format!(
+                    "{} et {name} : {:.1}",
+                    page.areas()[*rank].name,
+                    gap(&to, is)
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// Ce que des tirages ont donné.
+#[derive(Default)]
+struct Tally {
+    draws: usize,
+    all: usize,
+    lone: usize,
+    /// Dehors, puis en zone : près d'un équipement, et combien n'ont plus de place près de lui.
+    hosted: [usize; 2],
+    alone: [usize; 2],
+    /// Sorties de leur zone, et celles qui auraient pu l'agrandir.
+    homeless: usize,
+    cramped: usize,
+    /// Zones agrandies, et ce qu'elles serrent.
+    grown: usize,
+    tight: Vec<String>,
+    /// Mauvais voisins : dehors, en zone, puis près de qui ne suivait personne.
+    wrong: Vec<(String, usize)>,
+    unsaid: usize,
+    /// La distance de chacune à son équipement, avant et après.
+    gaps: [Vec<f64>; 2],
+}
+
+impl Tally {
+    fn add(&mut self, other: Self) {
+        self.draws += other.draws;
+        self.all += other.all;
+        self.lone += other.lone;
+        for place in 0..2 {
+            self.hosted[place] += other.hosted[place];
+            self.alone[place] += other.alone[place];
+        }
+        self.homeless += other.homeless;
+        self.cramped += other.cramped;
+        self.grown += other.grown;
+        self.tight.extend(other.tight);
+        self.wrong.extend(other.wrong);
+        self.unsaid += other.unsaid;
+        for (own, other) in self.gaps.iter_mut().zip(other.gaps) {
+            own.extend(other);
+        }
+    }
+}
+
 /// Mille tirages de notes dans des plans rangés. Aucune ne cache rien ni n'a l'air de parler d'un autre équipement que le sien, dehors
 /// comme dans une zone, et celles qui n'accompagnent plus personne sont annoncées.
+///
+/// En quatre parts lancées ensemble, jugées d'un seul compte.
 fn draw_a_thousand(how: Tidy) {
+    let parts = std::thread::scope(|scope| {
+        let parts = [0, 1, 2, 3].map(|part| scope.spawn(move || draw_a_quarter(how, part)));
+        parts.map(|part| part.join().unwrap())
+    });
+    let mut tally = Tally::default();
+    parts.into_iter().for_each(|part| tally.add(part));
+    let Tally {
+        draws,
+        all,
+        lone,
+        hosted,
+        alone,
+        homeless,
+        cramped,
+        grown,
+        tight,
+        wrong,
+        unsaid,
+        mut gaps,
+    } = tally;
+    let [before, after] = gaps.each_mut().map(|gaps| {
+        gaps.sort_by(f64::total_cmp);
+        gaps[gaps.len() / 2]
+    });
+    let count = |place: usize| wrong.iter().filter(|(_, own)| *own == place).count();
+    println!(
+        "{how:?} : {draws} tirages, {all} notes, {lone} seules. Près d'un équipement, dehors puis en zone : {hosted:?}, sans place {alone:?}, médiane {before:.0} puis {after:.0}. Hors de leur zone {homeless}, dont {cramped} qui auraient pu l'agrandir. Mauvais voisin {:?}, mal annoncées {unsaid}. Zones agrandies {grown}, serrées {}",
+        [count(0), count(1), count(2)],
+        tight.len()
+    );
+    assert_eq!(wrong.first(), None);
+    assert_eq!(tight.first(), None);
+    assert_eq!((unsaid, cramped), (0, 0));
+    assert!(draws >= 1_000 && hosted[0] > 300 && hosted[1] > 300 && lone > 500);
+    assert!(
+        after < 84.0 && (alone[0] + alone[1]) * 5 < (hosted[0] + hosted[1]) * 2 && homeless * 20 < all,
+        "{after} {alone:?} {homeless}"
+    );
+}
+
+/// Un quart de ces tirages.
+fn draw_a_quarter(how: Tidy, part: u64) -> Tally {
     const DRAWS: u64 = 12;
     let (mut draws, mut all, mut lone, mut homeless, mut cramped) = (0, 0, 0, 0, 0);
     // Dehors, puis en zone : près d'un équipement, et combien n'ont plus de place près de lui.
     let (mut hosted, mut alone) = ([0; 2], [0; 2]);
+    let (mut grown, mut tight) = (0, Vec::new());
     let (mut wrong, mut unsaid) = (Vec::new(), 0);
     let mut gaps: [Vec<f64>; 2] = Default::default();
-    for seed in 0..60 {
+    for seed in (part..60).step_by(4) {
         for shape in SHAPES {
-            if draws >= 1_000 {
+            if draws >= 250 {
                 break;
             }
             let session = Session::new(rooms(seed, shape));
@@ -296,6 +421,8 @@ fn draw_a_thousand(how: Tidy) {
                 let found = tiers::notes(looks, &middles, keeps, &AtomicBool::new(false)).unwrap();
                 let moves: HashMap<usize, Position> = found.shifts.iter().copied().collect();
                 draws += 1;
+                grown += found.areas.len();
+                tight.extend(crowded(new.document(), &is, &found.areas));
                 let mut apart = 0;
                 for (rank, frame) in frames(&page) {
                     let by = moves.get(&rank).copied().unwrap_or_default();
@@ -346,22 +473,20 @@ fn draw_a_thousand(how: Tidy) {
             }
         }
     }
-    let [before, after] = gaps.each_mut().map(|gaps| {
-        gaps.sort_by(f64::total_cmp);
-        gaps[gaps.len() / 2]
-    });
-    let count = |place: usize| wrong.iter().filter(|(_, own)| *own == place).count();
-    println!(
-        "{how:?} : {draws} tirages, {all} notes, {lone} seules. Près d'un équipement, dehors puis en zone : {hosted:?}, sans place {alone:?}, médiane {before:.0} puis {after:.0}. Hors de leur zone {homeless}, dont {cramped} qui auraient pu l'agrandir. Mauvais voisin {:?}, mal annoncées {unsaid}",
-        [count(0), count(1), count(2)]
-    );
-    assert_eq!(wrong.first(), None);
-    assert_eq!((unsaid, cramped), (0, 0));
-    assert!(draws >= 1_000 && hosted[0] > 300 && hosted[1] > 300 && lone > 500);
-    assert!(
-        after < 84.0 && (alone[0] + alone[1]) * 5 < (hosted[0] + hosted[1]) * 2 && homeless * 20 < all,
-        "{after} {alone:?} {homeless}"
-    );
+    Tally {
+        draws,
+        all,
+        lone,
+        hosted,
+        alone,
+        homeless,
+        cramped,
+        grown,
+        tight,
+        wrong,
+        unsaid,
+        gaps,
+    }
 }
 
 #[test]

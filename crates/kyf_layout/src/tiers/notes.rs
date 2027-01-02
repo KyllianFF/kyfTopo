@@ -269,8 +269,8 @@ impl Cables {
         all.filter(move |[from, to]| crosses(*from, *to, &place))
     }
 
-    /// Vrai si un câble longe un bord de ce cadre.
-    fn skims(&self, frame: &Rect) -> bool {
+    /// Sur quelle longueur des câbles longent les bords de ce cadre, en tout.
+    fn skimmed(&self, frame: &Rect) -> f64 {
         let (min, max) = (frame.min, frame.max);
         let edges = [
             [min, Point::new(max.x, min.y)],
@@ -278,21 +278,27 @@ impl Cables {
             [min, Point::new(min.x, max.y)],
             [Point::new(max.x, min.y), max],
         ];
-        edges.into_iter().any(|[from, to]| {
+        let along = edges.into_iter().flat_map(|[from, to]| {
             let edge = Rect::from_points(from, to).expand(SKIM.0);
-            self.index.at(&edge).any(|rank| {
+            let mut near: Vec<usize> = self.index.at(&edge).collect();
+            near.sort_unstable();
+            near.dedup();
+            near.into_iter().map(move |rank| {
                 let [a, b] = self.all[rank];
                 let shared = |low: f64, high: f64, one: f64, other: f64| {
-                    high.min(one.max(other)) - low.max(one.min(other)) > SKIM.1
+                    high.min(one.max(other)) - low.max(one.min(other))
                 };
                 let is_near = |one: f64, other: f64| (one - other).abs() < SKIM.0;
-                if from.y == to.y {
-                    is_near(a.y, from.y) && is_near(b.y, from.y) && shared(from.x, to.x, a.x, b.x)
+                if from.y == to.y && is_near(a.y, from.y) && is_near(b.y, from.y) {
+                    shared(from.x, to.x, a.x, b.x)
+                } else if from.x == to.x && is_near(a.x, from.x) && is_near(b.x, from.x) {
+                    shared(from.y, to.y, a.y, b.y)
                 } else {
-                    is_near(a.x, from.x) && is_near(b.x, from.x) && shared(from.y, to.y, a.y, b.y)
+                    0.0
                 }
             })
-        })
+        });
+        along.filter(|length| *length > SKIM.1).sum()
     }
 }
 
@@ -800,7 +806,7 @@ impl<'a> Page<'a> {
                 let before = self.zones[*zone].is;
                 let after = before.union(&inner.expand(INNER));
                 if after != before {
-                    if !self.can_be(*zone, &after) || self.cables[1].skims(&after) {
+                    if !self.can_be(*zone, &after) {
                         return None;
                     }
                     frames.push((*zone, after));
@@ -817,15 +823,22 @@ impl<'a> Page<'a> {
         Some(place)
     }
 
-    /// Vrai si cette zone peut prendre ce cadre sans couvrir personne de plus.
+    /// Vrai si cette zone peut prendre ce cadre sans couvrir personne de plus, ni s'en approcher à moins d'un air, ni longer un câble de
+    /// plus. Ce qui la serrait déjà ne l'empêche pas de grandir ailleurs.
     fn can_be(&self, zone: usize, after: &Rect) -> bool {
         let own = &self.zones[zone];
-        let covers = |frame: &Rect| frame.intersects(after) && !frame.intersects(&own.is);
-        let mut rooms = self.rooms.under(after);
+        let covers = |frame: &Rect| {
+            !frame.intersects(&own.is)
+                && (frame.intersects(after) || gap(after, frame) < AIR.min(gap(&own.is, frame)))
+        };
+        let airy = after.expand(AIR);
+        let mut rooms = self.rooms.under(&airy);
+        let cables = &self.cables[1];
         let mut zones = self.zones.iter();
         let mut notes = self.slips.iter();
         !own.area.locked
             && after.width().max(after.height()) <= MAX_SIDE
+            && cables.skimmed(after) <= cables.skimmed(&own.is) + HAIR
             && !rooms.any(|rank| covers(&self.rooms.all[rank]))
             && !zones.any(|other| covers(&other.is))
             && !notes.any(|slip| slip.is.is_some_and(|is| slip.is_drawn && covers(&is)))
