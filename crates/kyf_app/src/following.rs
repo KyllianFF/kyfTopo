@@ -218,6 +218,20 @@ impl Passing {
         [starts('T'), self.mixed > 0 || starts('U')]
     }
 
+    /// « 4 câbles, 5 équipements, 1 d'un seul côté » : tout, là où la place ne manque pas.
+    pub fn detail(&self) -> String {
+        let whole = self.summary(false);
+        if self.vlan.cables == 0 {
+            return whole;
+        }
+        let devices = format!("{} équipement{}", count(self.devices), plural(self.devices));
+        match whole.split_once(", ") {
+            // Le reste suit les équipements ; seuls, ils y sont déjà.
+            Some((cables, rest)) if rest != devices => format!("{cables}, {devices}, {rest}"),
+            _ => whole,
+        }
+    }
+
     /// « 4 câbles, 5 équipements ». `short` : là où la place manque, les câbles seulement. Ceux où il s'arrête se disent toujours, et ceux
     /// dont un port est coupé se comptent à part.
     pub fn summary(&self, short: bool) -> String {

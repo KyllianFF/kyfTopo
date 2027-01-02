@@ -2,7 +2,17 @@
 
 kyfTopo dessine des schémas de réseau sous Windows. Il marche sans Internet, et chaque schéma est un fichier à vous. Ce guide se lit en une dizaine de minutes ; les réseaux des exemples sont inventés.
 
-[Installer](#installer-et-retirer) · [Premier schéma](#un-premier-schéma-en-cinq-gestes) · [Équipements et câbles](#équipements-câbles-ports-et-vlan) · [Adressage](#adressage) · [Pages](#pages) · [Zones, notes et relations](#zones-textes-notes-et-relations) · [Ranger](#ranger) · [Revue](#revue) · [Présenter](#présenter) · [Importer et exporter](#importer-et-exporter) · [Partager](#partager-sans-montrer-noms-ni-adresses) · [Fichiers](#fichiers-brouillons-versions-corbeille) · [Raccourcis](#raccourcis-clavier) · [Réglages](#réglages) · [Problèmes](#problèmes-courants) · [Limites](#ce-que-kyftopo-ne-fait-pas)
+[Où est quoi](#où-est-quoi) · [Installer](#installer-et-retirer) · [Premier schéma](#un-premier-schéma-en-cinq-gestes) · [Équipements et câbles](#équipements-câbles-ports-et-vlan) · [Adressage](#adressage) · [Pages](#pages) · [Zones, notes et relations](#zones-textes-notes-et-relations) · [Ranger](#ranger) · [Revue](#revue) · [Présenter](#présenter) · [Importer et exporter](#importer-et-exporter) · [Partager](#partager-sans-montrer-noms-ni-adresses) · [Fichiers](#fichiers-brouillons-versions-corbeille) · [Raccourcis](#raccourcis-clavier) · [Réglages](#réglages) · [Problèmes](#problèmes-courants) · [Limites](#ce-que-kyftopo-ne-fait-pas)
+
+## Où est quoi
+
+- **En haut, le fichier.** « kyfTopo » ouvre le menu : ouvrir, importer, enregistrer, versions, paramètres, thème. Puis « Mes schémas », les schémas ouverts, « + », annuler et rétablir, la recherche, « Adresses », « Revue », « Exporter » et « Présenter ». Le vide et « Enregistré à… » déplacent la fenêtre.
+- **Sur le plan**, les sept outils : sélection, déplacement, « Ajouter », « Connecter », « Relation », « Zone » et « Texte ».
+- **En bas, la page et la façon de la regarder.** Les pages, « + », « Réorganiser », la vue (« Physique » ou un VLAN), « Voisinage », « Légende », « Affichage », le zoom et « Tout voir ».
+
+Dans une fenêtre étroite, des boutons perdent leur mot. Plus étroite encore, ceux du haut passent dans le menu « kyfTopo », « Légende » dans « Affichage », « Nouvelle page » dans la liste des pages, et le pourcentage ouvre le zoom. « Voisinage » n'est pas encore disponible.
+
+`F6` mène du haut au plan, puis au panneau ouvert et au pied.
 
 ## Installer et retirer
 
@@ -71,13 +81,13 @@ Plusieurs équipements choisis se règlent ensemble.
 
 **Agrégats.** Choisissez au moins deux câbles entre les deux mêmes équipements, puis clic droit, « Réunir en agrégat… ». Sa négociation se choisit : LACP actif, LACP passif ou statique.
 
-**Suivre un VLAN.** La liste « Physique », en haut à droite, contient les VLAN du schéma. Le plan pâlit là où celui que vous choisissez ne passe pas.
+**Suivre un VLAN.** La liste « Physique », en bas, contient les VLAN du schéma. Le plan pâlit là où celui que vous choisissez ne passe pas. Son nom prend la place de « Physique », avec deux flèches pour passer au précédent ou au suivant, et une croix pour revenir. Si la place le permet, le pied dit combien de câbles le portent, et combien d'un seul côté.
 
-**Ce que le plan écrit.** L'œil de la barre du bas (« Affichage ») montre « Noms », « Adresses et VLAN » ou « Tout », change la forme des câbles, montre ou cache les relations, et ouvre la légende. Les ports s'écrivent à partir de 150 %.
+**Ce que le plan écrit.** L'œil, en bas (« Affichage »), montre « Noms », « Adresses et VLAN » ou « Tout », change la forme des câbles, et montre ou cache les relations. « Légende », à côté (`L`), ouvre la légende. Les ports s'écrivent à partir de 150 %.
 
 ## Adressage
 
-« Adressage… » est dans la liste « Physique », en haut à droite, et dans l'onglet « Réseau ». Il lit les adresses de toutes les pages et les range par plage : passerelle, adresses prises et libres, prochaine libre, doublons, adresses hors de leur plage. Un clic sur une plage donne son détail. « Chercher une adresse, un nom » dit si une adresse est prise, et par qui.
+« Adresses », en haut à droite, ouvre le panneau « Adressage » ; « Adressage… », dans l'onglet « Réseau », aussi. Il lit les adresses de toutes les pages et les range par plage : passerelle, adresses prises et libres, prochaine libre, doublons, adresses hors de leur plage. Un clic sur une plage donne son détail. « Chercher une adresse, un nom » dit si une adresse est prise, et par qui.
 
 **D'où viennent les plages.** Du champ « Sous-réseaux » de chaque VLAN, dans « VLAN du schéma… » (liste « Physique »). On peut en écrire plusieurs, en IPv4 ou en IPv6, séparés par une virgule : `10.0.20.0/24, 2001:db8:20::/64`. Sinon, d'une adresse écrite avec son masque, comme `10.0.10.21/24` : la plage est alors « Pas déclarée ».
 
@@ -91,7 +101,7 @@ Plusieurs équipements choisis se règlent ensemble.
 
 ## Pages
 
-Le bouton « Page 1 », en haut à gauche, ajoute, renomme, duplique, range et retire les pages. `Ctrl+Page préc.` et `Ctrl+Page suiv.` passent de l'une à l'autre.
+Les pages sont en bas à gauche, une par onglet. Un clic y va ; un clic droit les renomme, les duplique, les range ou les retire ; un double clic les renomme. « + » en ajoute une. Un clic sur la page que vous regardez ouvre la liste de toutes. `Ctrl+Page préc.` et `Ctrl+Page suiv.` passent de l'une à l'autre.
 
 - **Un équipement sur plusieurs pages** : clic droit, « Montrer aussi sur… ». C'est le même partout, avec une place sur chaque page.
 - **Un câble vers une autre page** finit par un renvoi. Un clic y mène.
@@ -105,11 +115,11 @@ Le bouton « Page 1 », en haut à gauche, ajoute, renomme, duplique, range et r
 
 **Relation** (`R`) : ce qui lie deux équipements sans câble, comme « SRV-Web utilise SRV-Base ». Choisissez la sorte, puis cliquez les deux équipements. Il y en a quinze, dont « Flux vers », « Sauvegarde vers », « Surveille » et « Tunnel VPN avec ». Le nom est facultatif. Elle se dessine en arc fin et en tirets. kyfTopo ne vérifie pas qu'elle existe, et la Revue ne lit que les câbles.
 
-« Affichage » les montre « Toutes », « Du choisi » ou « Aucune ». À partir de 21 sur une page, seules celles de l'équipement choisi se montrent au départ. « Relations du schéma… » les liste et les cherche.
+« Affichage » les montre « Toutes », « Du choisi » ou « Aucune ». À partir de 21 sur une page, seules celles de l'équipement choisi se montrent au départ. « Relations du schéma… », au bas du menu « Relation », les liste et les cherche.
 
 ## Ranger
 
-Dans la barre du bas, les petits blocs ouvrent « Réorganiser » :
+« Réorganiser », en bas, ouvre :
 
 - « Aligner en ligne », « Aligner en colonne », « Espacer également », pour les équipements choisis ;
 - « Redresser… » met en ligne ce qui l'est presque, sans changer la forme du plan ;
@@ -144,7 +154,7 @@ Une Revue vide ne prouve pas que le réseau est juste. Rien n'est lu sur vos app
 
 ### Importer
 
-« Importer un schéma… » est sur l'accueil et dans « ··· ». Un compte rendu dit ce qui est repris, approché et laissé. Rien n'est posé avant « Garder », et votre fichier d'origine ne change pas.
+« Importer un schéma… » est sur l'accueil et dans le menu « kyfTopo », en haut à gauche. Un compte rendu dit ce qui est repris, approché et laissé. Rien n'est posé avant « Garder », et votre fichier d'origine ne change pas.
 
 | Depuis | Repris | Perdu ou approché |
 |---|---|---|
@@ -156,7 +166,7 @@ Les anciens `.vsd`, les fichiers à macros et les fichiers protégés sont refus
 
 ### Exporter
 
-« Exporter… » est en haut à droite. La fenêtre dit d'abord ce qui change dans le format choisi, puis montre l'aperçu. Votre schéma ne change pas. **Pour continuer à travailler, gardez toujours le `.kyftopo`.**
+« Exporter » est en haut à droite. La fenêtre dit d'abord ce qui change dans le format choisi, puis montre l'aperçu. Votre schéma ne change pas. **Pour continuer à travailler, gardez toujours le `.kyftopo`.**
 
 | Format | Pages | Gardé | Perdu |
 |---|---|---|---|
@@ -205,7 +215,7 @@ Envoyez le fichier **exporté**, jamais votre `.kyftopo` de travail. Masquer ne 
 
 **Changé ailleurs.** Si un autre poste ou un dossier synchronisé a changé le fichier, kyfTopo demande laquelle garder : « Enregistrer la mienne à côté », « Garder la mienne » ou « Prendre celle du disque ». L'autre va dans les versions précédentes. Deux personnes ne travaillent pas en même temps sur un schéma.
 
-**Les versions.** « ··· », « Versions précédentes… » : les 50 dernières, puis une par jour pendant 30 jours, dans la limite d'environ 500 Mo pour tous vos schémas. On en ouvre une à côté, ou on y revient. Elles sont **sur ce poste seulement** : ce n'est pas une sauvegarde. Si vous déplacez un fichier, retrouvez-le par « Chercher le fichier… », sur l'accueil : il garde alors ses versions.
+**Les versions.** Menu « kyfTopo », « Versions précédentes… » : les 50 dernières, puis une par jour pendant 30 jours, dans la limite d'environ 500 Mo pour tous vos schémas. On en ouvre une à côté, ou on y revient. Elles sont **sur ce poste seulement** : ce n'est pas une sauvegarde. Si vous déplacez un fichier, retrouvez-le par « Chercher le fichier… », sur l'accueil : il garde alors ses versions.
 
 **Supprimer.** Clic droit sur un schéma de l'accueil :
 
@@ -236,6 +246,8 @@ La liste complète se cherche dans « Paramètres », « Raccourcis ».
 | `Menu` ou `Maj+F10` | le menu du clic droit |
 | `+` · `-` · `Ctrl+0` · `Ctrl+1` | zoom avant · arrière · 100 % · tout voir |
 | `Ctrl+Page préc.` · `Ctrl+Page suiv.` | page précédente · suivante |
+| `L` | montrer ou cacher la légende |
+| `F6` · `Maj+F6` | partie suivante · précédente : en-tête, plan, panneau, pied |
 | `P` | présenter |
 | `Ctrl+N` · `Ctrl+O` · `Ctrl+S` · `Ctrl+Maj+S` | nouveau · ouvrir · enregistrer · enregistrer sous |
 | `Ctrl+W` · `Ctrl+Maj+T` · `Ctrl+Tab` | fermer l'onglet · rouvrir le dernier · onglet suivant |
@@ -244,7 +256,7 @@ La liste complète se cherche dans « Paramètres », « Raccourcis ».
 
 ## Réglages
 
-`Ctrl+,` ou « ··· », « Paramètres ». Tout prend effet tout de suite.
+`Ctrl+,`, ou menu « kyfTopo », « Paramètres ». Tout prend effet tout de suite.
 
 - **Apparence** : thème, taille du texte de 90 à 150 %, animations. Le contraste élevé suit Windows.
 - **Plan** : grille, aimantation (`Alt` maintenu l'évite), forme des câbles et étiquettes des **nouveaux** schémas.
@@ -263,7 +275,7 @@ Les réglages, les brouillons et les versions sont dans `%LOCALAPPDATA%\kyfTopo`
 | « Windows refuse l'écriture » | Enregistrez dans un autre dossier. Si c'est « Accès contrôlé aux dossiers », laissez-le actif. |
 | La Revue dit « Pannes : pas vérifiées. » | Ajoutez l'équipement « Internet » et reliez-le. |
 | Des noms ou des ports ne s'écrivent pas | Approchez-vous, ou regardez « Affichage ». |
-| « Revue », « Présenter » et « Exporter… » ont disparu | La fenêtre est étroite : ils sont dans « ··· », en haut. |
+| « Adresses », « Revue », « Présenter » ou « Exporter » ont disparu | La fenêtre est étroite : ils sont dans le menu « kyfTopo », en haut à gauche. |
 | Un câble entre deux pages ne se dessine pas | C'est normal : il finit par un renvoi. |
 
 Un défaut se signale [sur GitHub](https://github.com/KyllianFF/kyfTopo/issues). N'y joignez **jamais** un vrai schéma : refaites le cas avec un réseau inventé. La version se copie dans « Paramètres », « À propos ».

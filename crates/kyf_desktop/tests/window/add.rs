@@ -107,8 +107,8 @@ fn la_ligne_tient_dans_chaque_coin_et_pose_sous_le_pointeur() {
     let corners = [
         pos2(1.0, 120.0),
         pos2(wide - 1.0, 120.0),
-        pos2(1.0, tall - 1.0),
-        pos2(wide - 1.0, tall - 1.0),
+        pos2(1.0, tall - 33.0),
+        pos2(wide - 1.0, tall - 33.0),
         pos2(235.0, 300.0),
     ];
     for corner in corners {
@@ -117,7 +117,11 @@ fn la_ligne_tient_dans_chaque_coin_et_pose_sous_le_pointeur() {
         window.step();
         letters(&mut window, "/");
         window.run();
-        assert!(screen.contains_rect(area(&window, "Insérer")), "{corner:?}");
+        let line = area(&window, "Insérer");
+        assert!(screen.contains_rect(line), "{corner:?}");
+        for bar in [TITLE_BAR, FOOT] {
+            assert!(!line.intersects(area(&window, bar)), "{corner:?} {bar} {line:?}");
+        }
         let rows = window.root().children_recursive().filter_map(|node| {
             let node = node.accesskit_node();
             (node.role() == Role::ListBoxOption)
@@ -199,7 +203,7 @@ fn maj_et_dix_clics_posent_dix_equipements_sans_fermer() {
     let mut window = window(Sample::Empty);
     window.get_by_label("Ajouter").click();
     window.run();
-    assert_eq!(focused(&window).as_deref(), Some("Chercher un équipement"));
+    assert_eq!(focused(&window).as_deref(), Some(CATALOG_SEARCH));
     for _ in 0..10 {
         let tile = window
             .get_by_label("Ajouter : Switch administrable")
@@ -393,7 +397,7 @@ fn le_catalogue_cherche_range_et_se_parcourt_au_clavier() {
     window.key_press(Key::Escape);
     window.run();
     assert_eq!(tiles(&window).len(), 52);
-    assert_eq!(focused(&window).as_deref(), Some("Chercher un équipement"));
+    assert_eq!(focused(&window).as_deref(), Some(CATALOG_SEARCH));
     letters(&mut window, "zzz");
     window.run();
     assert!(tiles(&window).is_empty());
@@ -579,7 +583,9 @@ fn echap_ferme_un_champ_a_la_fois() {
     escape(&mut window);
     assert!(chosen(&window) && window.state().searched().is_empty());
     assert!(window.query_by_label("Ajouter : Switch administrable").is_none());
-    window.get_by_role_and_label(Role::TextInput, SEARCH).focus();
+    window
+        .get_by_role_and_label(Role::TextInput, CATALOG_SEARCH)
+        .focus();
     window.run();
     escape(&mut window);
     assert!(window.query_by_label("Ajouter : Switch administrable").is_some());
@@ -1116,7 +1122,10 @@ fn undone(text: &str, in_bar: bool, by_reader: bool) -> (Vec<String>, bool) {
     let is_kept = names.contains(&"Avant".to_owned());
     // Plus rien n'est en cours : il défait le pas d'avant.
     press_undo(&mut window, by_reader);
-    assert!(all_names(&window).contains(&"PC-101".to_owned()));
+    assert!(
+        all_names(&window).contains(&"PC-101".to_owned()),
+        "{text:?}, barre : {in_bar}, lecteur : {by_reader}"
+    );
     (names, is_kept)
 }
 
@@ -1286,7 +1295,7 @@ fn la_petite_barre_cache_le_moins_possible() {
             let own = hidden(bar);
             // Les trois autres côtés, à la même distance : aucun ne ferait mieux.
             let free = egui::Rect::from_min_max(
-                pos2(12.0, area(&window, STEPS).bottom() + 12.0),
+                pos2(12.0, area(&window, FOOT).bottom() + 12.0),
                 pos2(size[0] - 12.0, area(&window, "Outils").top() - 12.0),
             );
             let device = window.state().session().selected().unwrap().id.clone();

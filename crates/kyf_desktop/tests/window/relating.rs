@@ -9,7 +9,6 @@ use kyf_app::model::{RelationKind, Status};
 use kyf_app::session::relations::Relations;
 
 const NAME: &str = "Relation";
-const MORE: &str = "Autres commandes du plan";
 const CHOSEN: &str = "Relation choisie";
 const PANEL: &str = "Relations du schéma";
 /// Ce qui dit, une seule fois, que toutes ne se montrent pas.
@@ -40,9 +39,6 @@ fn select(window: &mut Window, names: &[&str]) {
 }
 
 pub(crate) fn open(window: &mut Window) {
-    if bar_button(window, NAME).is_none() {
-        press(window, MORE);
-    }
     press(window, NAME);
 }
 
@@ -56,19 +52,6 @@ fn key(window: &mut Window, key: Key) {
     window.key_press(key);
     window.run();
     settle(window);
-}
-
-/// « ··· » de la barre du bas, ou le menu « Relation » quand elle a la place.
-#[cfg(windows)]
-pub(crate) fn open_more(window: &mut Window) {
-    press(
-        window,
-        if bar_button(window, NAME).is_none() {
-            MORE
-        } else {
-            NAME
-        },
-    );
 }
 
 /// « Relations du schéma… », et combien il y en a.
@@ -419,16 +402,17 @@ fn le_panneau_trouve_une_relation_et_va_a_elle() {
     assert_eq!(window.query_all_by_role(Role::ListBoxOption).count(), 1);
 }
 
-/// « Relation » est dans la barre s'il y tient, sinon sous « ··· », jamais aux deux. En lecture seule, nulle part.
+/// « Relation » reste dans la barre à toutes les largeurs, tiroir ouvert compris. En lecture seule, ses sortes sont grisées et le tableau
+/// s'ouvre toujours.
 #[test]
-fn relation_est_dans_la_barre_ou_sous_ses_points() {
-    for (width, drawer, is_in_bar) in [
-        (1280.0, false, true),
-        (1280.0, true, true),
-        (900.0, false, true),
-        (900.0, true, false),
-        (470.0, false, false),
-        (3440.0, false, true),
+fn relation_est_toujours_dans_la_barre() {
+    for (width, drawer) in [
+        (1280.0, false),
+        (1280.0, true),
+        (900.0, false),
+        (900.0, true),
+        (470.0, false),
+        (3440.0, false),
     ] {
         let mut window = empty([width, 800.0]);
         if drawer {
@@ -437,19 +421,19 @@ fn relation_est_dans_la_barre_ou_sous_ses_points() {
             window.run();
             settle(&mut window);
         }
-        assert_eq!(bar_button(&window, NAME).is_some(), is_in_bar, "{width} {drawer}");
-        if !is_in_bar {
-            press(&mut window, MORE);
-            window.get_by_role_and_label(Role::MenuItem, NAME);
-        }
+        let own = bar_button(&window, NAME).unwrap().rect();
+        assert!(
+            area(&window, "Outils").contains_rect(own),
+            "{width} {drawer} {own:?}"
+        );
         let mut window = empty([width, 800.0]);
         window.state_mut().session_mut().freeze(true);
         settle(&mut window);
-        assert!(bar_button(&window, NAME).is_none());
-        if bar_button(&window, MORE).is_some() {
-            press(&mut window, MORE);
-            assert!(window.query_by_role_and_label(Role::MenuItem, NAME).is_none());
-        }
+        open(&mut window);
+        let kind = window.get_by_role_and_label(Role::MenuItem, "Utilise");
+        assert!(kind.accesskit_node().is_disabled(), "{width}");
+        open_all(&mut window);
+        assert!(is_shown(&window, PANEL), "{width}");
     }
 }
 

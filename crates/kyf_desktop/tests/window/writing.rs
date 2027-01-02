@@ -69,7 +69,7 @@ fn renames(window: &Window) -> bool {
 
 /// Ce qui est écrit dans la recherche du catalogue.
 fn catalog_text(window: &Window) -> Option<String> {
-    let fields = window.query_all_by_role_and_label(Role::TextInput, SEARCH);
+    let fields = window.query_all_by_role_and_label(Role::TextInput, CATALOG_SEARCH);
     let field = fields.last().filter(|_| shows_catalog(window))?;
     Some(field.accesskit_node().value().unwrap_or_default())
 }
@@ -177,7 +177,7 @@ fn le_catalogue_ouvert_garde_les_touches_pour_lui() {
     letters(&mut window, "hsa");
     settle(&mut window);
     assert_eq!(catalog_text(&window).as_deref(), Some("hsa"));
-    assert_eq!(focused(&window).as_deref(), Some(SEARCH));
+    assert_eq!(focused(&window).as_deref(), Some(CATALOG_SEARCH));
     // Un clic dans son fond, puis la liste des familles refermée : pareil.
     window.key_press(Key::Escape);
     window.run();

@@ -1,11 +1,12 @@
-//! Les pages d'un schéma (planche 2K) : leur bouton, leur liste, et les actions de chacune. Aller à une page, la jouer ou la dire est à
+//! Les pages d'un schéma (planches 2K et 2U) : leurs onglets dans le pied, leur liste, et les actions de chacune. Aller à une page, la jouer ou la dire est à
 //! l'application : voir [`crate::app`].
 
-use crate::bar::{EDGE, key, menu_frame};
+use crate::bar::{self, EDGE, FOOTER, key, menu_frame};
 use crate::sheet::said;
+use crate::strip::HEIGHT as HEADER;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use crate::widgets::{
-    Button, Field, Glyph, Line, Look, MOST_SEARCHED, clip_node, enter_field, enter_field_in, focus_ring,
+    CHEVRON, Field, Glyph, Line, MOST_SEARCHED, clip_node, enter_field, enter_field_in, faint, focus_ring,
     menu_rule, menu_title, scroll_edge, scroll_style, written,
 };
 use eframe::egui::{
@@ -13,16 +14,23 @@ use eframe::egui::{
     PopupCloseBehavior, PopupKind, Rect, RectAlign, Response, ScrollArea, Sense, SetOpenCommand, Stroke,
     StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
+use kyf_app::bar_texts;
 use kyf_app::details::READ_ONLY;
 use kyf_app::model::{Document, MAX_PAGE_NAME, MAX_PAGES, fold};
 use kyf_app::page_texts as texts;
 use kyf_app::plan::Version;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{Action, Arrow, Chord, Key as Cap, Mods};
+use kyf_app::tidy;
 use kyf_app::{PageCommand, page_name};
 
-/// Le nom sur le bouton, au plus et au moins.
-pub const NAME: (f32, f32) = (160.0, 80.0);
+/// Le nom sur un onglet, au plus, et au moins quand il est seul.
+const NAME: (f32, f32) = (130.0, 56.0);
+/// Hauteur d'un onglet, et taille de son texte.
+const TAB: (f32, f32) = (26.0, 13.0);
+/// Ses marges, et ce qui sépare son nom, son rang et sa flèche.
+const PAD: f32 = 9.0;
+const INNER: f32 = 6.0;
 /// Largeur de la liste, tour compris ; puis avec son champ.
 const WIDTH: (f32, f32) = (300.0, 340.0);
 /// Le tour de la liste et sa marge, des deux côtés.
@@ -34,7 +42,7 @@ const ROWS: f32 = 10.0;
 const ROW: f32 = 32.0;
 /// Hauteur d'un champ.
 const FIELD: f32 = 28.0;
-/// Entre la liste et l'îlot.
+/// Entre la liste et le pied.
 const GAP: f32 = 3.0;
 /// La coche d'une ligne, puis son nom, à partir de la gauche.
 const CHECK: f32 = 18.0;
@@ -65,58 +73,63 @@ pub enum Ask {
     Play(PageCommand),
 }
 
-/// Ce que dit le bouton des pages.
-pub struct Tag {
+/// Un onglet du pied, mis en page.
+pub struct Tab {
+    page: usize,
     name: String,
-    rank: String,
-    spoken: String,
-    tip: String,
-    most: f32,
+    /// Largeur de son nom entier, puis celle qu'il prend.
+    text: f32,
+    /// Son rang, s'il est seul : « 1/4 ».
+    rank: Option<(String, f32)>,
+    is_here: bool,
 }
 
-impl Tag {
-    /// Pour la page que l'on regarde. `most` : la largeur de son nom.
-    pub fn new(ui: &Ui, session: &Session, most: f32) -> Self {
-        let (document, page) = (session.document(), session.page());
-        let name = page_name(document, page);
-        let mut tip = format!(
-            "{} ({}, {})",
-            texts::NAME,
-            key(Action::PreviousPage),
-            key(Action::NextPage)
-        );
-        if wide(ui, &name) > most {
-            tip = format!("{name}\n{tip}");
-        }
+impl Tab {
+    /// L'onglet de cette page. `is_alone` : les autres ne se voient pas, et il dit son rang.
+    pub fn new(ui: &Ui, session: &Session, page: usize, is_alone: bool) -> Self {
+        let document = session.document();
+        let (name, is_here) = (page_name(document, page), page == session.page());
+        let rank = is_alone.then(|| {
+            let rank = format!("{}/{}", page + 1, document.page_count());
+            let wide = wide(ui, &rank, regular(SMALL));
+            (rank, wide)
+        });
         Self {
-            rank: format!("{}/{}", page + 1, document.page_count()),
-            spoken: texts::spoken_button(document, page),
+            text: wide(ui, &name, tab_font(is_here)),
+            page,
             name,
-            tip,
-            most,
+            rank,
+            is_here,
         }
     }
 
-    /// Le bouton.
-    pub fn button(&self) -> Button<'_> {
-        let button = Button::text(&self.spoken, Look::Bare).shows(&self.name);
-        button
-            .most(self.most)
-            .note(&self.rank)
-            .opens_list()
-            .tip(&self.tip)
+    /// Ce qu'il prend en plus de son nom.
+    fn around(&self) -> f32 {
+        let rank = self.rank.as_ref().map_or(0.0, |(_, wide)| INNER + wide);
+        let arrow = if self.is_here { INNER + CHEVRON } else { 0.0 };
+        2.0 * PAD + rank + arrow
+    }
+
+    /// Sa largeur, et la plus petite.
+    pub fn widths(&self) -> (f32, f32) {
+        let around = self.around();
+        (around + self.text.min(NAME.0), around + self.text.min(NAME.1))
     }
 }
 
-/// La largeur que voudrait le nom de la page que l'on regarde.
-pub fn natural(ui: &Ui, session: &Session) -> f32 {
-    wide(ui, &page_name(session.document(), session.page())).min(NAME.0)
+fn tab_font(is_here: bool) -> egui::FontId {
+    if is_here { strong(TAB.1) } else { regular(TAB.1) }
 }
 
-fn wide(ui: &Ui, name: &str) -> f32 {
+fn wide(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
     let color = egui::Color32::PLACEHOLDER;
-    let galley = ui.painter().layout_no_wrap(name.to_owned(), regular(TEXT), color);
-    galley.size().x.ceil()
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    galley.size().x.ceil() + 1.0
+}
+
+/// L'onglet de cette page, pour egui.
+pub fn tab_id(page: usize) -> Id {
+    Id::unique(("Onglet de page", page))
 }
 
 fn id() -> Id {
@@ -176,6 +189,12 @@ pub struct Pages {
     counts: Option<(Version, Vec<usize>)>,
     /// « Nouvelle page », à la dernière image.
     new: Option<Id>,
+    /// « Nouvelle page » est dans la liste : le pied n'a pas la place de son bouton.
+    pub adds: bool,
+    /// Les onglets du pied, et leur place.
+    tabs: Vec<(usize, Rect)>,
+    /// Le menu de cet onglet est ouvert, sans la liste.
+    lone: Option<usize>,
     /// Change quand les lignes ne sont plus les mêmes : elles ne glissent pas de l'une à l'autre.
     turn: u64,
 }
@@ -186,11 +205,6 @@ impl Pages {
         self.is_open
     }
 
-    /// Vrai une fois, quand elle vient de se fermer au clavier.
-    pub fn leaves(&mut self) -> bool {
-        std::mem::take(&mut self.leaves)
-    }
-
     /// L'ouvre sur cette page. `by_key` : le cadre du clavier se voit.
     pub fn open(&mut self, ctx: &Context, page: usize, by_key: bool) {
         *self = Self {
@@ -198,6 +212,8 @@ impl Pages {
             opens: true,
             rings: by_key,
             turn: self.turn + 1,
+            adds: self.adds,
+            tabs: std::mem::take(&mut self.tabs),
             ..Self::default()
         };
         self.go_line(ctx, page);
@@ -211,14 +227,20 @@ impl Pages {
             *self = Self {
                 leaves: by_key,
                 turn: self.turn,
+                adds: self.adds,
+                tabs: std::mem::take(&mut self.tabs),
                 ..Self::default()
             };
             ctx.request_repaint();
         }
     }
 
-    /// Donne le clavier à cette ligne.
+    /// Donne le clavier à cette ligne ou, sans la liste, à cet onglet.
     pub fn go_line(&mut self, ctx: &Context, page: usize) {
+        if !self.is_open {
+            ctx.memory_mut(|memory| memory.request_focus(tab_id(page)));
+            return ctx.request_repaint();
+        }
         (self.at, self.sees, self.takes) = (page, false, true);
         self.reveals = Some(None);
         ctx.memory_mut(|memory| memory.request_focus(row_id(page)));
@@ -227,6 +249,9 @@ impl Pages {
 
     /// Le donne à celle qui suit une page retirée, ou à la dernière : la recherche en cache peut-être. Sans aucune, il va au champ.
     pub fn go_after(&mut self, ctx: &Context, document: &Document, page: usize) {
+        if !self.is_open {
+            return self.go_line(ctx, page);
+        }
         let found = self.found(document);
         let next = found.iter().find(|own| **own >= page).or(found.last());
         if let Some(next) = next {
@@ -268,6 +293,202 @@ impl Pages {
             wanted.split_whitespace().all(|word| name.contains(word))
         };
         (0..document.page_count()).filter(is_wanted).collect()
+    }
+
+    /// Ouvre les actions de cette page sur son onglet.
+    pub fn open_lone(&mut self, ctx: &Context, page: usize) {
+        self.lone = Some(page);
+        ctx.request_repaint();
+    }
+
+    /// Les touches de l'onglet qui a le clavier, avant que le plan ne les voie. Entrée et Espace y pressent, comme partout.
+    pub fn listen_tabs(&mut self, ctx: &Context, session: &Session) -> Vec<bar::Ask> {
+        let mut asks = Vec::new();
+        let focused = ctx.memory(|memory| memory.focused());
+        let own = self
+            .tabs
+            .iter()
+            .position(|(page, _)| Some(tab_id(*page)) == focused);
+        let Some(rank) = own.filter(|_| !Popup::is_any_open(ctx)) else {
+            return asks;
+        };
+        let (page, changes) = (self.tabs[rank].0, session.changes());
+        let mut turn = 0_isize;
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                let Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                match key {
+                    Key::ArrowLeft if modifiers.is_none() => turn -= 1,
+                    Key::ArrowRight if modifiers.is_none() => turn += 1,
+                    Key::ArrowDown if modifiers.is_none() && page == session.page() => {
+                        asks.push(bar::Ask::Pages);
+                    }
+                    Key::ArrowUp | Key::ArrowDown if modifiers.is_none() => {}
+                    Key::F2 if changes => asks.push(bar::Ask::PageName(page)),
+                    Key::Menu if changes => asks.push(bar::Ask::PageMenu(page)),
+                    Key::F10 if modifiers.shift_only() && changes => asks.push(bar::Ask::PageMenu(page)),
+                    _ => return true,
+                }
+                false
+            });
+        });
+        if turn != 0 {
+            let next = (rank as isize + turn).clamp(0, self.tabs.len() as isize - 1) as usize;
+            let next = tab_id(self.tabs[next].0);
+            ctx.memory_mut(|memory| memory.request_focus(next));
+            ctx.request_repaint();
+        }
+        asks
+    }
+
+    /// Pose les onglets du pied, chacun à sa place. `is_still` : un aperçu attend sa réponse.
+    pub fn show_tabs(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        session: &Session,
+        laid: &[(Tab, Rect)],
+        is_still: bool,
+    ) -> Vec<bar::Ask> {
+        let mut asks = Vec::new();
+        self.tabs = laid.iter().map(|(tab, place)| (tab.page, *place)).collect();
+        let focused = ui.memory(|memory| memory.focused());
+        // Un seul arrêt de Tab pour tous : celui qui a le clavier, ou celui que l'on regarde.
+        let stop = laid.iter().map(|(tab, _)| tab.page);
+        let stop = stop.into_iter().find(|page| Some(tab_id(*page)) == focused);
+        let stop = stop.unwrap_or(session.page());
+        for (tab, place) in laid {
+            self.tab(
+                ui,
+                palette,
+                session,
+                (tab, *place),
+                (tab.page == stop, is_still),
+                &mut asks,
+            );
+        }
+        asks
+    }
+
+    fn tab(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        session: &Session,
+        (tab, place): (&Tab, Rect),
+        (is_stop, is_still): (bool, bool),
+        asks: &mut Vec<bar::Ask>,
+    ) {
+        let (page, is_here) = (tab.page, tab.is_here);
+        let focusable = if is_stop { Sense::FOCUSABLE } else { Sense::empty() };
+        let click = if is_still { Sense::empty() } else { Sense::CLICK };
+        let response = ui.interact(place, tab_id(page), click | focusable);
+        let spoken = texts::spoken_tab(session.document(), page);
+        response.widget_info(|| WidgetInfo::selected(Role::Tab, !is_still, is_here, &spoken));
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.clear_toggled();
+            node.set_selected(is_here);
+            node.set_position_in_set(page + 1);
+            node.set_size_of_set(session.document().page_count());
+            if is_still {
+                node.set_description(tidy::BUSY.to_owned());
+            } else if is_here {
+                node.set_expanded(self.is_open);
+                node.set_description(bar_texts::PAGE_HINT.to_owned());
+            }
+        });
+        if response.has_focus() {
+            ui.memory_mut(|memory| {
+                let filter = EventFilter {
+                    escape: false,
+                    ..KEYS
+                };
+                memory.set_focus_lock_filter(response.id, filter);
+            });
+        }
+        let is_over = response.hovered() && !is_still;
+        let painter = ui.painter();
+        let ink = match (is_still, is_over, is_here) {
+            (true, _, _) => faint(palette).0,
+            (false, true, _) => palette.on_active,
+            (false, false, true) => palette.ink,
+            (false, false, false) => palette.second,
+        };
+        let fill = match (is_over, is_here) {
+            (true, _) => palette.active,
+            (false, true) => palette.field,
+            (false, false) => egui::Color32::TRANSPARENT,
+        };
+        painter.rect_filled(place, RADIUS_TOUCH, fill);
+        if is_here {
+            let line = if self.is_open {
+                Stroke::new(2.0, palette.ink)
+            } else {
+                Stroke::new(1.0, palette.border)
+            };
+            painter.rect_stroke(place, RADIUS_TOUCH, line, StrokeKind::Inside);
+        }
+        let mut right = place.right() - PAD;
+        if is_here {
+            let at = pos2(right - CHEVRON / 2.0 + 2.0, place.center().y);
+            Glyph::Down.paint_in(painter, at, CHEVRON, ink);
+            right -= CHEVRON + INNER;
+        }
+        if let Some((rank, wide)) = &tab.rank {
+            let color = if is_over || is_still { ink } else { palette.second };
+            let at = pos2(right, place.center().y);
+            painter.text(at, Align2::RIGHT_CENTER, rank, regular(SMALL), color);
+            right -= wide + INNER;
+        }
+        let at = pos2(place.left() + PAD, place.top());
+        let room = vec2((right - at.x).max(0.0), place.height());
+        written(ui, &tab.name, tab_font(is_here), ink, at, room);
+        focus_ring(ui, &response, place, palette);
+
+        if is_still {
+            crate::widgets::tip(ui, response, tidy::BUSY);
+            return;
+        }
+        let changes = session.changes();
+        if response.double_clicked() && changes {
+            asks.push(bar::Ask::PageName(page));
+        } else if response.clicked() {
+            asks.push(if is_here {
+                bar::Ask::Pages
+            } else {
+                bar::Ask::Page(page)
+            });
+        } else if response.secondary_clicked() && changes {
+            asks.push(bar::Ask::PageMenu(page));
+        }
+        if is_here && std::mem::take(&mut self.leaves) {
+            response.request_focus();
+        }
+        if self.is_open || self.lone.is_some() || tab.text <= room.x && !is_here {
+            return;
+        }
+        let mut hint = String::new();
+        if tab.text > room.x {
+            hint = tab.name.clone();
+        }
+        if is_here {
+            let keys = [key(Action::PreviousPage), key(Action::NextPage)];
+            let line = format!("{} ({}, {})", texts::NAME, keys[0], keys[1]);
+            hint = if hint.is_empty() {
+                line
+            } else {
+                format!("{hint}\n{line}")
+            };
+        }
+        crate::widgets::tip(ui, response, &hint);
     }
 
     /// Les touches de la liste, avant que le plan ne les voie.
@@ -355,7 +576,7 @@ impl Pages {
                         key,
                         &found,
                         (in_search, in_new),
-                        session.changes() && count < MAX_PAGES,
+                        self.adds && session.changes() && count < MAX_PAGES,
                     );
                 }
                 Key::F2 if changes => self.name(ctx, session, self.at),
@@ -432,22 +653,34 @@ impl Pages {
         has_field
     }
 
-    /// Pose la liste sous l'îlot, si elle est ouverte. `top` : le bas de l'îlot.
-    pub fn show(&mut self, ui: &Ui, palette: &Palette, session: &Session, top: f32) -> Vec<Ask> {
+    /// Pose la liste au-dessus de l'onglet de la page que l'on regarde, si elle est ouverte ; ou les seules actions d'un onglet.
+    pub fn show(&mut self, ui: &Ui, palette: &Palette, session: &Session) -> Vec<Ask> {
         let mut asks = Vec::new();
+        if let Some(page) = self.lone {
+            match ui.ctx().read_response(tab_id(page)) {
+                Some(tab) if !self.is_open => {
+                    self.actions(palette, session, page, &tab, &mut asks);
+                }
+                _ => self.lone = None,
+            }
+        }
         if !self.is_open {
             return asks;
         }
         let opens = std::mem::take(&mut self.opens);
         self.count(session);
         let all = ui.max_rect();
-        let at = pos2(all.left() + EDGE, all.top() + top + GAP);
-        let popup = Popup::new(id(), ui.ctx().clone(), at, ui.layer_id())
+        let own = self.tabs.iter().find(|(page, _)| *page == session.page());
+        let own = own.map_or(all, |(_, place)| *place);
+        let from = Rect::from_x_y_ranges(own.x_range(), all.bottom() - FOOTER..=all.bottom());
+        let popup = Popup::new(id(), ui.ctx().clone(), from, ui.layer_id())
             .kind(PopupKind::Popup)
+            .align(RectAlign::TOP_START)
+            .align_alternatives(&[])
             .open_memory(opens.then_some(SetOpenCommand::Bool(true)))
             .close_behavior(PopupCloseBehavior::IgnoreClicks)
             .accessible_name(texts::NAME)
-            .gap(0.0)
+            .gap(GAP)
             .frame(menu_frame(palette));
         let Some(shown) = popup.show(|ui| self.content(ui, palette, session, &mut asks)) else {
             // Un autre menu a pris sa place.
@@ -519,7 +752,10 @@ impl Pages {
                 rect.size(),
             );
         } else {
-            let below = ui.ctx().content_rect().bottom() - ui.cursor().top() - ROW - 7.0 - EDGE - AROUND;
+            // Ce que laissent l'en-tête, le pied, le champ et ce qui suit les lignes.
+            let window = ui.ctx().content_rect().height() - HEADER - FOOTER - GAP - EDGE;
+            let field = if count >= MANY { FIELD + 4.0 } else { 0.0 };
+            let below = window - field - ROW - 7.0 - AROUND;
             let most = if count >= MANY { ROWS * ROW } else { f32::INFINITY };
             // Aucune ligne n'est coupée à l'ouverture.
             let most = ((most.min(below) / ROW).floor() * ROW).max(3.0 * ROW);
@@ -534,11 +770,16 @@ impl Pages {
             scroll_edge(ui, palette, &shown);
             more = shown.inner;
         }
-        menu_rule(ui, palette, width);
+        self.new = None;
         if !session.changes() {
+            menu_rule(ui, palette, width);
             said(ui, palette, READ_ONLY, width, Some(Glyph::Lock));
             return None;
         }
+        if !self.adds {
+            return more;
+        }
+        menu_rule(ui, palette, width);
         let is_full = count >= MAX_PAGES;
         let line = Line::new(Role::MenuItem, texts::NEW, width)
             .with(Glyph::Plus)
@@ -800,7 +1041,8 @@ impl Pages {
     /// Le champ du nom, à la place de la ligne. Un clic ailleurs, ou Tab, le garde.
     fn writes(&mut self, ui: &mut Ui, palette: &Palette, rect: Rect, asks: &mut Vec<Ask>) {
         let Some(naming) = &mut self.naming else { return };
-        let comes = std::mem::take(&mut naming.comes);
+        // À la première image, egui mesure la liste sans rien montrer : un champ n'y garde pas le clavier.
+        let comes = !ui.is_sizing_pass() && std::mem::take(&mut naming.comes);
         if comes {
             enter_field(ui, name_id(), &naming.text, true);
         }
@@ -815,7 +1057,7 @@ impl Pages {
         }
     }
 
-    /// Le menu d'une page, sous « ··· ». Vrai si le clic de cette image était pour lui.
+    /// Le menu d'une page, sous « ··· », ou au-dessus de son onglet. Vrai si le clic de cette image était pour lui.
     fn actions(
         &mut self,
         palette: &Palette,
@@ -829,12 +1071,27 @@ impl Pages {
         let alt = |arrow| Chord::new(Mods::ALT, Cap::Arrow(arrow)).text();
         let (up, down) = (alt(Arrow::Up), alt(Arrow::Down));
         let (mut is_open, mut renames) = (true, false);
+        let is_lone = self.lone == Some(page) && !self.is_open;
+        let (align, others): (_, &[RectAlign]) = if is_lone {
+            (RectAlign::TOP_START, &[])
+        } else {
+            (
+                RectAlign::BOTTOM_END,
+                &[RectAlign::TOP_END, RectAlign::BOTTOM_START],
+            )
+        };
+        let from = if is_lone {
+            bar::opening(anchor).0
+        } else {
+            anchor.rect
+        };
         let popup = Popup::from_response(anchor)
             .id(Id::unique(texts::ACTIONS))
+            .anchor(from)
             .kind(PopupKind::Menu)
             .open_bool(&mut is_open)
-            .align(RectAlign::BOTTOM_END)
-            .align_alternatives(&[RectAlign::TOP_END, RectAlign::BOTTOM_START])
+            .align(align)
+            .align_alternatives(others)
             .accessible_name(texts::ACTIONS)
             .gap(GAP)
             .frame(menu_frame(palette));
@@ -876,7 +1133,16 @@ impl Pages {
         });
         let is_inside = shown.is_some_and(|shown| !shown.response.clicked_elsewhere());
         if renames {
+            if is_lone {
+                // Le nom s'écrit dans la liste, à la place de sa ligne.
+                self.open(&anchor.ctx, page, true);
+            }
             self.name(&anchor.ctx, session, page);
+        } else if !is_open && is_lone {
+            self.lone = None;
+            if !anchor.ctx.input(|input| input.pointer.any_click()) {
+                anchor.request_focus();
+            }
         } else if !is_open {
             self.menu = None;
             self.go_line(&anchor.ctx, page);

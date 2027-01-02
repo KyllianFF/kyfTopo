@@ -1,11 +1,12 @@
 //! La ligne « / » : quelques lettres, Entrée, et l'équipement est posé sous le pointeur (planche 2A). Si un équipement est choisi, sa
 //! dernière ligne propose de s'y relier : Ctrl+Entrée (planche 2F).
 
-use crate::bar::EDGE;
+use crate::bar::{EDGE, FOOTER};
 use crate::drawings::Drawings;
 use crate::ghost::{self, Ghost};
 use crate::plug::{crosses, places};
 use crate::ports::is_low;
+use crate::strip;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
 use crate::widgets::{
     Field, Glyph, HEIGHT, Keyed, MOST_SEARCHED, announce, bound, enter_field, panel_frame, written,
@@ -145,7 +146,10 @@ impl Insert {
         self.ghost = None;
         let open = self.open.as_mut()?;
         let corner = ui.max_rect().min;
-        let screen = ui.max_rect().shrink(EDGE);
+        // Entre l'en-tête et le pied.
+        let mut screen = ui.max_rect().shrink(EDGE);
+        screen.min.y += strip::HEIGHT;
+        screen.max.y -= FOOTER;
         let start = open.from.as_ref().and_then(|id| session.sheet().device(id));
         // Où tomberait l'équipement. Sans départ, personne ne le montre.
         let fall = start.map(|start| landing(open.here.map(|here| here.plan), Some(&start.id), session));

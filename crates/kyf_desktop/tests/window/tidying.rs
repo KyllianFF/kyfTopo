@@ -233,9 +233,6 @@ fn plain(chosen: &[&str]) -> Window {
 }
 
 fn show_menu(window: &mut Window) {
-    if bar_button(window, "Réorganiser").is_none() {
-        press(window, "Autres commandes du plan");
-    }
     press(window, "Réorganiser");
 }
 
@@ -583,25 +580,30 @@ fn deux_zones_choisies_rangent_ce_qu_elles_contiennent() {
 
 #[test]
 fn en_lecture_seule_ou_vide_les_lignes_disent_pourquoi() {
-    let locked = "Lecture seule : rien ne se change ici.";
-    for (is_empty, why) in [(false, locked), (true, "Ajoutez d'abord un équipement.")] {
-        let mut window = plain(&[]);
-        if is_empty {
-            *window.state_mut().session_mut() = Session::new(Document::default());
-        } else {
-            window.state_mut().session_mut().freeze(true);
-        }
-        settle(&mut window);
-        show_menu(&mut window);
-        for name in [STRAIGHTEN, BY_ROLE] {
-            let line = window.get_by_role_and_label(Role::MenuItem, name);
-            let line = line.accesskit_node();
-            assert!(line.is_disabled());
-            assert_eq!(line.description().as_deref(), Some(why));
-        }
-        press(&mut window, BY_ROLE);
-        assert!(!is_shown(&window, BAND));
+    // En lecture seule, le bouton lui-même le dit : aucune de ses lignes ne servirait.
+    let mut window = plain(&[]);
+    window.state_mut().session_mut().freeze(true);
+    settle(&mut window);
+    let button = bar_button(&window, "Réorganiser").unwrap();
+    assert!(button.accesskit_node().is_disabled());
+    let why = button.accesskit_node().description();
+    assert_eq!(why.as_deref(), Some("Lecture seule : rien ne se change ici."));
+    show_menu(&mut window);
+    assert!(window.query_by_label(BY_ROLE).is_none());
+
+    let mut window = plain(&[]);
+    *window.state_mut().session_mut() = Session::new(Document::default());
+    settle(&mut window);
+    show_menu(&mut window);
+    for name in [STRAIGHTEN, BY_ROLE] {
+        let line = window.get_by_role_and_label(Role::MenuItem, name);
+        let line = line.accesskit_node();
+        assert!(line.is_disabled());
+        let why = line.description();
+        assert_eq!(why.as_deref(), Some("Ajoutez d'abord un équipement."));
     }
+    press(&mut window, BY_ROLE);
+    assert!(!is_shown(&window, BAND));
 }
 
 #[test]

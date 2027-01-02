@@ -99,7 +99,7 @@ impl Panel {
         }
     }
 
-    /// La pose sous les barres du haut. `bottom` : où commence ce qui est posé en bas de la fenêtre, qu'elle ne couvre jamais.
+    /// La pose sous l'en-tête. `bottom` : où commence ce qui est posé en bas de la fenêtre, qu'elle ne couvre jamais.
     pub fn show(&mut self, ui: &Ui, palette: &Palette, session: &Session, top: f32, bottom: f32) {
         if !self.is_on {
             return;

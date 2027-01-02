@@ -438,7 +438,8 @@ fn deux_cables_se_reunissent_depuis_le_tiroir() {
 const UNSAID: &str = "Non précisé";
 
 fn is_on(window: &Window, name: &str) -> bool {
-    let node = find(window, Role::RadioButton, name).unwrap();
+    // Même défilé plus loin, dans un tiroir bas.
+    let node = window.get_by_role_and_label(Role::RadioButton, name);
     node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 

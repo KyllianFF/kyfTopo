@@ -1954,7 +1954,7 @@ fn walks(event: &Event) -> bool {
 }
 
 /// Par-dessus le plan : les tirets d'alignement, le cadre de sélection, le cadre du clavier et le câble en main. `top` :
-/// la place des barres du haut.
+/// la place de l'en-tête.
 fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, (current, top): (Option<Rect>, f32)) {
     let colors = Palette::now(ui.ctx()).scene;
     let painter = ui.painter_at(rect);

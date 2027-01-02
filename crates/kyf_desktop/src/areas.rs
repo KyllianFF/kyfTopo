@@ -1,4 +1,4 @@
-//! Le menu « Zone » de la barre du bas, et les choix que la petite barre d'une zone en reprend (planche 2L).
+//! Le menu « Zone » de la barre des outils, et les choix que la petite barre d'une zone en reprend (planche 2L).
 
 use crate::bar::{drop_down_until, key};
 use crate::properties::pieces::{choice, steps};

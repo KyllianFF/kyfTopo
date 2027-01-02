@@ -1,17 +1,13 @@
-//! Un menu de la barre du bas qui reste ouvert tant qu'on ne le ferme pas : sur son bouton, au-dessus de « ··· », ou en bas d'une petite
-//! fenêtre.
+//! Un menu du pied ou des outils qui reste ouvert tant qu'on ne le ferme pas.
 
-use crate::bar::{EDGE, menu_frame};
-use crate::ports::is_low;
-use crate::theme::{Palette, SMALL, regular, strong};
-use crate::widgets::{Button, Glyph, HEIGHT, ISLAND_PAD, clip_node};
+use crate::bar::{menu_frame, opened};
+use crate::theme::{Palette, SMALL, regular};
+use crate::widgets::{Glyph, clip_node};
 use eframe::egui::{
-    self, Align, Context, Id, PointerButton, Popup, PopupCloseBehavior, PopupKind, Rect, RectAlign, Response,
-    Sense, SetOpenCommand, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
+    self, Align, Context, Id, PointerButton, Popup, PopupCloseBehavior, Response, Sense, Ui, WidgetInfo,
+    accesskit::Role, pos2, vec2,
 };
 
-/// Hauteur de l'en-tête.
-const HEADER: f32 = 34.0;
 /// Avant un texte.
 const BEFORE: f32 = 10.0;
 /// La place d'un dessin devant une phrase.
@@ -19,7 +15,7 @@ const GLYPH: f32 = 16.0;
 
 /// Un de ces menus.
 pub struct Sheet {
-    /// Son nom pour egui : le même, qu'il soit sur son bouton ou en bas.
+    /// Son nom pour egui.
     pub id: Id,
     /// Son nom, tel qu'il se lit.
     pub name: &'static str,
@@ -40,54 +36,11 @@ impl Sheet {
         palette: &Palette,
         content: impl FnOnce(&mut Ui, f32) -> R,
     ) -> Option<R> {
-        let popup = Popup::menu(button)
-            .id(self.id)
-            .anchor(button.rect.expand(ISLAND_PAD))
-            .gap(3.0);
+        let popup = opened(button, self.id);
         if button.clicked() && !button.clicked_by(PointerButton::Primary) {
             self.take_keyboard(&button.ctx);
         }
         self.show(popup, button, palette, |ui| content(ui, self.width))
-    }
-
-    /// Le même, quand son bouton n'a pas la place : au-dessus de « ··· », ou en bas d'une petite fenêtre, d'un bord à l'autre. `opens` :
-    /// on vient de le demander ; vrai si c'est au clavier. `button` : d'où l'on vient.
-    pub fn low<R>(
-        &self,
-        ui: &Ui,
-        button: &Response,
-        palette: &Palette,
-        opens: Option<bool>,
-        content: impl FnOnce(&mut Ui, f32) -> R,
-    ) -> Option<R> {
-        let all = ui.ctx().content_rect();
-        let (from, align, width) = if is_low(all.width()) {
-            let corner = pos2(all.left() + EDGE, all.bottom() - EDGE);
-            let width = all.width() - 2.0 * EDGE - 10.0;
-            (
-                Rect::from_min_size(corner, vec2(0.0, 0.0)),
-                RectAlign::TOP_START,
-                width,
-            )
-        } else {
-            let from = button.rect.expand(ISLAND_PAD).translate(vec2(0.0, -3.0));
-            (from, RectAlign::TOP_END, self.width)
-        };
-        if opens == Some(true) {
-            self.take_keyboard(ui.ctx());
-        }
-        let popup = Popup::new(self.id, ui.ctx().clone(), from, ui.layer_id())
-            .kind(PopupKind::Menu)
-            .open_memory(opens.map(|_| SetOpenCommand::Bool(true)))
-            .align(align)
-            .align_alternatives(&[]);
-        self.show(popup, button, palette, |ui| {
-            let cross = self.header(ui, palette, width);
-            let inner = content(ui, width);
-            // En dernier : la première flèche va à la première ligne.
-            close_at(ui, palette, cross);
-            inner
-        })
     }
 
     /// Ouvert au clavier, il le prendra dès qu'il aura sa place.
@@ -131,32 +84,6 @@ impl Sheet {
             button.request_focus();
         }
         Some(shown.inner)
-    }
-
-    /// Le nom du menu, quand aucun bouton ne dit d'où il sort. Rend la place de sa croix.
-    fn header(&self, ui: &mut Ui, palette: &Palette, width: f32) -> Rect {
-        let (rect, title) = ui.allocate_exact_size(vec2(width, HEADER), Sense::hover());
-        title.widget_info(|| WidgetInfo::labeled(Role::Heading, true, self.name));
-        let galley = ui
-            .painter()
-            .layout_no_wrap(self.name.to_owned(), strong(15.0), palette.ink);
-        let at = pos2(rect.left() + BEFORE, rect.center().y - galley.size().y / 2.0);
-        ui.painter().galley(at, galley, palette.ink);
-        Rect::from_center_size(
-            pos2(rect.right() - HEIGHT / 2.0, rect.center().y),
-            vec2(HEIGHT, HEIGHT),
-        )
-    }
-}
-
-/// La croix qui ferme le menu, à cette place.
-fn close_at(ui: &mut Ui, palette: &Palette, place: Rect) {
-    let mut own = ui.new_child(egui::UiBuilder::new().max_rect(place));
-    if Button::glyph("Fermer", Glyph::Close)
-        .show(&mut own, palette)
-        .clicked()
-    {
-        ui.close();
     }
 }
 

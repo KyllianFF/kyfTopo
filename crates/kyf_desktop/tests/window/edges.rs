@@ -163,7 +163,8 @@ fn weakest(window: &Window, line: egui::Rect) -> f32 {
     for clipped in &window.output().shapes {
         match &clipped.shape {
             Shape::Rect(rect) if rect.fill.is_opaque() && rect.rect.contains_rect(line.shrink(1.0)) => {
-                fill = rect.fill;
+                // Ce qui était écrit dessous ne se voit plus.
+                (fill, weakest) = (rect.fill, f32::INFINITY);
             }
             Shape::Text(text) if line.contains(text.pos) => {
                 assert!(fill.is_opaque());
@@ -191,12 +192,12 @@ fn chaque_ligne_se_lit_au_survol_et_au_clavier_dans_les_quatre_themes() {
             right_click(window, core);
         }),
         (Role::MenuItem, |window| {
-            window.get_by_label("Autres commandes").click();
+            window.get_by_label("Menu de kyfTopo").click();
         }),
         (Role::MenuItem, |window| {
-            window.get_by_label("Accueil").click();
+            window.get_by_label("Mes schémas").click();
             window.run();
-            window.get_by_label("Autres commandes").click();
+            window.get_by_label("Menu de kyfTopo").click();
         }),
         (Role::ListBoxOption, |window| {
             seek(window);
@@ -268,18 +269,18 @@ fn autres_commandes_s_ouvre_au_clavier() {
     for key in [Key::Enter, Key::Space] {
         for hovers in [false, true] {
             let mut window = window(Sample::Siege);
-            let place = window.get_by_label("Autres commandes").rect().center();
+            let place = window.get_by_label("Menu de kyfTopo").rect().center();
             window.hover_at(if hovers { place } else { pos2(300.0, 300.0) });
             // Par Tab : la bulle se montre.
             for _ in 0..200 {
                 window.key_press(Key::Tab);
                 window.step();
-                if focused(&window).as_deref() == Some("Autres commandes") {
+                if focused(&window).as_deref() == Some("Menu de kyfTopo") {
                     break;
                 }
             }
             window.run_steps(60);
-            assert_eq!(focused(&window).as_deref(), Some("Autres commandes"));
+            assert_eq!(focused(&window).as_deref(), Some("Menu de kyfTopo"));
             window.key_press(key);
             window.run_steps(5);
             assert!(window.query_by_label_contains("Passer au thème").is_some());
@@ -309,7 +310,7 @@ fn echap_rend_d_abord_le_clavier() {
         assert!(names_chosen(&window).is_empty(), "{name}");
     }
     // Sur un bouton, la recherche encore ouverte se ferme d'abord, et le clavier reste sur le bouton.
-    let mut window = window(Sample::Siege);
+    let mut window = build(builder(Theme::Light, [620.0, 700.0], 1.0), Sample::Siege);
     seek(&mut window);
     typed(&window, "sw");
     window.run();
@@ -322,6 +323,17 @@ fn echap_rend_d_abord_le_clavier() {
     window.key_press(Key::Escape);
     window.run();
     assert_ne!(focused(&window).as_deref(), Some("Tout voir"));
+    // Quand le champ est dans l'en-tête, le quitter ferme ses résultats.
+    let mut window = self::window(Sample::Siege);
+    seek(&mut window);
+    typed(&window, "sw");
+    window.run();
+    assert!(is_shown(&window, "Recherche"));
+    window.get_by_label("Tout voir").focus();
+    window.run();
+    assert_eq!(window.state().searched(), "");
+    assert!(!is_shown(&window, "Recherche"));
+    assert_eq!(focused(&window).as_deref(), Some("Tout voir"));
 }
 
 #[test]
@@ -479,7 +491,7 @@ fn le_bouton_du_message_s_atteint_par_tab_et_rend_le_clavier_au_plan() {
     let mut window = window(Sample::Siege);
     let before = window.state().session().document().clone();
     let mut count = 0;
-    while focused(&window).as_deref() != Some("Accueil") {
+    while focused(&window).as_deref() != Some("Sélection") {
         window.key_press(Key::Tab);
         window.run();
         count += 1;

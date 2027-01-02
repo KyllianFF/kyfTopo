@@ -47,6 +47,7 @@ pub fn key(key: egui::Key, physical: Option<egui::Key>, modifiers: egui::Modifie
         egui::Key::Escape => Key::Escape,
         egui::Key::Menu => Key::Menu,
         egui::Key::F2 => Key::F2,
+        egui::Key::F6 => Key::F6,
         egui::Key::F10 => Key::F10,
         egui::Key::F12 => Key::F12,
         _ if !modifiers.command => return None,

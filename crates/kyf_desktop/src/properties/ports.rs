@@ -61,8 +61,8 @@ const LEAST: f32 = 171.0;
 const BAND: Vec2 = vec2(8.0, 7.5);
 pub(super) const BAND_BUTTON: f32 = 26.0;
 const BAND_GAP: f32 = 7.0;
-/// La part du tiroir que la bande peut couvrir en restant en haut.
-const MOST_PINNED: f32 = 0.55;
+/// La part du tiroir que la bande peut couvrir en restant en haut : dans la plus petite fenêtre, son champ et une ligne de la liste s'y voient.
+const MOST_PINNED: f32 = 0.68;
 /// Ce que prend sous elle le champ « En accès » ou « En trunk », ou un VLAN à déclarer.
 const BULK_FIELD: f32 = 61.0;
 

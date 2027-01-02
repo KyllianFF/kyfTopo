@@ -501,7 +501,9 @@ fn fields(window: &Window) -> Vec<String> {
         let role = node.accesskit_node().role();
         matches!(role, Role::TextInput | Role::MultilineTextInput)
     });
-    all.filter_map(|node| node.accesskit_node().label()).collect()
+    // Sans la recherche de l'en-tête, qui n'est pas du tiroir.
+    let all = all.filter_map(|node| node.accesskit_node().label());
+    all.filter(|label| label != SEARCH).collect()
 }
 
 fn into(window: &mut Window, label: &str) {

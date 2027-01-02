@@ -79,7 +79,7 @@ pub(crate) fn enter(window: &mut Window) {
         window.run();
         key(window, Key::Enter);
     } else {
-        window.get_by_label("Autres commandes").focus();
+        window.get_by_label("Menu de kyfTopo").focus();
         window.run();
         key(window, Key::Enter);
         window.get_by_role_and_label(Role::MenuItem, REVIEW).focus();
@@ -370,7 +370,10 @@ fn les_raccourcis_ne_changent_pas_le_schema() {
                 assert!(Arc::ptr_eq(&before, &document(&window)), "{size:?}");
             }
             key(&mut window, Key::F2);
-            assert!(window.query_by_role(Role::TextInput).is_none(), "{size:?} F2");
+            let fields = window.query_all_by_role(Role::TextInput);
+            let fields = fields.filter_map(|node| node.accesskit_node().label());
+            // Celui de l'en-tête est toujours là.
+            assert!(fields.into_iter().all(|name| name == SEARCH), "{size:?} F2");
             for press in [Key::Z, Key::Y] {
                 let before = document(&window);
                 window.key_press_modifiers(Modifiers::COMMAND, press);
@@ -455,15 +458,19 @@ fn suppr_sur_la_croix_ne_supprime_rien() {
     assert!(Arc::ptr_eq(&before, &document(&window)));
 }
 
-/// Échap la ferme et rend le clavier au bouton qui l'ouvre, ou à « ··· » quand il y est rangé.
+/// Échap la ferme et rend le clavier au bouton qui l'ouvre, ou au menu de kyfTopo quand il y est rangé.
 #[test]
 fn echap_rend_le_clavier_au_bouton() {
-    for (size, opener) in [
-        ([470.0, 540.0], "Autres commandes"),
-        ([900.0, 700.0], REVIEW),
-        ([1280.0, 800.0], REVIEW),
+    // Avec les boutons de la fenêtre, à 470, « Revue » n'a plus sa place dans l'en-tête.
+    for (size, is_ours, opener) in [
+        ([470.0, 540.0], false, REVIEW),
+        ([470.0, 540.0], true, "Menu de kyfTopo"),
+        ([900.0, 700.0], true, REVIEW),
+        ([1280.0, 800.0], true, REVIEW),
     ] {
         let mut window = sized(size, planche());
+        window.state_mut().draw_window(is_ours);
+        settle(&mut window);
         enter(&mut window);
         on_list(&window);
         key(&mut window, Key::ArrowDown);
@@ -503,7 +510,9 @@ fn etroite_un_point_a_la_fois() {
     assert!(!is_off(&window, "Point précédent") && is_off(&window, "Point suivant"));
     let panel = area(&window, REVIEW);
     let all = window.ctx.content_rect();
-    assert_eq!((panel.width(), panel.bottom()), (all.width(), all.bottom()));
+    // Posée sur le pied.
+    let foot = area(&window, FOOT);
+    assert_eq!((panel.width(), panel.bottom()), (all.width(), foot.top()));
 }
 
 /// Un réseau juste, relié deux fois à Internet : rien à signaler, et tout est vérifié.
@@ -1368,7 +1377,7 @@ fn aim(window: &mut Window, line: &str) {
     if window.query_by_role_and_label(Role::Button, REVIEW).is_some() {
         window.get_by_role_and_label(Role::Button, REVIEW).focus();
     } else {
-        window.get_by_label("Autres commandes").focus();
+        window.get_by_label("Menu de kyfTopo").focus();
         window.run();
         key(window, Key::Enter);
         window.get_by_role_and_label(Role::MenuItem, line).focus();

@@ -29,19 +29,6 @@ pub fn menu(button: &Response, palette: &Palette, session: &Session) -> Option<A
     sheet().on(button, palette, |ui, width| content(ui, palette, session, width))?
 }
 
-/// Le même, par « ··· » : voir [`Sheet::low`].
-pub fn low(
-    ui: &Ui,
-    button: &Response,
-    palette: &Palette,
-    session: &Session,
-    opens: Option<bool>,
-) -> Option<Ask> {
-    sheet().low(ui, button, palette, opens, |ui, width| {
-        content(ui, palette, session, width)
-    })?
-}
-
 fn content(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Option<Ask> {
     let takes = sheet().takes(ui);
     let (devices, changes) = (words::devices(session, session.selection()), session.changes());

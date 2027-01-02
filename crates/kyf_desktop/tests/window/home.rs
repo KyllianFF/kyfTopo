@@ -366,8 +366,8 @@ fn le_tour_au_clavier() {
     assert_eq!(seen[9], "Chercher un schéma");
     assert!(seen[10].starts_with("Réseau du siège, épinglé"), "{seen:?}");
     assert_eq!(seen[11], "Autres actions sur «\u{a0}Réseau du siège\u{a0}»");
-    // Puis la barre de titre, et l'on recommence.
-    let bar = ["Accueil", "Nouveau schéma", "Paramètres", "Autres commandes"];
+    // Puis l'en-tête, et l'on recommence.
+    let bar = ["Menu de kyfTopo", "Mes schémas", "Nouveau schéma", "Paramètres"];
     assert_eq!(seen[12..16], bar, "{seen:?}");
     assert_eq!(seen[16], start[0], "{seen:?}");
 }
@@ -779,7 +779,7 @@ fn quitter_l_accueil_et_y_revenir() {
 #[track_caller]
 fn on_page(window: &Window, name: &str) -> egui::Rect {
     let all = window.query_all_by_role_and_label(Role::Button, name);
-    let mut all = all.map(|node| node.rect()).filter(|place| place.top() >= 36.0);
+    let mut all = all.map(|node| node.rect()).filter(|place| place.top() >= 40.0);
     all.next().unwrap()
 }
 
@@ -1742,7 +1742,7 @@ impl Bench {
     fn history(&mut self) {
         let path = self.file("Siege.kyftopo", Sample::Siege.document());
         self.open(&[&path]);
-        self.window.get_by_label("Autres commandes").click();
+        self.window.get_by_label("Menu de kyfTopo").click();
         self.window.run();
         self.window.get_by_label("Versions précédentes…").click();
         self.window.run();
@@ -1800,7 +1800,7 @@ fn l_ecran_des_versions() {
         bench.open(&[&path]);
         let view = bench.window.state().session().view();
         let before = bench.window.state().session().document().clone();
-        bench.window.get_by_label("Autres commandes").click();
+        bench.window.get_by_label("Menu de kyfTopo").click();
         bench.window.run();
         bench.window.get_by_label("Versions précédentes…").click();
         bench.window.run();

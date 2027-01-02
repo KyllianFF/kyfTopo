@@ -2,7 +2,7 @@
 
 use super::*;
 
-const MENU: &str = "Autres commandes";
+const MENU: &str = "Menu de kyfTopo";
 const FOLLOW: &str = "Suivre le thème de Windows";
 
 /// Un lancement, avec les réglages de ce dossier, quand Windows est dans ce thème.
@@ -123,7 +123,7 @@ fn un_choix_pareil_a_windows_reste_un_choix() {
         window.run();
         assert_eq!(window.ctx.theme(), windows);
         assert!(offers_windows(&mut window));
-        window.get_by_label("Accueil").click();
+        window.get_by_label("Mes schémas").click();
         window.run();
         assert!(offers_windows(&mut window));
         leave(window);

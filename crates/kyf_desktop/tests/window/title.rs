@@ -4,7 +4,7 @@ use super::super::add::at_once;
 use super::*;
 use eframe::egui::ViewportCommand;
 
-const HEIGHT: f32 = 36.0;
+const HEIGHT: f32 = 40.0;
 const BUTTONS: [&str; 3] = ["Réduire", "Agrandir", "Fermer"];
 
 /// Comme sous Windows : la barre est celle de la fenêtre.
@@ -31,6 +31,13 @@ fn is_for_windows(window: &mut Window, at: egui::Pos2) -> bool {
 
 fn place(window: &Window, name: &str) -> egui::Rect {
     window.get_by_role_and_label(Role::Button, name).rect()
+}
+
+/// Va à l'accueil, par son bouton ou par le menu de kyfTopo.
+fn go_home(window: &mut Window) {
+    let name = in_header(window, "Mes schémas", "Mes schémas");
+    window.get_by_label(name).click();
+    window.run();
 }
 
 /// Les boutons et les onglets de la barre, avec leur place.
@@ -74,9 +81,19 @@ fn le_vide_est_a_windows_et_les_boutons_sont_a_nous() {
                     "{what} : {name}"
                 );
             }
-            for name in ["Accueil", SEARCH, "Autres commandes"].iter().chain(&BUTTONS) {
+            for name in ["Annuler", "Rétablir", "Menu de kyfTopo"].iter().chain(&BUTTONS) {
                 assert!(all.iter().any(|(own, _)| own == name), "{what} : {name}");
             }
+            // Le champ, ou la loupe ; « Mes schémas », ou sa ligne dans le menu de kyfTopo.
+            let field = window.query_by_role_and_label(Role::TextInput, SEARCH);
+            let is_there = field.map(|field| field.rect()).or_else(|| {
+                let loupe = window.query_by_role_and_label(Role::Button, SEARCH);
+                loupe.map(|loupe| loupe.rect())
+            });
+            let finder = is_there.unwrap();
+            assert!(!finder.intersects(*drag) && finder.bottom() <= HEIGHT, "{what}");
+            in_header(&mut window, "Mes schémas", "Mes schémas");
+            window.get_by_label("Mes schémas");
             assert_eq!(place(&window, "Fermer").right_top(), pos2(width, 0.0), "{what}");
         }
     }
@@ -90,11 +107,11 @@ fn sans_l_ecouteur_les_trois_boutons_ne_sont_pas_la() {
         assert!(window.query_by_role_and_label(Role::Button, name).is_none());
     }
     assert_eq!(zones(&mut window), kyf_desktop::title::Zones::default());
-    let more = place(&window, "Autres commandes");
-    assert!((890.0..900.0).contains(&more.right()), "{more:?}");
-    window.get_by_role_and_label(Role::Button, SEARCH).click();
-    window.run();
-    assert!(window.query_by_role_and_label(Role::TextInput, SEARCH).is_some());
+    let more = place(&window, "Menu de kyfTopo");
+    assert_eq!(more.left_top(), pos2(0.0, 0.0), "{more:?}");
+    // « Présenter » va au bord : la place des trois boutons est rendue.
+    let last = place(&window, "Présenter");
+    assert!((890.0..900.0).contains(&last.right()), "{last:?}");
 }
 
 /// Fermer vite plusieurs onglets : le vide arrive sous le pointeur, mais aucun de ces clics n'est pour Windows.
@@ -132,7 +149,7 @@ fn fermer_vite_plusieurs_onglets_n_agrandit_jamais() {
 fn un_menu_ouvert_se_ferme_d_un_clic_dans_le_vide() {
     let mut window = ours(Theme::Light, [900.0, 700.0], Sample::Siege);
     let empty = zones(&mut window).drag[0].center();
-    window.get_by_label("Autres commandes").click();
+    window.get_by_label("Menu de kyfTopo").click();
     window.run();
     assert!(window.query_by_label("Enregistrer sous…").is_some() && !is_for_windows(&mut window, empty));
     // Les mesures ne sont pas un geste de tous les jours : F12 seulement.
@@ -164,7 +181,7 @@ fn la_recherche_se_ferme_d_un_clic_dans_le_vide() {
 /// des ports ouvert.
 #[test]
 fn echap_sur_un_resultat_ferme_la_recherche() {
-    let mut window = ours(Theme::Light, [900.0, 700.0], Sample::Siege);
+    let mut window = ours(Theme::Light, [620.0, 700.0], Sample::Siege);
     let core = at(&window, "SW-Core");
     click(&mut window, core, Modifiers::NONE);
     let is_chosen = |window: &Window| super::super::modify::names_chosen(window) == ["SW-Core"];
@@ -215,7 +232,7 @@ fn echap_sur_un_resultat_ferme_la_recherche() {
 #[test]
 fn echap_ferme_la_recherche_avant_le_reste() {
     for (letter, with_cable) in [("", false), ("c", true), ("a", false)] {
-        let mut window = ours(Theme::Light, [900.0, 700.0], Sample::Siege);
+        let mut window = ours(Theme::Light, [620.0, 700.0], Sample::Siege);
         let core = at(&window, "SW-Core");
         if with_cable {
             typed(&window, letter);
@@ -289,10 +306,10 @@ fn aucun_trait_ne_finit_un_menu() {
         let mut window = ours(theme, size, Sample::Siege);
         theme::set_contrast(&window.ctx, is_contrast);
         if is_home {
-            window.get_by_label("Accueil").click();
+            go_home(&mut window);
         }
         window.run();
-        window.get_by_label("Autres commandes").click();
+        window.get_by_label("Menu de kyfTopo").click();
         window.run();
         let lines = window.query_all_by_role(Role::MenuItem);
         let lines: Vec<egui::Rect> = lines.map(|line| line.rect()).collect();
@@ -348,7 +365,7 @@ fn pendant_une_question_la_fenetre_repond_encore() {
     let mut window = crate::open(builder(Theme::Light, [900.0, 700.0], 1.0), app);
     window.key_press_modifiers(CONTROL, Key::N);
     window.run();
-    window.get_by_label("Autres commandes").click();
+    window.get_by_label("Menu de kyfTopo").click();
     window.run();
     window
         .get_by_role_and_label(Role::MenuItem, "Importer un schéma…")
@@ -370,11 +387,12 @@ fn pendant_une_question_la_fenetre_repond_encore() {
     assert!(empty.width() >= 48.0);
 
     let shown = window.state().tabs().shown().unwrap().work();
+    // Les pages, dans le pied, sont aussi des onglets.
     let first = window
         .query_all_by_role(Role::Tab)
-        .next()
+        .map(|tab| tab.rect())
+        .find(|tab| tab.bottom() <= HEIGHT)
         .unwrap()
-        .rect()
         .center();
     click(&mut window, first, Modifiers::NONE);
     window.run();
@@ -418,7 +436,7 @@ fn passer_derriere_ne_deplace_rien() {
 /// La loupe et Ctrl+F ouvrent la même recherche ; elle se ferme d'un clic ailleurs, de la loupe, d'Échap et en quittant le plan.
 #[test]
 fn la_recherche_s_ouvre_et_se_ferme() {
-    let mut window = ours(Theme::Light, [900.0, 700.0], Sample::Siege);
+    let mut window = ours(Theme::Light, [620.0, 700.0], Sample::Siege);
     let is_open = |window: &Window| {
         let field = window.query_by_role_and_label(Role::TextInput, SEARCH);
         field.is_some_and(|field| field.accesskit_node().is_focused())
@@ -461,7 +479,7 @@ fn la_recherche_s_ouvre_et_se_ferme() {
     typed(&window, "pc");
     window.run();
     assert_eq!(window.state().searched(), "pc");
-    let beside = pos2(450.0, 660.0);
+    let beside = pos2(310.0, 560.0);
     click(&mut window, beside, Modifiers::NONE);
     window.run();
     assert!(!is_open(&window) && window.state().searched().is_empty());
@@ -471,8 +489,9 @@ fn la_recherche_s_ouvre_et_se_ferme() {
     window.run();
     assert!(!is_open(&window));
     seek(&mut window);
-    window.get_by_label("Accueil").click();
+    window.key_press(Key::Escape);
     window.run();
+    go_home(&mut window);
     // L'accueil a la sienne, et pas de loupe.
     assert!(window.query_by_label(SEARCH).is_none());
     window.key_press_modifiers(CONTROL, Key::F);
@@ -505,8 +524,7 @@ fn tab_atteint_toute_la_barre() {
             window.key_press_modifiers(CONTROL, Key::N);
             window.run();
             if at_home {
-                window.get_by_label("Accueil").click();
-                window.run();
+                go_home(&mut window);
             }
             let mut missing: Vec<String> = Vec::new();
             for (name, _) in touchable(&window) {
@@ -617,17 +635,17 @@ mod images {
                 typed(window, "sw");
             }),
             ("05-etroit-menu", [470.0, 640.0], |window| {
-                window.get_by_label("Autres commandes").click();
+                window.get_by_label("Menu de kyfTopo").click();
             }),
             ("06-accueil-etroit", [470.0, 540.0], |window| {
-                window.get_by_label("Accueil").click();
+                window.get_by_label("Mes schémas").click();
                 window.event(Event::PointerGone);
             }),
             ("07-accueil-menu", [1280.0, 600.0], |window| {
                 tabs(window, 2);
-                window.get_by_label("Accueil").click();
+                window.get_by_label("Mes schémas").click();
                 window.run();
-                window.get_by_label("Autres commandes").click();
+                window.get_by_label("Menu de kyfTopo").click();
             }),
             ("08-un-onglet", [1280.0, 320.0], |_| {}),
             ("09-agrandie", [1280.0, 320.0], |window| {
@@ -640,7 +658,7 @@ mod images {
                 window.event(Event::WindowFocused(false));
             }),
             ("11-question", [900.0, 600.0], |window| {
-                window.get_by_label("Autres commandes").click();
+                window.get_by_label("Menu de kyfTopo").click();
                 window.run();
                 window.get_by_label("Importer un schéma…").click();
                 window.run();

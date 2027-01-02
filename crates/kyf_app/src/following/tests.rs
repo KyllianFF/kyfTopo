@@ -324,6 +324,8 @@ fn un_port_coupe_se_dit_et_se_compte_a_part() {
         passing
     };
     assert_eq!(passing(&[]).summary(false), "3 câbles, 3 équipements");
+    assert_eq!(passing(&[]).detail(), "3 câbles, 3 équipements");
+    assert!(!passing(&[]).is_uneven());
     // Le deuxième câble : un bout, puis les deux.
     for ports in [&[(2, 0)][..], &[(0, 1)], &[(0, 1), (2, 0)]] {
         let own = passing(ports);
@@ -419,6 +421,7 @@ fn une_page_compte_ses_cables_et_ceux_qui_la_quittent() {
     }
     let empty = Passing::of(&document, &document.on_page(2), vlan(20)).unwrap();
     assert_eq!(empty.summary(false), "Rien sur cette page");
+    assert_eq!(empty.detail(), "Rien sur cette page");
     assert!(Passing::of(&document, &document.on_page(1), vlan(50)).is_none());
 }
 
@@ -443,6 +446,9 @@ fn un_poste_qui_recoit_plus_qu_il_n_emploie_ne_se_dit_pas() {
     assert_eq!(says("l2"), "U 30, côté Tel seulement");
     assert_eq!(passing.summary(false), "3 câbles, 1 d'un seul côté");
     assert_eq!(passing.summary(true), "3 câbles, 1 d'un seul côté");
+    // La bulle dit tout, équipements compris, une seule fois.
+    assert_eq!(passing.detail(), "3 câbles, 4 équipements, 1 d'un seul côté");
+    assert!(passing.is_uneven());
 }
 
 #[test]
@@ -614,6 +620,4 @@ fn un_vlan_se_cherche_par_numero_ou_par_nom() {
     assert!(!phone.is_found("30") && plain.is_found("30") && !plain.is_found("tele"));
     assert_eq!(phone.line(), "VLAN 130, Téléphonie, 1 câble");
     assert_eq!(plain.line(), "VLAN 30, sans nom, 1 câble");
-    assert_eq!(texts::button(None).1, "Physique");
-    assert_eq!(texts::button(VlanId::new(30)).0, "Vue\u{a0}: VLAN 30");
 }

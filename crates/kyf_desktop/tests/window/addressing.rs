@@ -181,11 +181,19 @@ fn wait(window: &mut Window) {
     settle(window);
 }
 
-/// L'ouvre par le menu des vues, au clavier.
+/// « Adresses », dans l'en-tête ou dans le menu de kyfTopo.
+#[track_caller]
+fn addresses(window: &mut Window) -> egui_kittest::Node<'_> {
+    let name = in_header(window, "Adresses", "Adresses");
+    let all = window.query_all_by_label(name);
+    let mut all = all.filter(|node| matches!(node.accesskit_node().role(), Role::Button | Role::MenuItem));
+    all.next().unwrap()
+}
+
+/// L'ouvre par l'en-tête, au clavier.
 #[track_caller]
 fn enter(window: &mut Window) {
-    show_views(window);
-    window.get_by_role_and_label(Role::MenuItem, texts::OPEN).focus();
+    addresses(window).focus();
     window.run();
     key(window, Key::Enter);
     wait(window);
@@ -265,7 +273,7 @@ fn search(window: &mut Window, text: &str) {
 }
 
 #[test]
-fn le_menu_des_vues_l_ouvre_et_le_tableau_dit_la_planche() {
+fn l_en_tete_l_ouvre_et_le_tableau_dit_la_planche() {
     for size in [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]] {
         let mut window = sized(size, planche());
         let before = Arc::clone(window.state().session().shared());
@@ -1169,8 +1177,7 @@ fn mesurer_les_images() {
     };
     println!("{:<24} {:>7} {:>7} {:>7}", "ms", "médiane", "95 %", "pire");
     report("sans panneau", (0..120).map(|_| image(&mut window)).collect());
-    show_views(&mut window);
-    window.get_by_role_and_label(Role::MenuItem, texts::OPEN).focus();
+    addresses(&mut window).focus();
     window.run();
     window.key_press(Key::Enter);
     let mut opening = Vec::new();
@@ -1272,7 +1279,7 @@ mod images {
             found.is_some()
         };
         if !tap(window, "Exporter") {
-            tap(window, "Autres commandes");
+            tap(window, "Menu de kyfTopo");
             tap(window, "Exporter");
         }
         if !tap(window, "Tableau (.csv)") {
@@ -1325,8 +1332,7 @@ mod images {
                 search(window, "srv");
             }),
             ("6-menu", |window| {
-                show_views(window);
-                let place = window.get_by_role_and_label(Role::MenuItem, texts::OPEN).rect();
+                let place = addresses(window).rect();
                 window.hover_at(place.center());
             }),
             ("7-reseau", |window| {
@@ -1415,7 +1421,7 @@ mod images {
             }),
             ("u5-ensemble-autres", |window| {
                 put(window, together());
-                super::super::relating::open_more(window);
+                super::super::relating::open(window);
             }),
             ("u7-ensemble-vues", |window| {
                 put(window, together());

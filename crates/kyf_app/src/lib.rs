@@ -4,6 +4,7 @@ pub mod addresses;
 pub mod addressing;
 pub mod area_texts;
 pub mod arrange;
+pub mod bar_texts;
 pub mod clipboard;
 pub mod details;
 pub mod display;

@@ -1,4 +1,4 @@
-//! Le menu « Texte » de la barre du bas, et la liste des sortes que la petite barre d'une note en reprend (planche 2L).
+//! Le menu « Texte » de la barre des outils, et la liste des sortes que la petite barre d'une note en reprend (planche 2L).
 
 use crate::bar::{drop_down_until, key};
 use crate::canvas::signs;

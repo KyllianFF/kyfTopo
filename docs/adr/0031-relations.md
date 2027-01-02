@@ -12,9 +12,9 @@
 
 **Ce que l'on voit se règle** : toutes, celles du choix, ou aucune. À partir de 21 relations sur une page, le départ est « Du choisi » : plus nombreuses, elles cachent le plan. Ce réglage vaut pour l'onglet et ne s'enregistre pas. Au premier regard sur une telle page, un message le dit, une seule fois. Suivre un VLAN les cache. Une relation vers une autre page a un renvoi, seulement quand son équipement est choisi.
 
-**On les prend, on les règle, on les retrouve.** Le bouton « Relation » est entre « Connecter » et la suite, ou sous « ··· » quand la barre est étroite. Deux équipements choisis, un clic suffit, et le premier choisi commence la phrase. Sinon la sorte reste en main, du premier au second, même d'une page à l'autre. Une relation choisie a sa petite barre et son tiroir ; un équipement liste les siennes dans « Général ». « Relations du schéma » les a toutes, avec une recherche. Chaque sorte du menu a son mot dans le format, `backup` pour « Sauvegarde vers » et `monitoring` pour « Surveille » : le nom et la sorte sont deux choses, et un flux nommé « Sauvegarde » reste un flux.
+**On les prend, on les règle, on les retrouve.** Le bouton « Relation » est entre « Connecter » et la suite, avec les autres outils, à toutes les tailles. Deux équipements choisis, un clic suffit, et le premier choisi commence la phrase. Sinon la sorte reste en main, du premier au second, même d'une page à l'autre. Une relation choisie a sa petite barre et son tiroir ; un équipement liste les siennes dans « Général ». « Relations du schéma » les a toutes, avec une recherche. Chaque sorte du menu a son mot dans le format, `backup` pour « Sauvegarde vers » et `monitoring` pour « Surveille » : le nom et la sorte sont deux choses, et un flux nommé « Sauvegarde » reste un flux.
 
-**En lecture seule**, « Relation » et « Ajouter » ne se montrent pas. « Affichage » reste, et ouvre aussi « Relations du schéma ».
+**En lecture seule**, « Relation » reste et ouvre « Relations du schéma » ; ses sortes sont grisées, comme « Ajouter ».
 
 **Un renvoi reste dans la fenêtre** tant que l'on voit son équipement : il passe de l'autre côté de lui, ou glisse le long du bord.
 

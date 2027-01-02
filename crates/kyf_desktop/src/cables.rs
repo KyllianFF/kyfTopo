@@ -3,7 +3,7 @@
 mod bundle;
 mod read;
 
-use crate::bar::drop_down;
+use crate::bar::{FOOTER, drop_down};
 use crate::theme::{self, Palette, TEXT, regular, shadow, strong};
 use crate::widgets::{
     Button, GAP, Glyph, HEIGHT, ISLAND_PAD, Line, Look, RULE, bound, menu_title, panel_frame, rule, strip,
@@ -23,8 +23,10 @@ use kyf_app::{LinkSetting, Side, medium_stroke};
 const MENU: f32 = 280.0;
 /// Ce qu'un trait prend avant le nom, et sa longueur.
 pub(crate) const SAMPLE: (f32, f32) = (52.0, 40.0);
-/// Ce que le menu laisse de la fenêtre, au moins : la barre du bas et les marges.
+/// Ce que le menu laisse de la fenêtre, au moins : la barre des outils et les marges.
 const LEFT: f32 = 96.0;
+/// Le titre du menu de « Connecter », son cadre, et ce qui reste libre autour de lui.
+const AROUND: f32 = 24.0 + 10.0 + 8.0;
 /// Le titre du menu.
 const TITLE: &str = "Tirer un câble";
 const KIND: &str = "Type de câble";
@@ -56,7 +58,9 @@ pub fn menu(button: &Response, palette: &Palette) -> Option<Option<Medium>> {
     let mut picked = None;
     drop_down(button, palette, TITLE, |ui| {
         menu_title(ui, palette, TITLE, MENU);
-        scrolled(ui, MEDIA.len() + 1, |ui| {
+        // Entre l'en-tête et le pied.
+        let most = ui.ctx().content_rect().height() - crate::strip::HEIGHT - FOOTER - AROUND;
+        scrolled(ui, (MEDIA.len() + 1, most), |ui| {
             let automatic = [(None, AUTOMATIC)].into_iter();
             for (medium, name) in automatic.chain(MEDIA.map(|(medium, name)| (Some(medium), name))) {
                 if line(ui, palette, (medium, name), None).clicked() {
@@ -78,7 +82,8 @@ pub(crate) fn media(
     let mut picked = None;
     drop_down(button, palette, title, |ui| {
         menu_title(ui, palette, title, MENU);
-        scrolled(ui, MEDIA.len(), |ui| {
+        let most = ui.ctx().content_rect().height() - LEFT - 24.0;
+        scrolled(ui, (MEDIA.len(), most), |ui| {
             for (own, name) in MEDIA {
                 let on = Some(medium == Some(own));
                 if line(ui, palette, (Some(own), name), on).clicked() {
@@ -90,9 +95,8 @@ pub(crate) fn media(
     picked
 }
 
-/// Les lignes d'un menu plus haut que la fenêtre défilent, et celle du clavier se voit toujours.
-fn scrolled(ui: &mut Ui, lines: usize, content: impl FnOnce(&mut Ui)) {
-    let most = ui.ctx().content_rect().height() - LEFT - 24.0;
+/// Les lignes d'un menu plus haut que `most` défilent, et celle du clavier se voit toujours.
+fn scrolled(ui: &mut Ui, (lines, most): (usize, f32), content: impl FnOnce(&mut Ui)) {
     ScrollArea::vertical()
         .max_height(most)
         .min_scrolled_height(most.min(lines as f32 * 30.0))

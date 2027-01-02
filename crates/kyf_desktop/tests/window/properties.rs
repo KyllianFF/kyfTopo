@@ -132,7 +132,7 @@ fn un_clic_ouvre_le_tiroir_quand_il_a_la_place() {
         ([470.0, 540.0], false),
         ([620.0, 540.0], false),
         ([811.0, 700.0], false),
-        ([813.0, 700.0], true),
+        ([817.0, 700.0], true),
         ([1280.0, 800.0], true),
         ([3440.0, 1440.0], true),
     ] {
@@ -150,7 +150,10 @@ fn un_clic_ouvre_le_tiroir_quand_il_a_la_place() {
         assert!(all.contains_rect(own), "{size:?} {own:?}");
         let tools = area(&window, "Outils");
         if size[0] < 620.0 {
-            assert_eq!((own.width(), own.bottom()), (all.width(), all.bottom()));
+            assert_eq!(
+                (own.width(), own.bottom()),
+                (all.width(), area(&window, FOOT).top())
+            );
             assert!(!is_shown(&window, "Outils") && !is_shown(&window, SMALL));
         } else {
             assert_eq!((own.width(), own.right()), (360.0, all.right() - 12.0));
@@ -399,7 +402,7 @@ fn hors_de_la_vue_l_equipement_revient() {
                 let what = format!("{size:?} {away:?} {by_menu}");
                 let seen = |window: &Window| {
                     let icon = places(window, "SW-Core").0;
-                    let hides = [DRAWER, TITLE_BAR, STEPS, "Commandes", "Outils"];
+                    let hides = [DRAWER, TITLE_BAR, FOOT, "Outils"];
                     let mut hides = hides.into_iter().filter(|name| is_shown(window, name));
                     let is_bare = hides.all(|name| !area(window, name).intersects(icon));
                     is_bare && window.ctx.content_rect().contains_rect(icon)

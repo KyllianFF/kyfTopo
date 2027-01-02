@@ -37,11 +37,8 @@ pub(crate) fn set(window: &mut Window, labels: LabelSettings) {
     settle(window);
 }
 
-/// L'ouvre à la souris, par son bouton ou par « ··· ».
+/// L'ouvre à la souris.
 pub(crate) fn show(window: &mut Window) {
-    if bar_button(window, "Affichage").is_none() {
-        press(window, "Autres commandes du plan");
-    }
     press(window, "Affichage");
     assert!(is_shown(window, MENU));
 }
@@ -213,7 +210,7 @@ fn en_lecture_seule_le_menu_s_ouvre_et_rien_ne_change() {
     settle(&mut window);
     let before = window.state().session().document().clone();
     show(&mut window);
-    window.get_by_label("Lecture seule\u{a0}: seule la légende se change.");
+    window.get_by_label(kyf_app::legend::LOCKED);
     assert!(
         window
             .query_by_label("Un câble réglé à part garde la sienne.")
@@ -282,42 +279,32 @@ fn le_menu_se_suit_au_clavier() {
 }
 
 #[test]
-fn dans_une_petite_fenetre_il_se_pose_en_bas() {
+fn dans_une_petite_fenetre_il_s_ouvre_au_dessus_du_pied() {
     let mut window = plain([470.0, 540.0]);
-    assert!(window.query_by_label("Affichage").is_none());
     show(&mut window);
     let place = area(&window, MENU);
-    assert_eq!(
-        (place.left(), place.right(), place.bottom()),
-        (12.0, 458.0, 528.0)
-    );
-    // La première flèche va à la première ligne : la croix vient en dernier.
+    assert_eq!(place.bottom(), area(&window, FOOT).top() - 3.0);
+    // Poussé vers la gauche, il ne touche pas le bord.
+    assert!((place.right() - 465.0).abs() < 1.0, "{place:?}");
     key(&mut window, Key::ArrowDown);
     assert_eq!(focused(&window).as_deref(), Some("Noms"));
     press(&mut window, "Noms");
     assert_eq!(Level::of(labels(&window)), Some(Level::Names));
     assert!(is_shown(&window, MENU));
-    press(&mut window, "Fermer");
+    press(&mut window, "Affichage");
     assert!(!is_shown(&window, MENU));
     // Au clavier, il s'ouvre sur ce qui est retenu, et rend le clavier d'où il vient.
-    window.get_by_label("Autres commandes du plan").focus();
+    window.get_by_label("Affichage").focus();
     window.run();
-    key(&mut window, Key::Enter);
-    for _ in 0..10 {
-        if focused(&window).as_deref() == Some("Affichage") {
-            break;
-        }
-        key(&mut window, Key::ArrowDown);
-    }
     key(&mut window, Key::Enter);
     window.run();
     assert!(is_shown(&window, MENU));
     assert_eq!(focused(&window).as_deref(), Some("Noms"));
     key(&mut window, Key::Escape);
-    assert_eq!(focused(&window).as_deref(), Some("Autres commandes du plan"));
+    assert_eq!(focused(&window).as_deref(), Some("Affichage"));
 }
 
-/// À toutes les tailles, avec tout ce qu'il peut dire : entier dans la fenêtre, et le bouton du bas dessous.
+/// À toutes les tailles, avec tout ce qu'il peut dire : entier dans la fenêtre, et le pied dessous.
 #[test]
 fn le_menu_tient_dans_la_fenetre() {
     for size in [
@@ -332,10 +319,8 @@ fn le_menu_tient_dans_la_fenetre() {
         let place = area(&window, MENU);
         let all = window.ctx.content_rect();
         assert!(all.shrink(4.0).contains_rect(place), "{size:?} : {place:?}");
-        if size[0] >= 620.0 {
-            let tools = area(&window, "Outils");
-            assert!(place.bottom() <= tools.top(), "{size:?} : {place:?} {tools:?}");
-        }
+        let foot = area(&window, FOOT);
+        assert!(place.bottom() <= foot.top(), "{size:?} : {place:?} {foot:?}");
         for (name, _) in rows(&window) {
             let row = window.get_by_label(&name).rect();
             assert!(place.contains_rect(row), "{size:?} {name}");
@@ -386,10 +371,8 @@ mod images {
                 let command = Level::Names.command(session.document());
                 session.play(&command).unwrap();
                 settle(window);
-                if window.query_by_label("Exporter…").is_none() {
-                    press(window, "Autres commandes");
-                }
-                press(window, "Exporter…");
+                let name = in_header(window, "Exporter", "Exporter…");
+                press(window, name);
                 for _ in 0..100 {
                     std::thread::sleep(Duration::from_millis(10));
                     window.step();

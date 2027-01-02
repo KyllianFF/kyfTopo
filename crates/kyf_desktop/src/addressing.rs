@@ -9,7 +9,7 @@ mod reader;
 mod rows;
 mod table;
 
-use crate::bar::{BETWEEN, Bars, EDGE, MEDIUM};
+use crate::bar::{Bars, EDGE, FOOTER, MEDIUM};
 use crate::drawer::{Room, low};
 use crate::review::edits;
 use crate::strip::HEIGHT as TABS;
@@ -26,11 +26,11 @@ use std::sync::Arc;
 
 /// Sa largeur, au plus : une ligne plus longue se suit mal des yeux.
 const WIDEST: f32 = 1600.0;
-/// Sa hauteur sous la barre du bas : la part de la fenêtre, puis au moins et au plus.
+/// Sa hauteur sous la barre des outils : la part de la fenêtre, puis au moins et au plus.
 const HIGH: (f32, f32, f32) = (0.44, 240.0, 460.0);
 /// De quoi montrer sept lignes du tableau.
 const SEVEN: f32 = 326.0;
-/// Moins haute, la fenêtre n'a pas la place du plan, de la barre du bas et de lui : il la couvre.
+/// Moins haute, la fenêtre n'a pas la place du plan, de la barre des outils et de lui : il la couvre.
 const SHORT: f32 = 520.0;
 /// À partir de cette largeur, la plage ouverte est à côté du tableau.
 const BESIDE: f32 = 1160.0;
@@ -41,7 +41,7 @@ pub struct Place {
     rect: Rect,
     /// Ce qu'il prend en bas quand il n'a pas toute la hauteur, sa marge comprise.
     reserve: f32,
-    /// Sur toute la largeur, à la place de la barre du bas.
+    /// Sur toute la largeur, à la place de la barre des outils.
     is_below: bool,
     /// Deux lignes par plage.
     is_narrow: bool,
@@ -71,9 +71,9 @@ impl Place {
         // Sept lignes, si le plan garde plus de la moitié de la fenêtre.
         let seven = SEVEN.min(0.47 * all.height());
         let height = (share * all.height()).max(seven).round().clamp(least, most);
-        let bottom = all.bottom() - EDGE;
+        let bottom = all.bottom() - FOOTER - EDGE;
         let top = if is_full {
-            all.top() + bars.top() - EDGE + BETWEEN
+            all.top() + bars.top()
         } else {
             bottom - height
         };
@@ -207,7 +207,7 @@ impl Panel {
         self.place.is_some()
     }
 
-    /// Sa place dans une fenêtre étroite, comme celle du tiroir. `None` s'il est sous la barre du bas, ou fermé.
+    /// Sa place dans une fenêtre étroite, comme celle du tiroir. `None` s'il est sous la barre des outils, ou fermé.
     pub fn room(&self) -> Option<Room> {
         let place = self.place.filter(|place| place.is_below)?;
         Some(Room {
@@ -217,7 +217,7 @@ impl Panel {
         })
     }
 
-    /// De combien il pousse la barre du bas.
+    /// De combien il pousse la barre des outils.
     pub fn raises(&self) -> f32 {
         let place = self.place.filter(|place| !place.is_below);
         place.map_or(0.0, |place| place.reserve)

@@ -3,7 +3,7 @@
 use super::*;
 
 /// La hauteur des onglets : l'écran des versions commence dessous, le plan passe aussi derrière.
-const STRIP: f64 = 36.0;
+const STRIP: f64 = 40.0;
 
 const BACK: &str = "Revenir à cette version";
 
@@ -45,7 +45,7 @@ fn is_grey(window: &Window, name: &str) -> bool {
 
 /// Ouvre l'écran par le menu, et attend toutes ses lignes, comptées.
 fn open_history(bench: &mut Bench, count: usize) {
-    bench.window.get_by_label("Autres commandes").click();
+    bench.window.get_by_label("Menu de kyfTopo").click();
     bench.window.run();
     bench.window.get_by_label("Versions précédentes…").click();
     bench.until("les versions", |window| {
@@ -328,7 +328,7 @@ fn rien_ne_bouge_quand_les_equipements_arrivent() {
 fn sans_fichier_pas_de_versions() {
     let Hall { mut bench, .. } = hall();
     bench.key(CONTROL, Key::N);
-    bench.window.get_by_label("Autres commandes").click();
+    bench.window.get_by_label("Menu de kyfTopo").click();
     bench.window.run();
     let line = bench.window.get_by_label("Versions précédentes…");
     let node = line.accesskit_node();

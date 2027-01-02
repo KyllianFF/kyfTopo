@@ -109,7 +109,7 @@ fn le_menu_et_l_accueil_y_menent() {
     for size in [[1280.0, 800.0], [470.0, 540.0]] {
         let mut bench = bench(size);
         let window = &mut bench.window;
-        press(window, Role::Button, "Autres commandes");
+        press(window, Role::Button, "Menu de kyfTopo");
         press(window, Role::MenuItem, NAME);
         assert!(window.state().is_in_settings());
         press(window, Role::Button, "Retour");
@@ -120,9 +120,9 @@ fn le_menu_et_l_accueil_y_menent() {
         press(window, Role::Button, NAME);
         assert!(window.state().is_in_settings());
         // La marque ramène à l'accueil, même si c'est lui qui est derrière.
-        press(window, Role::Button, "Accueil");
+        press(window, Role::Button, "Mes schémas");
         assert!(window.state().is_home() && !window.state().is_in_settings());
-        press(window, Role::Button, "Autres commandes");
+        press(window, Role::Button, "Menu de kyfTopo");
         press(window, Role::MenuItem, NAME);
         window.key_press(Key::Escape);
         window.run();
@@ -135,7 +135,7 @@ fn le_menu_et_l_accueil_y_menent() {
 fn le_clavier_revient_d_ou_il_vient() {
     let mut window = mount(builder(Theme::Light, [1280.0, 800.0], 1.0), with_model());
     settle(&mut window);
-    window.get_by_label("Autres commandes").focus();
+    window.get_by_label("Menu de kyfTopo").focus();
     window.run();
     window.key_press(Key::Enter);
     window.run();
@@ -152,7 +152,7 @@ fn le_clavier_revient_d_ou_il_vient() {
     assert_eq!(focused(&window).as_deref(), Some("Apparence"));
     window.key_press(Key::Escape);
     window.run();
-    assert_eq!(focused(&window).as_deref(), Some("Autres commandes"));
+    assert_eq!(focused(&window).as_deref(), Some("Menu de kyfTopo"));
 }
 
 /// Échap revient d'un cran : la recherche, les licences, puis la page.
@@ -694,7 +694,7 @@ fn la_page_tient_a_toutes_les_tailles() {
                 }
                 let place = node.rect();
                 // Les onglets, au-dessus, ont leurs propres essais.
-                if place.top() < 36.0 {
+                if place.top() < 40.0 {
                     continue;
                 }
                 assert!(
@@ -868,7 +868,7 @@ mod images {
                 window.state_mut().go_home(&ctx);
                 settle(&mut window);
                 save(&mut window, "8-accueil");
-                press(&mut window, Role::Button, "Autres commandes");
+                press(&mut window, Role::Button, "Menu de kyfTopo");
                 save(&mut window, "9-menu-accueil");
                 window.key_press(Key::Escape);
                 window.run();

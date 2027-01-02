@@ -16,7 +16,7 @@ use kyf_scene::theme::Theme as Scene;
 pub(super) struct Return {
     /// Là où il était.
     to: Id,
-    /// La page s'est ouverte au clavier : si ce n'est plus là, comme une ligne de menu, il va à « ··· ».
+    /// La page s'est ouverte au clavier : si ce n'est plus là, comme une ligne de menu, il va au menu de kyfTopo.
     is_keyed: bool,
 }
 

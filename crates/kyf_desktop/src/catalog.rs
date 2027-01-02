@@ -1,4 +1,4 @@
-//! Le catalogue des équipements, au-dessus de la barre du bas (planche 2A).
+//! Le catalogue des équipements, au-dessus de la barre des outils (planche 2A).
 
 use crate::bar::{BETWEEN, EDGE, drop_down};
 use crate::drawings::Drawings;
@@ -46,7 +46,9 @@ const FAMILIES: [(&str, &str); 7] = [
     ("Contexte", "contexte"),
 ];
 /// Ce que le champ demande.
-const NAME: &str = "Chercher un équipement";
+const HINT: &str = "Chercher un équipement";
+/// Son nom : la recherche de l'en-tête a déjà l'autre.
+const NAME: &str = "Chercher un équipement à ajouter";
 const NOBODY: &str = "Aucun équipement ne correspond. L'équipement « Générique » convient à tout le reste.";
 const HELP: &str = "Cliquer, puis cliquer sur le plan ; ou glisser";
 const MORE_HELP: &str = "     `Maj` pose tout de suite et garde ouvert\n `/` insère sous le pointeur";
@@ -145,7 +147,7 @@ impl Catalog {
         self.is_open && (self.asks.is_some() || focused.is_some_and(|id| self.ids.contains(&id)))
     }
 
-    /// Pose le catalogue, `bottom` pixels au-dessus du bord. `top` : ce que les barres du haut prennent ; `right` : ce que prend le tiroir. `armed` : la tuile en main. Rend ce qui est demandé.
+    /// Pose le catalogue, `bottom` pixels au-dessus du bord. `top` : ce que l'en-tête prend ; `right` : ce que prend le tiroir. `armed` : la tuile en main. Rend ce qui est demandé.
     pub fn show(
         &mut self,
         ui: &Ui,
@@ -243,7 +245,7 @@ impl Catalog {
         }
         ids.push(search);
         let response = Field::new(search, NAME)
-            .hint(NAME)
+            .hint(HINT)
             .most(MOST_SEARCHED)
             .room(32.0, 8.0)
             .arrives(arrives)

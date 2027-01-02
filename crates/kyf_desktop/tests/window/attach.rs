@@ -641,9 +641,14 @@ fn la_ligne_ne_cache_ni_le_depart_ni_l_apercu() {
                 } else {
                     assert_eq!(line.width(), 340.0, "{name}");
                 }
+                // Entre l'en-tête et le pied.
+                for bar in [TITLE_BAR, FOOT] {
+                    assert!(!line.intersects(area(&window, bar)), "{name} {bar}");
+                }
                 if size[0] >= 1280.0 {
-                    // Il y a toujours la place de tous les résultats.
-                    assert_eq!(line.height(), 326.0, "{name}");
+                    // Il y a toujours la place de tous les résultats, sauf un parfois à 800 de haut.
+                    let least = if size[0] > 1280.0 { 326.0 } else { 292.0 };
+                    assert!((least..=326.0).contains(&line.height()), "{name}");
                 }
                 window.event(Event::ModifiersChanged(Modifiers::COMMAND));
                 window.run();

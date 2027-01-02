@@ -22,7 +22,16 @@ impl App {
         self.addressing.set_compute(compute);
     }
 
-    /// « Adressage… », du menu des vues ou de l'onglet « Réseau ». Le tiroir garde son état : il revient avec sa place.
+    /// « Adresses », dans l'en-tête : l'ouvre, ou le ferme.
+    pub(super) fn turn_addressing(&mut self, ui: &Ui) {
+        if self.addressing.is_open() {
+            self.close_addressing(ui, false);
+        } else {
+            self.open_addressing(ui);
+        }
+    }
+
+    /// « Adresses » de l'en-tête, et « Adressage… » de l'onglet « Réseau ». Le tiroir garde son état : il revient avec sa place.
     pub(super) fn open_addressing(&mut self, ui: &Ui) {
         self.keep_typing(ui.ctx());
         self.catalog.close();

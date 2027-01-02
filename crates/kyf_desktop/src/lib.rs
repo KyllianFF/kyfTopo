@@ -17,6 +17,7 @@ pub mod dialogs;
 mod display;
 pub mod drawer;
 mod exporting;
+mod foot;
 mod ghost;
 pub mod home;
 mod importing;

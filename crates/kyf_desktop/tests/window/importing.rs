@@ -228,7 +228,7 @@ fn importer_du_menu_autres_commandes() {
     });
     let before = bench.window.state().session().document().clone();
     bench.plan(&[&path]);
-    bench.window.get_by_label("Autres commandes").click();
+    bench.window.get_by_label("Menu de kyfTopo").click();
     bench.window.run();
     bench.window.get_by_label(IMPORT).click();
     comes(&mut bench, CHOOSE);

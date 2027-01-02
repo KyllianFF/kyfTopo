@@ -539,6 +539,14 @@ fn de_loin_le_texte_entier_se_donne_au_survol() {
         };
         assert!(text(&window).iter().any(|own| own == "2 routes"), "{size:?}");
         for (name, whole) in [("routage", ROUTES), ("info", "Demander l'accès à l'accueil.")] {
+            // Au milieu de la fenêtre, et non sous l'en-tête.
+            let at = place(&window, name).center();
+            let session = window.state_mut().session_mut();
+            let View { zoom, origin } = session.view();
+            let by = (at - pos2(size[0] / 2.0, size[1] / 2.0)) / zoom as f32;
+            let origin = Point::new(origin.x + f64::from(by.x), origin.y + f64::from(by.y));
+            session.set_view(View { zoom, origin });
+            settle(&mut window);
             let at = place(&window, name).center();
             window.event(Event::PointerMoved(at));
             settle(&mut window);

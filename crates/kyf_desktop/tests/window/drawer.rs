@@ -54,15 +54,15 @@ fn close_drawer(window: &mut Window) {
 /// La barre du bas va au milieu de ce que laisse le tiroir, avec ce qui y tient. Trop étroit, elle ne bouge pas. Le haut ne bouge jamais.
 #[test]
 fn la_barre_du_bas_va_au_milieu_de_la_place_libre() {
-    // Au pixel près : la barre la plus courte en fait 417, et 36 de marges.
+    // Au pixel près : la barre la plus courte en fait 421, et 36 de marges.
     let edges = [
-        ([813.0, 600.0], 360.0),
-        ([900.0, 700.0], 447.0),
-        ([900.0, 700.0], 448.0),
+        ([817.0, 600.0], 360.0),
+        ([900.0, 700.0], 443.0),
+        ([900.0, 700.0], 444.0),
     ];
     for (size, width) in cases().chain(edges) {
         let mut window = sized(size, Sample::Siege);
-        let top = [TITLE_BAR, STEPS, "Commandes"].map(|name| area(&window, name));
+        let top = [TITLE_BAR, FOOT].map(|name| area(&window, name));
         let before = area(&window, "Outils");
         assert!((before.center().x - size[0] / 2.0).abs() <= 1.0);
         window.state_mut().drawer_mut().open(width);
@@ -73,9 +73,9 @@ fn la_barre_du_bas_va_au_milieu_de_la_place_libre() {
         let (now, end) = (area(&window, "Outils"), end(size, width));
         let what = format!("{size:?} {width} : {before:?} puis {now:?}");
         let has_room = match width {
-            360.0 => size[0] >= 813.0,
-            447.0 => true,
-            448.0 => false,
+            360.0 => size[0] >= 817.0,
+            443.0 => true,
+            444.0 => false,
             _ => size[0] >= 1280.0,
         };
         if has_room {
@@ -84,8 +84,8 @@ fn la_barre_du_bas_va_au_milieu_de_la_place_libre() {
                 now.left() >= EDGE - 1.0 && now.right() <= end - EDGE + 1.0,
                 "{what}"
             );
-            // À 1280, un tiroir de 360 la laisse entière ; un de 460 la raccourcit.
-            let is_whole = size[0] >= 3440.0 || size == [1280.0, 800.0] && width == 360.0;
+            // À 1280, elle reste entière à côté du tiroir ; à 900, il la raccourcit.
+            let is_whole = size[0] >= 1280.0;
             assert_eq!(now.width() == before.width(), is_whole, "{what}");
         } else {
             assert_eq!(now, before, "{what}");
@@ -95,10 +95,7 @@ fn la_barre_du_bas_va_au_milieu_de_la_place_libre() {
             (before.top(), before.bottom()),
             "{what}"
         );
-        assert_eq!(
-            [TITLE_BAR, STEPS, "Commandes"].map(|name| area(&window, name)),
-            top
-        );
+        assert_eq!([TITLE_BAR, FOOT].map(|name| area(&window, name)), top);
         close_drawer(&mut window);
         assert_eq!(area(&window, "Outils"), before, "{what}");
     }

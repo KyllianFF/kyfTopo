@@ -107,9 +107,17 @@ fn la_raison_d_un_champ_de_port_se_voit() {
             alt_enter(&mut window);
             tab(&mut window, "Ports");
             settle(&mut window);
-            let header = window
-                .get_by_role_and_label(Role::CheckBox, "Tous les ports")
-                .rect();
+            let header = |window: &Window| {
+                window
+                    .get_by_role_and_label(Role::CheckBox, "Tous les ports")
+                    .rect()
+            };
+            // Dans la petite fenêtre, la première ligne est plus bas que ce que le tiroir montre.
+            let under = header(&window).bottom() + 40.0 - area(&window, DRAWER).bottom();
+            if under > 0.0 {
+                wheel(&mut window, DRAWER, -under);
+            }
+            let header = header(&window);
             click(
                 &mut window,
                 header.left_bottom() + vec2(60.0, 16.0),

@@ -353,6 +353,7 @@ impl Properties {
         };
         let is_held = is_repeated(ui);
         let (mut goes, mut has_keyboard, mut bottom) = (false, false, place.top());
+        let mut is_typed = false;
         let is_named = form.is_named();
         for (rank, name) in form.names.iter_mut().enumerate() {
             let left = place.left() + rank as f32 * (width + BETWEEN);
@@ -394,6 +395,7 @@ impl Properties {
                 refusal.as_ref().filter(|_| is_wrong).map(|(_, why)| &**why),
             );
             has_keyboard |= response.has_focus();
+            is_typed |= response.changed();
         }
         if is_beside {
             let own = place.with_min_x(place.left() + width + BETWEEN);
@@ -413,7 +415,12 @@ impl Properties {
             .map(|text| Note::new(Tone::Warning, text.clone()));
         if let Some(alert) = alert {
             inner.add_space(5.0);
-            alert.show(inner, palette);
+            let why = alert.show(inner, palette).rect;
+            if is_typed || goes {
+                // Dans un tiroir bas, la raison vient sous les yeux avec son champ.
+                let both = place.with_max_y(why.bottom());
+                inner.scroll_to_rect(both.expand2(vec2(0.0, 6.0)), None);
+            }
         }
         if !is_beside {
             inner.add_space(ROWS);

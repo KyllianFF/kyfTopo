@@ -242,13 +242,13 @@ fn les_filtres_ont_une_limite() {
     }
     // Le catalogue, « Insérer un équipement », puis l'accueil.
     for (keys, name) in [
-        ("a", "Chercher un équipement"),
+        ("a", CATALOG_SEARCH),
         ("/", "Insérer un équipement"),
         ("", "Chercher un schéma"),
     ] {
         let mut window = wide();
         if keys.is_empty() {
-            window.get_by_label("Accueil").click();
+            window.get_by_label("Mes schémas").click();
             window.run();
             window.get_by_label(name).focus();
         } else {

@@ -5,8 +5,9 @@
 //! ports. Au début de chaque image, on retire les deux dernières, la fenêtre et le bandeau déplacent la vue nue, et on les repose dans
 //! l'autre sens. Chacune revient donc à son départ, quel que soit l'ordre où elles partent.
 
-use crate::bar::{BETWEEN, Bars, EDGE, MEDIUM};
+use crate::bar::{BETWEEN, Bars, EDGE, FOOTER, MEDIUM};
 use crate::ports::glide::{self, Glide};
+use crate::strip::HEIGHT as HEADER;
 use eframe::egui::{Rect, Ui, Vec2, pos2};
 use kyf_app::files::Work;
 use kyf_app::session::Session;
@@ -15,7 +16,7 @@ use kyf_app::session::Session;
 pub const WIDTH: f32 = 360.0;
 /// Sa hauteur, au plus, de côté : plus haut, il cacherait un plan pour rien.
 const TALLEST: f32 = 860.0;
-/// Sa hauteur, en bas : la part de la fenêtre, puis au moins et au plus.
+/// Sa hauteur, en bas : la part de ce qui reste entre l'en-tête et le pied, puis au moins et au plus.
 const LOW: (f32, f32, f32) = (0.52, 240.0, 420.0);
 
 /// Où il tient dans cette fenêtre.
@@ -25,15 +26,23 @@ pub struct Room {
     pub rect: Rect,
     /// En bas, sur toute la largeur.
     pub is_below: bool,
-    /// Il y a la place du tiroir et de la barre du bas côte à côte : un clic l'ouvre.
+    /// Il y a la place du tiroir et de la barre des outils côte à côte : un clic l'ouvre.
     pub opens_alone: bool,
 }
 
-/// Ce qu'il prend en bas de cette fenêtre, sur toute la largeur.
+/// Ce qu'il prend en bas de cette fenêtre, sur toute la largeur. Il est posé sur le pied, qui reste.
 pub fn low(all: Rect) -> Rect {
     let (share, least, most) = LOW;
-    let height = (share * all.height()).round().clamp(least, most);
-    all.with_min_y(all.bottom() - height)
+    let height = (share * (all.height() - HEADER - FOOTER))
+        .round()
+        .clamp(least, most);
+    on_foot(all, height)
+}
+
+/// Une bande de cette hauteur, posée sur le pied.
+pub fn on_foot(all: Rect, height: f32) -> Rect {
+    let bottom = all.bottom() - FOOTER;
+    all.with_min_y(bottom - height).with_max_y(bottom)
 }
 
 impl Room {
@@ -43,19 +52,19 @@ impl Room {
         let all = ui.max_rect();
         if all.width() < MEDIUM {
             return Self {
-                rect: low.map_or_else(|| self::low(all), |height| all.with_min_y(all.bottom() - height)),
+                rect: low.map_or_else(|| self::low(all), |height| on_foot(all, height)),
                 is_below: true,
                 opens_alone: false,
             };
         }
         let gives_way = bars.with_drawer(ui, width).gives_way();
-        // Sans la place d'aller à côté, la barre du bas reste au milieu : il s'arrête au-dessus d'elle.
+        // Sans la place d'aller à côté, les outils restent au milieu : il s'arrête au-dessus d'eux.
         let bottom = if gives_way {
-            EDGE
+            FOOTER + EDGE
         } else {
             bars.bottom() - EDGE + BETWEEN
         };
-        let (right, top) = (all.right() - EDGE, all.top() + bars.top() - EDGE + BETWEEN);
+        let (right, top) = (all.right() - EDGE, all.top() + bars.top());
         let bottom = (all.bottom() - bottom).min(top + TALLEST);
         Self {
             rect: Rect::from_min_max(pos2(right - width, top), pos2(right, bottom)),

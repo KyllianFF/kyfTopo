@@ -225,7 +225,7 @@ fn p_montre_le_plan_seul_en_plein_ecran_et_echap_rend_tout() {
     window.step();
     assert_eq!(commands(&window), [egui::ViewportCommand::Fullscreen(true)]);
     settle(&mut window);
-    for name in ISLANDS.into_iter().chain(["Commandes", "Recherche"]) {
+    for name in ISLANDS.into_iter().chain(["Recherche"]) {
         assert!(!is_shown(&window, name), "{name}");
     }
     assert!(is_shown(&window, texts::BAR));
