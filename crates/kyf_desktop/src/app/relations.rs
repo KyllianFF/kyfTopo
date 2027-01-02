@@ -125,7 +125,7 @@ impl App {
         if by_key {
             self.properties.goes_to_list();
         } else {
-            self.canvas.take_keyboard(ui, &relation);
+            self.take_keyboard(ui, &relation);
         }
     }
 
@@ -137,7 +137,7 @@ impl App {
         if by_key {
             self.properties.goes_to_list();
         } else {
-            self.canvas.take_keyboard(ui, &cable);
+            self.take_keyboard(ui, &cable);
         }
     }
 

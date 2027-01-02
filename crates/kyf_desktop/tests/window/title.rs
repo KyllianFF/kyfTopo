@@ -114,34 +114,53 @@ fn sans_l_ecouteur_les_trois_boutons_ne_sont_pas_la() {
     assert!((890.0..900.0).contains(&last.right()), "{last:?}");
 }
 
-/// Fermer vite plusieurs onglets : le vide arrive sous le pointeur, mais aucun de ces clics n'est pour Windows.
+/// Fermer vite plusieurs onglets : le vide, ou « + », arrive sous le pointeur, mais aucun de ces clics n'est pour lui ni pour Windows.
 #[test]
-fn fermer_vite_plusieurs_onglets_n_agrandit_jamais() {
-    let mut window = ours(Theme::Light, [1480.0, 700.0], Sample::Siege);
-    for _ in 1..6 {
-        window.key_press_modifiers(CONTROL, Key::N);
-        window.run();
-    }
-    wait(&mut window, 0.6);
-    let last = window.query_all_by_role(Role::Tab).last().unwrap().rect();
-    let cross = pos2(last.right() - 16.0, last.center().y);
-    let mut closed = 0;
-    for _ in 0..8 {
-        assert!(!is_for_windows(&mut window, cross), "après {closed} fermetures");
-        let before = window.state().tabs().all().len();
-        for pressed in [true, false] {
-            window.event(button(PointerButton::Primary, cross, pressed));
-            window.step();
-            assert!(!sent(&window, &ViewportCommand::Maximized(true)));
+fn fermer_vite_plusieurs_onglets_n_agrandit_ni_n_en_ouvre_jamais() {
+    for (width, ends_on_plus) in [(1440.0, true), (1480.0, false)] {
+        let mut window = ours(Theme::Light, [width, 700.0], Sample::Siege);
+        for _ in 1..6 {
+            window.key_press_modifiers(CONTROL, Key::N);
+            window.run();
         }
-        window.run_steps(3);
-        closed += before - window.state().tabs().all().len();
+        wait(&mut window, 0.6);
+        let last = window.query_all_by_role(Role::Tab).last().unwrap().rect();
+        let cross = pos2(last.right() - 16.0, last.center().y);
+        let mut closed = 0;
+        for _ in 0..8 {
+            let what = format!("{width}, après {closed} fermetures");
+            assert!(!is_for_windows(&mut window, cross), "{what}");
+            let before = window.state().tabs().all().len();
+            for pressed in [true, false] {
+                window.event(button(PointerButton::Primary, cross, pressed));
+                window.step();
+                assert!(!sent(&window, &ViewportCommand::Maximized(true)));
+            }
+            // Presque le temps d'un double clic : ils durent plus que lui, tous ensemble.
+            window.run_steps(12);
+            let left = window.state().tabs().all().len();
+            assert!(left <= before, "{what} : un schéma s'est ouvert");
+            closed += before - left;
+        }
+        assert!(closed >= 1);
+        // Plus aucun second clic possible : ce qui est là répond, et tout le vide revient à Windows, sans que rien ne bouge.
+        wait(&mut window, 0.7);
+        let plus = place(&window, "Nouveau schéma");
+        assert_eq!(plus.contains(cross), ends_on_plus, "{width} {plus:?}");
+        let empty = if ends_on_plus {
+            plus.right_center() + vec2(30.0, 0.0)
+        } else {
+            cross
+        };
+        assert!(is_for_windows(&mut window, empty), "{width}");
+        assert_eq!(zones(&mut window).drag.len(), 1);
+        if ends_on_plus {
+            let before = window.state().tabs().all().len();
+            click(&mut window, cross, Modifiers::NONE);
+            window.run();
+            assert_eq!(window.state().tabs().all().len(), before + 1);
+        }
     }
-    assert!(closed >= 1);
-    // Plus aucun second clic possible : tout le vide revient à Windows, sans que rien ne bouge.
-    wait(&mut window, 0.7);
-    assert!(is_for_windows(&mut window, cross));
-    assert_eq!(zones(&mut window).drag.len(), 1);
 }
 
 /// Un menu ouvert se ferme d'un clic dans le vide : ce clic n'est pas pour Windows.

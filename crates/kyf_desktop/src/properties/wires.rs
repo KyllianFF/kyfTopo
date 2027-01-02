@@ -223,13 +223,13 @@ fn line(ui: &Ui, palette: &Palette, rect: Rect, own: &Wire, is_lit: bool) -> Rec
             .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
         galley.size().x.ceil() + 1.0
     };
-    let has_ports = own.ports.iter().any(Option::is_some);
+    let has_both = own.ports.iter().any(Option::is_some) && !own.repeats;
     let ends = own
         .ports
         .each_ref()
         .map(|port| port.as_deref().unwrap_or(details::BARE_END));
-    let ends = if has_ports { &ends[..] } else { &ends[..1] };
-    let arrow = if has_ports { ARROW } else { 0.0 };
+    let ends = if has_both { &ends[..] } else { &ends[..1] };
+    let arrow = if has_both { ARROW } else { 0.0 };
     let needs: Vec<f32> = ends.iter().map(|end| wide(end, mono.clone())).collect();
     let all = needs.iter().sum::<f32>() + arrow;
     // Le nom passe avant : les ports gardent au moins de quoi se reconnaître.

@@ -76,6 +76,30 @@ fn les_cables_se_lisent_avec_leurs_ports_et_le_reste_se_compte() {
     assert!(details::wires(&Session::new(few), &id("a")).lines.is_empty());
 }
 
+/// « Internet Internet » : un port du même nom que son équipement ne s'écrit pas à sa suite. De son côté à lui, il se dit toujours.
+#[test]
+fn un_port_du_nom_de_son_equipement_ne_se_repete_pas() {
+    let whole = document(
+        vec![
+            device("fw", vec![port("wan", 1_000, None)]),
+            device("Internet", vec![port("Internet", 1_000, None)]),
+        ],
+        vec![link("l", ("fw", "wan"), ("Internet", "Internet"))],
+        vec![],
+    );
+    let session = Session::new(whole);
+    let line = |own: &str| details::wires(&session, &id(own)).lines.remove(0);
+    let near = line("fw");
+    assert_eq!((near.ports, near.repeats), ([Some("wan".to_owned()), None], true));
+    assert_eq!(near.spoken, "Câble vers Internet, Cuivre (Ethernet), port wan");
+    let far = line("Internet");
+    assert!(!far.repeats);
+    assert_eq!(
+        far.spoken,
+        "Câble vers fw, Cuivre (Ethernet), port Internet vers port wan"
+    );
+}
+
 #[test]
 fn le_masque_s_ecrit_en_toutes_lettres_avec_la_plage() {
     let whole = switch();
@@ -162,6 +186,68 @@ fn les_vlan_se_deduisent_des_ports() {
     let all = details::port_vlans(&whole, &id("sw"));
     assert_eq!(all.all.len(), 1);
     assert_eq!(all.open_note().unwrap(), "Tous les VLAN passent par 1 port.");
+}
+
+/// Un `2-1001` ne porte pas tous les VLAN : « Réseau » le dit, et « Ports » dit la même chose. Le VLAN sans étiquette compte avec la liste.
+#[test]
+fn une_longue_plage_n_est_pas_tous_les_vlan() {
+    let read = |lists: &[(u16, &str)]| {
+        let ports = lists.iter().enumerate().map(|(rank, (untagged, list))| {
+            let mut own = vlans(PortMode::Trunk, Some(*untagged), None).unwrap();
+            own.tagged = VlanList::parse(list);
+            port(&format!("1/{rank}"), 1, Some(own))
+        });
+        let whole = document(vec![device("sw", ports.collect())], vec![], vec![]);
+        let list = details::port_list(&whole, &id("sw"));
+        let shown = |number: u16| {
+            let vlan = VlanId::new(number).unwrap();
+            let count = list.lines.iter().filter(|line| line.carries(vlan)).count();
+            (count, list.open_note(vlan).unwrap_or_default())
+        };
+        let note = details::port_vlans(&whole, &id("sw")).open_note();
+        (note.unwrap_or_default(), shown(500), shown(1_500))
+    };
+    let none = (0, String::new());
+    let (note, low, high) = read(&[(99, "2-1001")]);
+    assert_eq!(note, "Les VLAN 2-1001 passent par 1 port.");
+    assert_eq!(
+        low,
+        (
+            1,
+            "Aucun port ne nomme ce VLAN, 1 autre le porte dans une longue plage.".to_owned()
+        )
+    );
+    assert_eq!(high, none);
+
+    let (note, low, high) = read(&[
+        (99, "2-1001"),
+        (1, "2-4094"),
+        (5, "1-4094"),
+        (99, "500"),
+        (99, "2-1001"),
+    ]);
+    assert_eq!(
+        note,
+        "Tous les VLAN passent par 2 ports. Les VLAN 2-1001 passent par 2 ports."
+    );
+    assert_eq!(
+        low,
+        (
+            5,
+            "1 port nomme ce VLAN, 2 autres portent tous les VLAN, 2 autres le portent dans une longue plage."
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        high,
+        (
+            2,
+            "Aucun port ne nomme ce VLAN, 2 autres portent tous les VLAN.".to_owned()
+        )
+    );
+
+    let (note, ..) = read(&[(99, "2-1001"), (99, "1-3967,4048-4093")]);
+    assert_eq!(note, "De longues plages de VLAN passent par 2 ports.");
 }
 
 #[test]

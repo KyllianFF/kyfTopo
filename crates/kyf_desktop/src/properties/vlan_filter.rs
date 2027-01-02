@@ -47,7 +47,8 @@ impl Ports {
         if !self.filter.is_empty() {
             return Some(super::ports::filter_id(key));
         }
-        self.vlan.map(|_| drop_id(key))
+        let own = self.vlan.map(|_| drop_id(key));
+        own.or_else(|| (self.shown != Shown::All).then(|| super::ports::filter_id(key)))
     }
 }
 
@@ -91,6 +92,7 @@ impl Properties {
         if response.clicked() {
             // La liste n'est relue qu'à l'image suivante : le clavier y va alors.
             self.ports.returns = self.ports.every_vlan().is_some();
+            self.ports.is_quiet = super::ports::is_pointed(ui);
             ui.ctx().request_repaint();
         }
         let is_cut = needs > line.width();

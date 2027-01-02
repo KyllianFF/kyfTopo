@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 const PANEL: &str = "Adressage";
+/// Ce qui l'ouvre.
+const ADDRESSES: &str = "Adresses";
 const CLOSE: &str = texts::CLOSE;
 const BACK: &str = texts::BACK;
 const TABLE: &str = "Plages de l'adressage";
@@ -168,7 +170,7 @@ fn sized(size: [f32; 2], document: Document) -> Window {
 
 /// Attend que le panneau, ou l'onglet Réseau, montre bien ce document.
 #[track_caller]
-fn wait(window: &mut Window) {
+pub(crate) fn wait(window: &mut Window) {
     window.run_steps(25);
     let start = Instant::now();
     while !window.state().addressing().is_settled(window.state().session()) {
@@ -185,7 +187,7 @@ fn wait(window: &mut Window) {
 /// « Adresses », dans l'en-tête ou dans le menu de kyfTopo.
 #[track_caller]
 fn addresses(window: &mut Window) -> egui_kittest::Node<'_> {
-    let name = in_header(window, "Adresses", "Adresses");
+    let name = in_header(window, ADDRESSES, ADDRESSES);
     let all = window.query_all_by_label(name);
     let mut all = all.filter(|node| matches!(node.accesskit_node().role(), Role::Button | Role::MenuItem));
     all.next().unwrap()
@@ -612,10 +614,16 @@ fn let_through(gate: &(Mutex<bool>, Condvar)) {
     gate.1.notify_all();
 }
 
-/// Ouvre le menu des vues, et met le clavier sur « Adressage… ».
+/// Une fenêtre où « Adresses » est dans le menu de kyfTopo, et « Revue » encore dans l'en-tête.
+const FOLDED: [f32; 2] = [520.0, 700.0];
+
+/// Ouvre le menu de kyfTopo, et met le clavier sur « Adresses ».
 fn point_at_it(window: &mut Window) {
-    show_views(window);
-    window.get_by_role_and_label(Role::MenuItem, texts::OPEN).focus();
+    window
+        .get_by_role_and_label(Role::Button, "Menu de kyfTopo")
+        .click();
+    window.run_steps(3);
+    window.get_by_role_and_label(Role::MenuItem, ADDRESSES).focus();
     window.run_steps(3);
 }
 
@@ -630,14 +638,14 @@ fn la_revue_qui_arrive_laisse_le_clavier_au_menu() {
         }
         kyf_app::review::review(document)
     }
-    let mut window = sized([1280.0, 800.0], planche());
+    let mut window = sized(FOLDED, planche());
     window.state_mut().review_with(late);
     press(&mut window, "Revue");
     window.run_steps(5);
     point_at_it(&mut window);
     IS_FREE.store(true, Ordering::SeqCst);
     super::review::wait(&mut window);
-    assert_eq!(focused(&window).as_deref(), Some(texts::OPEN));
+    assert_eq!(focused(&window).as_deref(), Some(ADDRESSES));
     key(&mut window, Key::Enter);
     wait(&mut window);
     assert!(is_shown(&window, PANEL) && !is_shown(&window, "Revue"));
@@ -646,7 +654,7 @@ fn la_revue_qui_arrive_laisse_le_clavier_au_menu() {
 /// Lui non plus ne le prend pas à un menu. Fermé, le menu le lui laisse.
 #[test]
 fn l_adressage_qui_arrive_laisse_le_clavier_au_menu() {
-    let mut window = sized([1280.0, 800.0], planche());
+    let mut window = sized(FOLDED, planche());
     let gate = hold_back(&mut window);
     point_at_it(&mut window);
     key(&mut window, Key::Enter);
@@ -654,7 +662,7 @@ fn l_adressage_qui_arrive_laisse_le_clavier_au_menu() {
     point_at_it(&mut window);
     let_through(&gate);
     wait(&mut window);
-    assert_eq!(focused(&window).as_deref(), Some(texts::OPEN));
+    assert_eq!(focused(&window).as_deref(), Some(ADDRESSES));
     key(&mut window, Key::Escape);
     settle(&mut window);
     assert!(is_shown(&window, PANEL));
@@ -665,6 +673,61 @@ fn l_adressage_qui_arrive_laisse_le_clavier_au_menu() {
     );
 }
 
+/// Ouvre « Relation » pendant que la liste se calcule, et met le clavier sur « Utilise ».
+fn point_at_uses(window: &mut Window) {
+    window.get_by_role_and_label(Role::Button, "Relation").click();
+    window.run_steps(3);
+    window.get_by_role_and_label(Role::MenuItem, "Utilise").focus();
+    window.run_steps(3);
+}
+
+/// « Utilise », pris au clavier, mène au plan : la liste qui attendait la fin du menu n'y prend plus rien.
+#[track_caller]
+fn uses(window: &mut Window) {
+    assert_eq!(focused(window).as_deref(), Some("Utilise"));
+    key(window, Key::Enter);
+    settle(window);
+    // Le premier équipement du plan.
+    assert_eq!(focused(window).as_deref(), Some("Internet, Internet"));
+    assert!(window.state().tools().relating().is_some());
+}
+
+#[test]
+fn la_revue_qui_attend_un_menu_ne_reprend_pas_le_clavier_au_plan() {
+    static IS_FREE: AtomicBool = AtomicBool::new(false);
+    fn late(document: &Arc<Document>) -> kyf_app::review::Review {
+        let start = Instant::now();
+        while !IS_FREE.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        kyf_app::review::review(document)
+    }
+    let mut window = sized([1280.0, 800.0], planche());
+    window.state_mut().review_with(late);
+    press(&mut window, "Revue");
+    window.run_steps(5);
+    point_at_uses(&mut window);
+    IS_FREE.store(true, Ordering::SeqCst);
+    super::review::wait(&mut window);
+    uses(&mut window);
+    assert!(is_shown(&window, "Revue"));
+}
+
+#[test]
+fn l_adressage_qui_attend_un_menu_ne_reprend_pas_le_clavier_au_plan() {
+    let mut window = sized([1280.0, 800.0], planche());
+    let gate = hold_back(&mut window);
+    addresses(&mut window).focus();
+    window.run();
+    key(&mut window, Key::Enter);
+    window.run_steps(5);
+    point_at_uses(&mut window);
+    let_through(&gate);
+    wait(&mut window);
+    uses(&mut window);
+    assert!(is_shown(&window, PANEL));
+}
+
 const GIVE: &str = "La donner à PC-201";
 
 /// Le premier calcul peut être long : l'onglet s'ouvre sans rien proposer, et la proposition arrive avec lui.
@@ -672,7 +735,7 @@ const GIVE: &str = "La donner à PC-201";
 fn le_reseau_s_ouvre_avant_le_premier_calcul() {
     let mut window = two_ports_closed();
     let gate = hold_back(&mut window);
-    tab(&mut window, "Réseau");
+    super::properties::tab_at_once(&mut window, "Réseau");
     for _ in 0..120 {
         window.step();
         assert!(window.query_by_label(GIVE).is_none());
@@ -969,6 +1032,49 @@ fn le_lien_du_reseau_l_ouvre_et_rend_le_clavier() {
     settle(&mut window);
     assert!(!is_shown(&window, PANEL) && has_drawer(&window));
     assert_eq!(focused(&window).as_deref(), Some(texts::OPEN));
+}
+
+/// Depuis Réseau, il s'ouvre sur la plage de l'adresse de gestion, sa ligne choisie et sous les yeux. Sans adresse : la première plage.
+#[test]
+fn depuis_reseau_il_s_ouvre_sur_l_adresse_de_gestion() {
+    for (size, name, address) in [
+        ([470.0, 540.0], "FW-2", Some("10.0.99.3")),
+        ([1280.0, 800.0], "FW-2", Some("10.0.99.3")),
+        ([1280.0, 800.0], "SW-Serveurs", Some("10.0.99.")),
+        ([3440.0, 1440.0], "FW-2", Some("10.0.99.3")),
+        ([1280.0, 800.0], "Internet", None),
+    ] {
+        let mut window = super::properties::sized(size, Sample::Siege);
+        let own = super::ports::id(&window, name);
+        window.state_mut().session_mut().select(Some(own));
+        super::properties::alt_enter(&mut window);
+        tab(&mut window, "Réseau");
+        window.get_by_label(texts::OPEN).focus();
+        window.run();
+        key(&mut window, Key::Enter);
+        wait(&mut window);
+        let panel = area(&window, PANEL);
+        let all = window.query_all_by_role(Role::ListBoxOption);
+        let all = all.filter(|row| row.accesskit_node().is_selected() == Some(true));
+        let all: Vec<_> = all
+            .map(|row| (row.accesskit_node().label().unwrap_or_default(), row.rect()))
+            .collect();
+        let Some(address) = address else {
+            assert_eq!(all.len(), 1, "{all:?}");
+            assert!(lines(&window, TABLE)[0] == all[0].0, "{all:?}");
+            continue;
+        };
+        if size[0] > 1000.0 {
+            assert!(all[0].0.contains("10.0.99.0/24"), "{size:?} {all:?}");
+        }
+        let (text, place) = all.last().unwrap();
+        assert!(text.contains(address) && text.contains(name), "{size:?} {text}");
+        assert!(
+            panel.contains_rect(*place) && place.height() > 20.0,
+            "{size:?} {place:?}"
+        );
+        assert_eq!(names_chosen(&window), [name]);
+    }
 }
 
 /// En lecture seule, tout se lit et rien ne se donne.

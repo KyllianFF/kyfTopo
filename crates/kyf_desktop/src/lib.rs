@@ -19,6 +19,7 @@ pub mod drawer;
 mod exporting;
 mod foot;
 mod ghost;
+mod guard;
 pub mod home;
 mod importing;
 mod input;

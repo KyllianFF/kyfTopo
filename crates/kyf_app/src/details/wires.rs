@@ -30,6 +30,8 @@ pub struct Wire {
     pub other: String,
     /// Son port, puis celui d'en face.
     pub ports: [Option<String>; 2],
+    /// Le port d'en face porte le nom de son équipement, « Internet Internet » : il n'apprend rien de plus, et n'est pas dans `ports`.
+    pub repeats: bool,
     /// Ce qu'en dit le lecteur d'écran.
     pub spoken: String,
 }
@@ -75,7 +77,7 @@ pub fn wires(session: &Session, device: &ObjectId) -> Wires {
             continue;
         };
         let other = document.device(&far.device);
-        let ends = [near, far].map(|end| {
+        let mut ends = [near, far].map(|end| {
             let port = end.interface.as_ref()?;
             let ports = known.entry(&end.device).or_insert_with(|| {
                 let ports = document.device(&end.device).into_iter();
@@ -86,12 +88,14 @@ pub fn wires(session: &Session, device: &ObjectId) -> Wires {
         });
         loses |= lines.len() >= MOST_CABLES && ends[0].is_none();
         let name = device_named(other.map_or("", |other| &other.name));
+        let repeats = ends[1].take_if(|port| *port == name).is_some();
         lines.push(Wire {
             id: link.id.clone(),
             medium: link.medium,
             to: far.device.clone(),
             spoken: spoken(&name, link.medium, &ends),
             ports: ends,
+            repeats,
             other: name,
         });
     }

@@ -48,7 +48,7 @@ fn name_it(window: &mut Window, name: &str) {
 }
 
 /// Une zone autour du premier étage.
-fn around(window: &mut Window, name: &str) -> Area {
+pub(crate) fn around(window: &mut Window, name: &str) -> Area {
     let ids = FLOOR.map(|name| id(window, name));
     window.state_mut().session_mut().select_only(ids);
     settle(window);
@@ -71,7 +71,7 @@ fn place(window: &Window, name: &str) -> egui::Rect {
 }
 
 /// Où prendre cette zone : sur son bord gauche, entre deux poignées.
-fn grip(window: &Window, name: &str) -> egui::Pos2 {
+pub(crate) fn grip(window: &Window, name: &str) -> egui::Pos2 {
     let place = place(window, name);
     pos2(place.left(), place.top() + 0.7 * place.height())
 }

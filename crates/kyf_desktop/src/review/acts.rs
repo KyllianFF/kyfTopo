@@ -6,7 +6,7 @@ use super::panel::{REASON, wrapped};
 use super::{Ask, Review};
 use crate::theme::{Palette, SMALL, TEXT, regular, strong};
 use crate::widgets::{
-    Button, Look, SMALL_HEIGHT, bound_to, clip_node, focus_ring, scroll_edge, scroll_style,
+    Button, Look, SMALL_HEIGHT, bound_to, clip_node, focus_ring, scroll_aside, scroll_edge,
 };
 use eframe::egui::{
     Color32, Id, Rect, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, accesskit::Role,
@@ -243,7 +243,7 @@ impl Review {
         let mut child = ui.new_child(builder);
         bound_to(&child, room);
         child.set_clip_rect(room.intersect(ui.clip_rect()));
-        scroll_style(&mut child, palette, 6.0);
+        scroll_aside(&mut child, palette);
         child.spacing_mut().item_spacing = Vec2::ZERO;
         let mut ask = None;
         let scroll = ScrollArea::vertical().auto_shrink([false, false]);

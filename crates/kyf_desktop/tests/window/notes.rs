@@ -15,7 +15,7 @@ const BAR: &str = "Note choisie";
 const FIELD: &str = "Texte de la note. Ctrl+Entrée pour terminer, Échap pour renoncer.";
 const ROUTES: &str = "Réseau           Via\n10.20.0.0/16     192.0.2.1\n10.30.0.0/16     192.0.2.9";
 
-fn sized(theme: Theme, size: [f32; 2], document: Document) -> Window {
+pub(crate) fn sized(theme: Theme, size: [f32; 2], document: Document) -> Window {
     let mut app = App::with(Sample::Siege, "Carte d'essai".to_owned());
     *app.session_mut() = Session::new(document);
     let mut window = mount(builder(theme, size, 1.0), app);
@@ -56,7 +56,7 @@ fn note(name: &str, kind: NoteKind, text: &str, (x, y, width): (f64, f64, f64)) 
 }
 
 /// Le siège, avec un titre et une note de chaque sorte, à côté des équipements.
-fn noted() -> Document {
+pub(crate) fn noted() -> Document {
     let document = Sample::Siege.document();
     let mut left = f64::MAX;
     let mut top = f64::MAX;
@@ -104,7 +104,7 @@ fn text_of(window: &Window, name: &str) -> String {
 }
 
 /// La place de cette note dans la fenêtre.
-fn place(window: &Window, name: &str) -> egui::Rect {
+pub(crate) fn place(window: &Window, name: &str) -> egui::Rect {
     let session = window.state().session();
     let note = session.note(&ObjectId::new(name)).unwrap();
     let place = session.place_of_note(note).unwrap();

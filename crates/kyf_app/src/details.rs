@@ -41,7 +41,7 @@ pub use grant::{
 pub use inventory::{
     CRITICALITIES, CRITICALITY, DIFFERENT, Day, EMPTY, HARDWARE, Known, ONE_BY_ONE, PLACE, STATUS, STATUSES,
     TOGETHER, Together, also_numbered, common, criticality_name, criticality_of, empty_all, ended, for_all,
-    hint, known, proposals_said, proposed, proposes, status_name, status_of, text_of, together,
+    gateway_hint, hint, known, proposals_said, proposed, proposes, status_name, status_of, text_of, together,
 };
 pub use kyf_edit::{Detail, DeviceText};
 pub use network::{

@@ -5,6 +5,7 @@
 //! `native` la transmet. Le fond, le signe et les boutons de la fenêtre sont dans `kyf_ui::title`.
 
 use crate::bar::{self, drop_down};
+use crate::guard::Guard;
 use crate::review::Points;
 use crate::search::{self, Search};
 use crate::steady::Steady;
@@ -167,6 +168,8 @@ pub struct Title {
     undo: Option<Id>,
     /// Le mot d'une alerte n'élargit pas son onglet sous la souris.
     widths: Steady<Shape, Widths>,
+    /// Fermer vite des onglets n'en ouvre pas un : « + » arrive sous la souris.
+    guard: Guard,
 }
 
 /// Ce que l'on ne change qu'en le demandant : les onglets, celui que l'on regarde, et la fenêtre.
@@ -610,6 +613,9 @@ impl Title {
                     }
                 }
                 bound(ui);
+                // D'une croix à celle de l'onglet d'après, c'est toujours fermer.
+                let strip = &self.strip;
+                self.guard.stand(ui, |id| strip.holds(id));
             });
         self.strip.show_menu(ui, palette, tabs, &mut pressed);
         if let Some([minimize, maximize, close]) = window {

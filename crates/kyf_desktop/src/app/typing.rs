@@ -8,7 +8,7 @@ use crate::properties::{self, Ask, Click, Hands, Then, Typed};
 use crate::rename::{Named, place_on};
 use crate::review::Travel;
 use crate::theme::Palette;
-use eframe::egui::{Context, Event, Key, Ui};
+use eframe::egui::{Context, Event, Key, Order, Ui};
 use kyf_app::details;
 use kyf_app::model::{ObjectId, one_line};
 use kyf_app::plan::Version;
@@ -85,6 +85,38 @@ impl App {
         own.or(self.properties.room())
     }
 
+    /// Un clic dans le tiroir y garde le clavier, même là où rien ne le prend : un fond, un onglet, un titre. Il revient au plan d'un clic sur
+    /// lui, ou quand une touche ou un lien l'y mène.
+    pub(super) fn stay_beside(&mut self, ui: &Ui) {
+        let Some(room) = self.side_room() else {
+            self.is_beside = false;
+            return;
+        };
+        let pressed = ui.input(|input| {
+            let mut events = input.events.iter().rev();
+            events.find_map(|event| match event {
+                Event::PointerButton {
+                    pos, pressed: true, ..
+                } => Some(*pos),
+                _ => None,
+            })
+        });
+        // Un menu ouvert par-dessus n'est pas à lui.
+        let is_in = |at| {
+            room.rect.contains(at)
+                && ui
+                    .ctx()
+                    .layer_id_at(at)
+                    .is_some_and(|own| own.order <= Order::Middle)
+        };
+        if pressed.is_some_and(is_in) {
+            self.is_beside = true;
+            self.canvas.leave_keyboard(ui);
+        } else if self.canvas.has_keyboard(ui) {
+            self.is_beside = false;
+        }
+    }
+
     /// Les touches et le clic qui quittent un champ du tiroir, avant que le plan ne les voie.
     pub(super) fn type_on(&mut self, ui: &Ui) {
         let (is_pressed, is_held) = ui.input(|input| {
@@ -95,6 +127,7 @@ impl App {
             )
         });
         self.gives_up &= is_held;
+        self.properties.take_all(ui.ctx(), self.is_beside);
         let before = self.session().version();
         let Some((typed, field, then)) = self.properties.listen(ui.ctx()) else {
             return;
@@ -227,7 +260,7 @@ impl App {
         let first = session.selection().first().cloned();
         if let Some(id) = first {
             session.hold(&id);
-            self.canvas.take_keyboard(ui, &id);
+            self.take_keyboard(ui, &id);
             self.canvas.comes_back(rings);
         }
     }
@@ -270,7 +303,7 @@ impl App {
                 Ask::Erase => self.erase(ui.ctx()),
                 Ask::Deed(deed) => self.do_deed(ui, deed, bars),
                 Ask::Vlans => self.open_vlans(ui),
-                Ask::Addressing => self.open_addressing(ui),
+                Ask::Addressing => self.open_addressing_here(ui),
                 Ask::Give(device, port, offer) => self.give_address(&device, port, &offer, ui.ctx()),
                 Ask::Relate(command) => self.relate(&command, ui.ctx()),
                 Ask::Grant(command, said) => self.grant_vlan(&command, said, ui.ctx()),

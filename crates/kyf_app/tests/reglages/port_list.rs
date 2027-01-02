@@ -90,6 +90,24 @@ fn la_liste_dit_le_nom_le_lien_l_etat_le_mode_les_vlan_et_le_debit() {
     assert_eq!(port_list(&core(), &id("parti")), details::PortList::default());
 }
 
+/// Un port qui a le nom de son équipement ne se répète pas : « Internet », et non « Internet · Internet ».
+#[test]
+fn un_port_du_meme_nom_que_son_equipement_se_dit_une_fois() {
+    let devices = vec![
+        device("core", vec![port("1/1", 0, None), port("1/2", 0, None)]),
+        device("Internet", vec![port("Internet", 0, None), port("wan", 0, None)]),
+    ];
+    let links = vec![
+        link("l1", ("core", "1/1"), ("Internet", "Internet")),
+        link("l2", ("core", "1/2"), ("Internet", "wan")),
+    ];
+    let list = lines(&document(devices, links, Vec::new()));
+    let said = list.iter().map(|line| (line.link().0, &*line.towards[0].port));
+    let wanted = [("Internet", ""), ("Internet · wan", "wan")];
+    assert!(said.eq(wanted), "{list:?}");
+    assert_eq!(list[0].spoken(), "Port 1/1, relié à Internet");
+}
+
 #[test]
 fn le_filtre_cherche_les_noms_les_liens_les_etats_et_les_vlan() {
     let document = core();
@@ -149,6 +167,22 @@ fn un_vlan_se_cherche_dans_tout_ce_qu_un_port_porte() {
         "2 trunks n'ont pas de liste de VLAN : rien ne dit s'ils le portent."
     );
     assert_eq!(note(&document, 99), None, "ils le portent, sans étiquette");
+
+    // Un port hybride sans liste ne dit rien non plus.
+    let mut devices = document.devices().to_vec();
+    devices[0].interfaces[4].vlans = vlans(PortMode::Hybrid, Some(99), None);
+    document = Document::new("", devices.clone(), Vec::new()).unwrap();
+    assert_eq!(
+        note(&document, 35).unwrap(),
+        "1 trunk et 1 port hybride n'ont pas de liste de VLAN : rien ne dit s'ils le portent."
+    );
+    devices[0].interfaces[0].vlans = None;
+    document = Document::new("", devices, Vec::new()).unwrap();
+    assert_eq!(
+        note(&document, 35).unwrap(),
+        "1 port hybride n'a pas de liste de VLAN : rien ne dit s'il le porte."
+    );
+    assert_eq!(note(&document, 99), None);
 }
 
 /// Reliés, Libres : un port d'agrégat, coupé ou en Wi-Fi n'est ni l'un ni l'autre. Le texte s'y ajoute.

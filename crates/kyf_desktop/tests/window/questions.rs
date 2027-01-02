@@ -9,6 +9,7 @@ fn strike(bench: &mut Bench, letter: char, pause: usize) {
     let key = match letter {
         ' ' => Some(Key::Space),
         '\n' => Some(Key::Enter),
+        '\u{8}' => Some(Key::Backspace),
         _ => None,
     };
     let send = |bench: &Bench, pressed| {
@@ -98,14 +99,22 @@ fn une_question_du_disque_attend_la_fin_de_la_frappe() {
     rename(&mut bench);
     diverge(&mut bench, &path);
     let mut text = String::new();
-    let mut since = 0;
+    let (mut since, mut struck) = (0, 0);
     while since < 14 {
-        let letter = ['B', 'a', 'i', 'e', ' ', '1', '2'][text.chars().count() % 7];
-        text.push(letter);
+        // Le disque répond quand il peut : le nom reste sous les 120 caractères permis.
+        let letter = if text.len() > 100 {
+            text.pop();
+            '\u{8}'
+        } else {
+            let letter = ['B', 'a', 'i', 'e', ' ', '1', '2'][text.len() % 7];
+            text.push(letter);
+            letter
+        };
         strike(&mut bench, letter, 12);
         assert!(!is_asked(&bench.window), "« {text} »");
         since += usize::from(is_due(&bench.window));
-        assert!(text.len() < 4000, "aucun conflit");
+        struck += 1;
+        assert!(struck < 4000, "aucun conflit");
     }
     strike(&mut bench, '\n', 2);
     assert!(!is_asked(&bench.window));

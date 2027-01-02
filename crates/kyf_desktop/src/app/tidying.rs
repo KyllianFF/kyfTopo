@@ -27,8 +27,8 @@ impl App {
 
     /// Prend le résultat du calcul, s'il vient d'arriver.
     fn take_tidied(&mut self, ctx: &Context) {
-        // Un geste ou une question passe d'abord : l'aperçu l'interromprait.
-        if self.asks() || self.tools.is_busy() {
+        // Un geste, une question ou un menu ouvert passe d'abord : l'aperçu l'interromprait.
+        if self.asks() || self.tools.is_busy() || Popup::is_any_open(ctx) {
             return;
         }
         // Le schéma a changé pendant le calcul : il reprend sur ce qu'il est devenu.
@@ -47,7 +47,6 @@ impl App {
                     return;
                 }
                 let before = ctx.memory(|memory| memory.focused());
-                Popup::close_all(ctx);
                 self.leave_plan(ctx);
                 if preview.holds(self.session()) {
                     self.tidying.open(*preview, before);

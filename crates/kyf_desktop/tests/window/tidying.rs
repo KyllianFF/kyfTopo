@@ -784,6 +784,49 @@ fn un_long_calcul_se_dit_puis_s_arrete() {
     assert_eq!(kept(&window), before);
 }
 
+/// L'aperçu qui arrive pendant qu'un menu est ouvert attend qu'il se ferme : Entrée y choisit toujours la ligne que l'on voit.
+#[test]
+fn l_apercu_attend_la_fin_d_un_menu() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static IS_FREE: AtomicBool = AtomicBool::new(false);
+    static IS_DONE: AtomicBool = AtomicBool::new(false);
+    let mut window = plain(&[]);
+    window.state_mut().tidy_with(|order: Order, stop| {
+        let start = Instant::now();
+        while !IS_FREE.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let end = order.compute(stop);
+        IS_DONE.store(true, Ordering::SeqCst);
+        end
+    });
+    show_menu(&mut window);
+    let place = window.get_by_label(BY_ROLE).rect().center();
+    super::modify::click(&mut window, place, Modifiers::NONE);
+    window.run_steps(3);
+    window
+        .get_by_role_and_label(Role::Button, "Menu de kyfTopo")
+        .click();
+    window.run_steps(3);
+    let line = "Enregistrer sous…";
+    window.get_by_role_and_label(Role::MenuItem, line).focus();
+    window.run_steps(3);
+    IS_FREE.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    while !IS_DONE.load(Ordering::SeqCst) {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    window.run_steps(10);
+    assert_eq!(focused(&window).as_deref(), Some(line));
+    assert!(!is_shown(&window, BAND));
+    key(&mut window, Key::Escape);
+    settle(&mut window);
+    assert!(is_shown(&window, BAND), "{}", message(&window));
+    assert_eq!(focused(&window).as_deref(), Some("Garder"));
+}
+
 #[test]
 fn un_calcul_qui_plante_ne_change_rien() {
     let mut window = plain(&[]);

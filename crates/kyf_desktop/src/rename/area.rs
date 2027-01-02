@@ -183,6 +183,7 @@ impl Rename {
             device: id.clone(),
             seen,
             at,
+            left: None,
         });
         Some(at.and_then(|(side, _)| all[side]).unwrap_or_else(fallback))
     }

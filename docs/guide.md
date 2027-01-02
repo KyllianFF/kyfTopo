@@ -66,7 +66,7 @@ Une erreur ? `Ctrl+Z`. Pour se déplacer : la molette zoome, le bouton du milieu
 
 **Relier.** La flèche de « Connecter » choisit le type de câble ; sinon, il se règle d'après les ports. Près d'un câble choisi, une petite barre change ses ports ou son type, et le retire. Ses deux bouts se reprennent à la souris.
 
-**Propriétés.** Le tiroir s'ouvre d'un clic s'il a la place, sinon avec `Alt+Entrée`.
+**Propriétés.** Le tiroir s'ouvre d'un clic s'il a la place, sinon avec `Alt+Entrée`. Déplacer un équipement ne l'ouvre pas.
 
 | Onglet | Ce qu'on y règle |
 |---|---|
@@ -240,10 +240,10 @@ La liste complète se cherche dans « Paramètres », « Raccourcis ».
 | `R` | relation |
 | `V` · `H` | sélection · déplacer le plan (ou `Espace` maintenu) |
 | `F2` · `Alt+Entrée` | renommer · propriétés |
-| `Suppr` | retirer ce qui est choisi |
+| `Suppr` | retirer ce qui est choisi ; après un clic dans le tiroir, rien, tant que l'on ne revient pas au plan |
 | `Ctrl+Z` · `Ctrl+Y` | annuler · rétablir |
 | `Ctrl+C` · `Ctrl+V` · `Ctrl+D` | copier · coller · dupliquer |
-| `Ctrl+A` · `Ctrl+F` | tout choisir · chercher un équipement |
+| `Ctrl+A` · `Ctrl+F` | tout choisir, ou tous les ports montrés dans l'onglet « Ports » · chercher un équipement |
 | Flèches | déplacer ce qui est choisi, ou le plan ; avec `Maj`, au plus juste |
 | `Ctrl` et flèches | changer la taille d'une zone ou d'une note |
 | `Tab` · `Entrée` | passer d'un objet à l'autre · le choisir |

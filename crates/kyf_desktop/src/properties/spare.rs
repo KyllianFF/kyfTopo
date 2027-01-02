@@ -42,8 +42,13 @@ pub(super) struct Spares {
 
 impl Spares {
     /// Ce que l'on sait des plages, si c'est à jour.
-    pub(super) fn addressing(&self) -> Option<&Addressing> {
-        self.known.as_deref().filter(|_| !self.is_late)
+    pub(super) fn addressing(&self) -> Option<&Arc<Addressing>> {
+        self.known.as_ref().filter(|_| !self.is_late)
+    }
+
+    /// Vrai si l'adressage se relit.
+    pub(super) fn is_late(&self) -> bool {
+        self.is_late
     }
 }
 

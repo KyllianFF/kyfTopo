@@ -94,6 +94,11 @@ fn id(work: Work) -> Id {
     Id::unique(("Onglet", work))
 }
 
+/// La croix de cet onglet.
+fn cross(tab: Id) -> Id {
+    tab.with("fermer")
+}
+
 fn menu_id() -> Id {
     Id::unique("Menu d'un onglet")
 }
@@ -210,6 +215,12 @@ impl Drawn {
 }
 
 impl Strip {
+    /// Vrai si cet objet d'egui est l'un des onglets, ou sa croix.
+    pub fn holds(&self, own: Id) -> bool {
+        let mut all = self.places.iter().map(|(work, _)| id(*work));
+        all.any(|tab| own == tab || own == cross(tab))
+    }
+
     /// À chaque image, avant le plan : les touches de l'onglet qui a le clavier.
     pub fn listen(&mut self, ctx: &Context, tabs: &Tabs) -> Vec<Ask> {
         if self.drag.is_some() && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -328,7 +339,7 @@ impl Strip {
             pos2(place.right() - CROSS / 2.0 - 1.0, place.center().y),
             vec2(22.0, 22.0),
         );
-        let cross = ui.interact(cross_place, response.id.with("fermer"), Sense::CLICK | focusable);
+        let cross = ui.interact(cross_place, cross(response.id), Sense::CLICK | focusable);
         cross.widget_info(|| WidgetInfo::labeled(Role::Button, true, closes));
 
         let is_over = response.hovered() || cross.hovered();

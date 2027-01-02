@@ -9,7 +9,7 @@ use super::{Ask, Enter, Properties, Tab};
 use crate::catalog::is_repeated;
 use crate::theme::{self, Palette, RADIUS_TOUCH, SMALL, TEXT, regular, written as letters};
 use crate::widgets::{
-    Button, Field, Line, Look, SMALL_HEIGHT, announce, bound_to, clip_node, focus_ring, scroll_style,
+    Button, Field, Line, Look, SMALL_HEIGHT, announce, bound_to, clip_node, focus_ring, scroll_aside,
 };
 use eframe::egui::{
     self, Color32, Context, CursorIcon, Id, Rect, ScrollArea, Shape, Stroke, StrokeKind, Ui, UiBuilder,
@@ -156,7 +156,7 @@ impl Properties {
             self.grants(ui, see, (device, &list), form, asks);
             ui.add_space(ROWS);
         }
-        if list.all.is_empty() && list.open == 0 {
+        if list.is_empty() {
             return nothing(ui, palette, details::NO_PORT_VLAN);
         }
         self.chips(ui, see, (&device.id, &list.all), asks);
@@ -400,7 +400,7 @@ impl Properties {
         let wide = MENU.max(rect.width() - 8.0);
         let (mut picked, mut goes) = (None, false);
         crate::bar::drop_down(&button, palette, details::GRANT_VLAN, |ui| {
-            scroll_style(ui, palette, 6.0);
+            scroll_aside(ui, palette);
             let most = LINE * all.len().min(SEEN) as f32;
             ScrollArea::vertical()
                 .max_height(most)
@@ -408,7 +408,7 @@ impl Properties {
                 .show_rows(ui, LINE, all.len(), |ui, range| {
                     for (vlan, text) in all.get(range).into_iter().flatten() {
                         let is_on = form.vlan == Some(*vlan);
-                        let line = Line::new(Role::MenuItemRadio, text, wide).on(is_on);
+                        let line = Line::new(Role::MenuItemRadio, text, wide).on(is_on).aside();
                         if line.show(ui, palette).clicked() {
                             picked = Some(*vlan);
                         }

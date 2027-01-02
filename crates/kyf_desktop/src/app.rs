@@ -215,6 +215,8 @@ pub struct App {
     gives_up: bool,
     /// « Annuler » vient d'être pressé, et c'est fait : l'en-tête, posé après, n'a pas à le redemander.
     undid: bool,
+    /// Le dernier clic était dans le tiroir, et le clavier n'est pas revenu au plan depuis : Suppr n'y retire rien.
+    is_beside: bool,
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
@@ -362,6 +364,7 @@ impl App {
             refused_texts: refused_texts::RefusedTexts::default(),
             gives_up: false,
             undid: false,
+            is_beside: false,
             carries: false,
             menu: Menu::default(),
             tidying: Tidying::default(),
@@ -615,6 +618,7 @@ impl App {
         if let Some(typed) = unkept {
             self.write(typed, false, ui.ctx());
         }
+        self.stay_beside(ui);
         if !is_asking {
             self.region_keys(ui, &bars);
             self.page_keys(ui, &bars);
@@ -673,14 +677,15 @@ impl App {
                 || !asks
                     && (self.ports.is_blank(ui.ctx()) && !self.ports.redoes(ui.ctx())
                         || self.relation_bar.is_intact(ui.ctx())
-                        || self.properties.is_intact(ui.ctx())
+                        || self.properties.is_intact(ui.ctx()) && !self.properties.redoes(ui.ctx())
                         || self.vlans.is_intact(ui.ctx())),
-            spares: self.keyboard.is_some_and(|(id, _)| {
-                self.properties.holds(id)
-                    || self.vlans.holds(id)
-                    || self.addressing.holds(id)
-                    || self.all_relations.holds(id)
-            }),
+            spares: self.is_beside
+                || self.keyboard.is_some_and(|(id, _)| {
+                    self.properties.holds(id)
+                        || self.vlans.holds(id)
+                        || self.addressing.holds(id)
+                        || self.all_relations.holds(id)
+                }),
             veiled: is_asking,
             previews: self.insert.ghost().is_some(),
         };
@@ -709,12 +714,10 @@ impl App {
             self.pointed.clear();
         }
         if self.canvas.pressed {
+            self.is_beside = false;
             self.catalog.close();
             self.insert.close();
-            self.review.stay_out();
-            self.vlans.stay_out();
-            self.addressing.stay_out();
-            self.all_relations.stay_out();
+            self.stay_out();
         } else if let Some(device) = asked.filter(|_| is_left) {
             // Échap repose le câble, ou ferme le menu qui change un port : le clavier était dedans.
             if let Some((link, side)) = swapped {
@@ -1015,10 +1018,25 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Le clavier va au plan : une liste qui l'attendait ne le prend plus.
+    fn stay_out(&mut self) {
+        self.review.stay_out();
+        self.vlans.stay_out();
+        self.addressing.stay_out();
+        self.all_relations.stay_out();
+    }
+
     /// Donne le clavier à un objet du plan.
     fn give_keyboard(&mut self, ui: &Ui, id: &ObjectId, bars: &Bars) {
+        self.stay_out();
         let session = self.open.session_mut();
         self.canvas.give_keyboard(ui, session, id, bars.insets());
+    }
+
+    /// La même chose, sans que la vue bouge.
+    fn take_keyboard(&mut self, ui: &Ui, id: &ObjectId) {
+        self.stay_out();
+        self.canvas.take_keyboard(ui, id);
     }
 
     /// Ferme le menu des ports et rend le clavier à cet équipement. Le plan revient toujours d'où il a glissé ; si le cadre du clavier se
@@ -1040,7 +1058,7 @@ impl App {
                 session.hold(id);
             }
         });
-        self.canvas.take_keyboard(ui, id);
+        self.take_keyboard(ui, id);
     }
 
     /// Le câble dont un bout change de port, et ce bout.
@@ -1057,7 +1075,7 @@ impl App {
         }
         if !self.cable_bar.take_keyboard(ui, (link, side), rings) && self.session().link(link).is_some() {
             self.session_mut().hold(link);
-            self.canvas.take_keyboard(ui, link);
+            self.take_keyboard(ui, link);
         }
     }
 
@@ -1249,6 +1267,7 @@ impl App {
     fn naming(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
         let all = ui.max_rect();
         self.show_note(ui, palette, bars);
+        self.rename.follows(self.open.session());
         // Le plan glisse encore pour le tiroir ou la revue : la petite barre changerait de place en route.
         let has_drawer = self.side_room().is_some();
         let slides = (has_drawer && !self.rename.is_open() && self.drawer.slid().1 != egui::Vec2::ZERO)

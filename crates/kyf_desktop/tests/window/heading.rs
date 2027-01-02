@@ -433,8 +433,8 @@ fn les_marges_et_les_onglets_suivent_la_place() {
         let drawer = area(&window, DRAWER);
         let fields = tinted(&window, palette(&window).field);
         let whole = fields.iter().filter(|field| {
-            // En bas, la barre de défilement a sa place à droite.
-            let end = drawer.right() - margin - if size[0] < 620.0 { 12.0 } else { 0.0 };
+            // La barre de défilement se pose dans la marge : elle ne prend rien.
+            let end = drawer.right() - margin;
             (field.left(), field.right()) == (drawer.left() + margin, end)
         });
         assert!(whole.count() > 0, "{size:?} {fields:?}");

@@ -73,10 +73,10 @@ impl Form {
 }
 
 impl Ports {
-    /// Vrai si le clavier est dans une déclaration où rien n'est tapé : Ctrl+Z est alors pour le schéma.
+    /// Vrai si le clavier est dans une déclaration où rien n'est tapé, ou dans le filtre tel qu'on l'a trouvé : Ctrl+Z est alors pour le schéma.
     pub(super) fn rests(&self, ctx: &Context) -> bool {
         let form = self.form.as_ref().filter(|form| form.name.is_empty());
-        form.is_some_and(|form| ctx.memory(|memory| memory.has_focus(form.id())))
+        form.is_some_and(|form| ctx.memory(|memory| memory.has_focus(form.id()))) || self.seeks_nothing(ctx)
     }
 
     /// Vrai si l'on a tapé le nom d'un VLAN à déclarer.

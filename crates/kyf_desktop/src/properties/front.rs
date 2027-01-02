@@ -4,7 +4,7 @@
 use super::Properties;
 use super::panel::See;
 use super::pieces::{Note, Tone};
-use super::ports::{ROWS, breadth, cell_id, named, option};
+use super::ports::{ROWS, breadth, cell_id, is_pointed, named, option};
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, regular, strong};
 use crate::widgets::{bound_to, focus_ring, written};
 use eframe::egui::{
@@ -92,7 +92,7 @@ impl Grid {
         let less = less.filter(|count| count % (2 * GROUP) == 0 || *count <= GROUP);
         let all = iter::once(most).chain(less);
         let mut all = all.flat_map(|count| {
-            [APART, 0.0].map(|apart| Self {
+            [APART, APART / 2.0, 0.0].map(|apart| Self {
                 count,
                 side: need,
                 apart,
@@ -386,6 +386,7 @@ impl Properties {
             named(ui, &response, line, is_on, (rank, cells.len()));
             if checks || response.clicked() {
                 let keys = ui.input(|input| input.modifiers);
+                self.ports.is_quiet = is_pointed(ui);
                 let before = self.ports.cell.replace(line.id.clone());
                 if changes && !checks && keys.shift {
                     // De la dernière case touchée à celle-ci, dans l'ordre des numéros. Ce que le filtre cache n'est pas pris sans le voir.
@@ -408,12 +409,15 @@ impl Properties {
                 }
             }
             cell(ui, see.palette, place, (line, &socket.text, is_on), &response);
+            if !self.ports.is_quiet {
+                focus_ring(ui, &response, place, see.palette);
+            }
             if response.hovered() {
                 response.on_hover_text(line.spoken());
             }
         }
         // Une page de tiroir, moins une rangée pour garder un repère. Le clavier reste sur son port.
-        let page = (ui.clip_rect().height() - HEIGHT).max(HEIGHT);
+        let page = (self.ports.page - HEIGHT).max(HEIGHT);
         match hit {
             Some((_, Key::PageDown)) => ui.scroll_with_delta(vec2(0.0, -page)),
             Some((_, Key::PageUp)) => ui.scroll_with_delta(vec2(0.0, page)),
@@ -539,7 +543,6 @@ fn cell(
         let at = inner.min + vec2(2.0, 0.0) - up;
         written(ui, text, font, ink, at, inner.size() - vec2(3.0, 0.0));
     }
-    focus_ring(ui, response, rect, palette);
 }
 
 #[cfg(test)]

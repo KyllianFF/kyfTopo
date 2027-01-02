@@ -14,7 +14,7 @@ use crate::theme::{self, Palette, RADIUS_PANEL, RADIUS_TOUCH, SMALL, TEXT, regul
 use crate::views;
 use crate::widgets::{
     Button, Field, Glyph, Look, MOST_SEARCHED, SMALL_HEIGHT, announce, bound, bound_to, clip_node,
-    enter_field, focus_ring, scroll_edge, scroll_style, written,
+    enter_field, focus_ring, scroll_aside, scroll_edge, written,
 };
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Id, Key, Modifiers, Order, Pos2, Rect, Response, ScrollArea, Sense,
@@ -252,7 +252,7 @@ impl Vlans {
     fn body(&mut self, ui: &mut Ui, see: &See<'_>, rect: Rect, list: &details::Vlans, asks: &mut Vec<Ask>) {
         let mut child = part(ui, rect.shrink2(vec2(1.0, 1.0)), "Corps des VLAN du schéma");
         bound_to(&child, rect);
-        scroll_style(&mut child, see.palette, 6.0);
+        scroll_aside(&mut child, see.palette);
         let mut scroll = ScrollArea::vertical().auto_shrink([false, false]);
         if std::mem::take(&mut self.resets) {
             scroll = scroll.vertical_scroll_offset(0.0);

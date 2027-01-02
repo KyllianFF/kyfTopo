@@ -74,7 +74,7 @@ impl App {
         self.turn_page(way.page, ui.ctx());
         self.session_mut().arrive(&way.objects, bars.insets());
         if let Some(first) = way.objects.first().filter(|_| had_keyboard) {
-            self.canvas.take_keyboard(ui, first);
+            self.take_keyboard(ui, first);
             self.canvas.comes_back(rings);
         }
         ui.ctx().request_repaint();

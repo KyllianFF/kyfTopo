@@ -58,7 +58,7 @@ fn la_passerelle_et_les_dns_s_ecrivent() {
     enter(&mut window, GATEWAY);
     retype(&mut window, "192.0.2.1");
     key(&mut window, Key::Enter);
-    settle(&mut window);
+    super::addressing::wait(&mut window);
     assert_eq!(details(&window, "SW-Etage1").gateway, "192.0.2.1");
     enter(&mut window, "Serveurs DNS");
     retype(&mut window, "10.0.20.10, 10.0.20.11");
@@ -81,11 +81,12 @@ fn une_passerelle_hors_du_sous_reseau_se_dit_sans_bloquer() {
     enter(&mut window, "Adresse de gestion");
     retype(&mut window, "10.0.99.11/24");
     key(&mut window, Key::Enter);
+    super::addressing::wait(&mut window);
     for (typed, doubts) in [("10.0.98.1", true), ("10.0.99.1", false)] {
         enter(&mut window, GATEWAY);
         retype(&mut window, typed);
         key(&mut window, Key::Enter);
-        settle(&mut window);
+        super::addressing::wait(&mut window);
         assert_eq!(details(&window, "SW-Etage1").gateway, typed);
         assert_eq!(reads(&window, "n'est pas dans 10.0.99.0/24."), doubts, "{typed}");
     }

@@ -1159,6 +1159,9 @@ pub fn tip(ui: &Ui, response: Response, text: &str) -> Response {
     }
 }
 
+/// Ce que prend au bord la barre de [`scroll_aside`].
+const ASIDE: f32 = 7.0;
+
 /// Une ligne de menu ou de liste.
 pub struct Line<'a> {
     role: Role,
@@ -1177,6 +1180,7 @@ pub struct Line<'a> {
     stays: bool,
     leads: bool,
     lit: bool,
+    aside: f32,
 }
 
 impl<'a> Line<'a> {
@@ -1199,7 +1203,14 @@ impl<'a> Line<'a> {
             stays: false,
             leads: false,
             lit: false,
+            aside: 0.0,
         }
+    }
+
+    /// Son texte finit avant la barre de [`scroll_aside`], qui se pose sur elle.
+    pub fn aside(mut self) -> Self {
+        self.aside = ASIDE;
+        self
     }
 
     /// Choisie, elle ne ferme pas son menu.
@@ -1330,10 +1341,11 @@ impl<'a> Line<'a> {
             painter.rect_filled(mark, 0, palette.ink);
         }
         let font = if self.on { strong(TEXT) } else { regular(TEXT) };
-        let mut end = rect.right() - 8.0;
+        let right = rect.right() - self.aside;
+        let mut end = right - 8.0;
         if let Some(key) = self.key.or(self.note) {
             let color = if lit || !self.enabled { ink } else { palette.second };
-            let mut place = pos2(rect.right() - 10.0, rect.center().y);
+            let mut place = pos2(right - 10.0, rect.center().y);
             // La police n'a pas de flèches : elles se dessinent.
             let (mut key, mut arrow) = (key, None);
             for (sign, glyph) in [("↑", Glyph::Up), ("↓", Glyph::ArrowDown)] {
@@ -1885,6 +1897,26 @@ pub fn scroll_style(ui: &mut Ui, palette: &Palette, width: f32) {
     visuals.inactive.fg_stroke.color = palette.border;
 }
 
+/// La même, posée dans la marge de droite, à 1 px du bord : ce qui défile garde toute sa largeur, qu'elle y soit ou non. La marge fait au
+/// moins 8 px.
+pub fn scroll_aside(ui: &mut Ui, palette: &Palette) {
+    scroll_style(ui, palette, 6.0);
+    let scroll = &mut ui.spacing_mut().scroll;
+    // Chez egui, une barre flottante ne prend pas de place. Celle-ci ne s'élargit ni ne s'efface pour autant.
+    (scroll.floating, scroll.floating_allocated_width) = (true, 0.0);
+    (scroll.floating_width, scroll.bar_outer_margin) = (scroll.bar_width, 1.0);
+    for opacity in [
+        &mut scroll.dormant_background_opacity,
+        &mut scroll.active_background_opacity,
+        &mut scroll.interact_background_opacity,
+        &mut scroll.dormant_handle_opacity,
+        &mut scroll.active_handle_opacity,
+        &mut scroll.interact_handle_opacity,
+    ] {
+        *opacity = 1.0;
+    }
+}
+
 /// En contraste élevé, cerne la barre de ce panneau : son fond a la couleur de celui du panneau. À poser après lui.
 pub fn scroll_edge<R>(ui: &Ui, palette: &Palette, shown: &egui::scroll_area::ScrollAreaOutput<R>) {
     let inner = shown.inner_rect;
@@ -1892,7 +1924,11 @@ pub fn scroll_edge<R>(ui: &Ui, palette: &Palette, shown: &egui::scroll_area::Scr
         return;
     }
     let scroll = &ui.spacing().scroll;
-    let left = inner.right() + scroll.bar_inner_margin;
+    let left = if scroll.floating {
+        inner.right() - scroll.bar_outer_margin - scroll.bar_width
+    } else {
+        inner.right() + scroll.bar_inner_margin
+    };
     let bar = Rect::from_x_y_ranges(left..=left + scroll.bar_width, inner.y_range());
     let line = Stroke::new(1.0, palette.border);
     ui.painter()

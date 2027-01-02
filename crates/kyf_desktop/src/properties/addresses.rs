@@ -10,19 +10,21 @@ use crate::bar::menu_frame;
 use crate::theme::{Palette, TEXT, regular, strong, written as letters};
 use crate::widgets::{
     Button, Field, Glyph, Line, Look, MOST_SEARCHED, SMALL_HEIGHT, announce, bound_to, clip_node,
-    enter_field, scroll_edge, scroll_style, written,
+    enter_field, scroll_aside, scroll_edge, written,
 };
 use eframe::egui::{
     Color32, FontId, Id, Key, Modifiers, Popup, PopupCloseBehavior, Rect, ScrollArea, Sense, Ui, UiBuilder,
     Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use kyf_app::addresses::AddressBook;
+use kyf_app::addressing::Addressing;
 use kyf_app::details::{self, BarePort, DeviceDetails};
 use kyf_app::files::Work;
-use kyf_app::model::{ObjectId, one_line};
+use kyf_app::model::{Document, ObjectId, one_line};
 use kyf_app::plan::Version;
 use kyf_scene::font::Face;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Dans une rangée : le nom du port, au moins, puis entre lui et son champ, et le côté de la croix.
 const NAME: f32 = 96.0;
@@ -33,9 +35,9 @@ const CROSS: f32 = 28.0;
 /// Sous le titre du groupe, puis entre deux rangées.
 const UNDER_TITLE: f32 = 7.0;
 const BETWEEN: f32 = 6.0;
-/// Une ligne de la liste, et combien s'en voient au plus ; la demie dit qu'il y a une suite.
+/// Une ligne de la liste, et combien s'en voient au plus.
 const LINE: f32 = 30.0;
-const MOST_LINES: f32 = 6.5;
+const MOST_LINES: f32 = 12.0;
 /// La liste s'ouvre vers le bas dès que tant de lignes y tiennent.
 const FEW_LINES: f32 = 4.0;
 /// Entre le bouton et la liste, entre elle et le bord de la fenêtre, puis la bordure et la marge de son cadre, des deux côtés.
@@ -59,6 +61,8 @@ pub(super) struct Network {
     list: Option<List>,
     /// Ce qui se lit sous l'adresse de gestion, et pour quel texte.
     mask: Option<((Work, ObjectId, String), Option<Note>)>,
+    /// Le dernier adressage lu de ce schéma.
+    last: Option<(Work, Arc<Addressing>)>,
 }
 
 impl Network {
@@ -190,11 +194,21 @@ impl Properties {
         }
     }
 
-    /// Le masque de l'adresse de gestion et sa plage, tels qu'on les tape. La plage reste celle d'avant tant que l'adressage se relit.
+    /// Le masque de l'adresse de gestion et sa plage, tels qu'on les tape. La plage reste celle d'avant tant que l'adressage se relit : un
+    /// équipement déplacé garde son adresse, et un autre a la sienne depuis longtemps.
     fn mask(&mut self, see: &See<'_>, device: &ObjectId, address: &str) -> Option<Note> {
         let typed = self.typed_in(&Entry::Address).unwrap_or(address).to_owned();
         let key = (see.work, device.clone(), typed);
-        let known = self.spares.addressing();
+        self.network.last.take_if(|(work, _)| *work != see.work);
+        if let Some(known) = self.spares.addressing() {
+            self.network.last = Some((see.work, Arc::clone(known)));
+        }
+        let last = self.network.last.as_ref().map(|(_, known)| &**known);
+        let known = last.filter(|known| {
+            let (before, now) = (known.document(), see.session.document());
+            let address = |document: &Document| Some(document.device(device)?.address.clone());
+            !self.spares.is_late() || address(before) == address(now) && before.vlans() == now.vlans()
+        });
         if known.is_none()
             && let Some((_, note)) = self.network.mask.as_ref().filter(|(own, _)| *own == key)
         {
@@ -572,7 +586,7 @@ impl List {
             .accessibility_label(details::PORT_ADDRESSES);
         let mut child = ui.new_child(builder);
         bound_to(&child, whole);
-        scroll_style(&mut child, palette, 6.0);
+        scroll_aside(&mut child, palette);
         if found.is_empty() {
             let at = whole.min + vec2(10.0, 0.0);
             let color = palette.second;
@@ -590,7 +604,7 @@ impl List {
             for (rank, port) in found.iter().enumerate() {
                 let is_on = rank == self.chosen;
                 let line = Line::new(Role::ListBoxOption, &port.name, ui.available_width());
-                let line = line.note(&port.state).on(is_on).show(ui, palette);
+                let line = line.note(&port.state).on(is_on).aside().show(ui, palette);
                 if is_on {
                     // Le clavier reste dans le champ : c'est lui qui désigne la ligne retenue.
                     ui.ctx().accesskit_node_builder(id, |node| {

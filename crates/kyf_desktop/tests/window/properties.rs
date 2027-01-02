@@ -46,7 +46,15 @@ pub(crate) fn alt_enter(window: &mut Window) {
     settle(window);
 }
 
+/// Va à cet onglet. Dans « Réseau », ce que le calcul de l'adressage ajoute déplace la suite : un clic donné avant sa fin tomberait à côté.
 pub(crate) fn tab(window: &mut Window, name: &str) {
+    tab_at_once(window, name);
+    if name == "Réseau" {
+        super::addressing::wait(window);
+    }
+}
+
+pub(crate) fn tab_at_once(window: &mut Window, name: &str) {
     let tab = window.query_all_by_role(Role::Tab).find(|tab| {
         let label = tab.accesskit_node().label().unwrap_or_default();
         label.starts_with(name)

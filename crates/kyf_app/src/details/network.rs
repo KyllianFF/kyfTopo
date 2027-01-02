@@ -19,6 +19,9 @@ pub const NO_PORT_VLAN: &str = "Aucun VLAN.";
 /// Combien se montrent d'abord.
 pub const MOST_PORT_VLANS: usize = 24;
 
+/// Une liste de VLAN plus longue, en signes, ne s'écrit pas dans une phrase.
+const MOST_LIST: usize = 30;
+
 /// Sous une adresse : son masque en toutes lettres, et la plage déclarée où elle tombe. Le milieu est le masque. `None` : elle ne se lit
 /// pas, ou rien n'est à en dire. Une adresse tapée se lit aussi.
 pub fn mask_note(address: &str, addressing: Option<&Addressing>) -> Option<[String; 3]> {
@@ -121,14 +124,33 @@ impl PortVlan {
 pub struct PortsVlans {
     /// Par numéro.
     pub all: Vec<PortVlan>,
-    /// Combien de ports disent « tous », sans en nommer.
+    /// Combien de ports les portent tous, sans en nommer.
     pub open: usize,
+    /// Ceux dont la plage est trop longue pour se nommer numéro par numéro, et n'est pourtant pas « tous » : `2-1001`. Chaque liste, et
+    /// combien de ports l'ont.
+    pub wide: BTreeMap<String, usize>,
 }
 
 impl PortsVlans {
-    /// « Tous les VLAN passent par 2 ports. »
+    /// Vrai si aucun port n'en porte.
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty() && self.open == 0 && self.wide.is_empty()
+    }
+
+    /// « Tous les VLAN passent par 2 ports. Les VLAN 2-1001 passent par 1 port. »
     pub fn open_note(&self) -> Option<String> {
-        (self.open > 0).then(|| format!("Tous les VLAN passent par {}.", ports(self.open)))
+        let whole = (self.open > 0).then(|| format!("Tous les VLAN passent par {}.", ports(self.open)));
+        let many = ports(self.wide.values().sum());
+        let mut lists = self.wide.keys();
+        let wide = match (lists.next(), lists.next()) {
+            (None, _) => None,
+            (Some(list), None) if list.len() <= MOST_LIST => {
+                Some(format!("Les VLAN {list} passent par {many}."))
+            }
+            _ => Some(format!("De longues plages de VLAN passent par {many}.")),
+        };
+        let parts: Vec<String> = whole.into_iter().chain(wide).collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
     }
 }
 
@@ -162,12 +184,16 @@ pub fn port_vlans(document: &Document, id: &ObjectId) -> PortsVlans {
     };
     let declared = declared(document);
     let mut all: BTreeMap<u16, PortVlan> = BTreeMap::new();
-    let mut open = 0;
+    let (mut open, mut wide) = (0, BTreeMap::new());
     for (_, vlans) in said(document, device) {
         let Some(vlans) = vlans else { continue };
         let mut own = tagged(vlans).map(VlanSet::new).unwrap_or_default();
         if own.is_all() {
-            open += 1;
+            if own.is_whole_with(vlans) {
+                open += 1;
+            } else if let Some(list) = tagged(vlans) {
+                *wide.entry(list.to_string()).or_default() += 1;
+            }
             own = VlanSet::default();
         }
         for vlan in [vlans.untagged, voice(vlans)].into_iter().flatten() {
@@ -189,5 +215,6 @@ pub fn port_vlans(document: &Document, id: &ObjectId) -> PortsVlans {
     PortsVlans {
         all: all.into_values().collect(),
         open,
+        wide,
     }
 }

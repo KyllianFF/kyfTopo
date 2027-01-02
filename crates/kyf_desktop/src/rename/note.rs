@@ -131,6 +131,7 @@ impl Rename {
             device: id.clone(),
             seen,
             at,
+            left: None,
         });
         let place = at.and_then(|(rank, _)| places.get(rank).copied());
         // Une note plus grande que la fenêtre : au-dedans, en bas.
