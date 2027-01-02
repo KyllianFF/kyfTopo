@@ -13,7 +13,7 @@ use kyf_model::{
     Aggregate, Area, AreaKind, AreaShape, CableShape, Criticality, Device, DeviceDetails, DeviceSize,
     Document, End, Interface, Lacp, Landing, LineStyle, Link, MAX_COORDINATE, MAX_DETAIL, MAX_LONG_DETAIL,
     MAX_RELATION_NAME, MAX_SHORT_TEXT, Member, Note, NoteKind, ObjectId, PortKind, PortMode, PortNature,
-    PortRole, PortVlans, Position, Relation, Status, USAGES, View, Vlan, VlanLabels, one_line,
+    PortRole, PortVlans, Position, Relation, RelationKind, Status, USAGES, View, Vlan, VlanLabels, one_line,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -46,6 +46,8 @@ impl fmt::Debug for Export {
 pub enum Left {
     /// Une relation d'un équipement vers lui-même, ou d'une sorte dont le mot de kyfRev n'est pas connu.
     Relation,
+    /// Une relation dont kyfRev n'a pas le mot, mais un mot proche : elle y devient un flux.
+    NearRelation,
     /// Un tracé de relation, sur une autre page que la première où elle se dessine.
     RelationRoute,
     /// Un groupe d'objets, qui se choisissent ensemble.
@@ -264,9 +266,17 @@ pub fn has_relation(relation: &Relation) -> bool {
     genre(relation).is_some()
 }
 
+/// Une sauvegarde et une surveillance sont des échanges : kyfRev ne sait dire que cela.
+fn nearest(kind: RelationKind) -> RelationKind {
+    match kind {
+        RelationKind::Backup | RelationKind::Monitoring => RelationKind::DataFlow,
+        kind => kind,
+    }
+}
+
 /// Le mot de kyfRev. `None` s'il n'est pas connu, ou si rien ne la dessinerait.
 fn genre(relation: &Relation) -> Option<&'static str> {
-    let own = RELATIONS.iter().find(|(_, kind)| *kind == relation.kind);
+    let own = RELATIONS.iter().find(|(_, kind)| *kind == nearest(relation.kind));
     own.filter(|_| relation.a != relation.b).map(|(word, _)| *word)
 }
 
@@ -572,6 +582,7 @@ impl<'d> Writer<'d> {
             self.leave(Left::Relation, 1);
             return None;
         };
+        self.leave(Left::NearRelation, usize::from(nearest(own.kind) != own.kind));
         // Un fichier de kyfRev ne dit pas à quelle page sont ses points : ceux d'une autre que la première passeraient sur celle-là.
         let document = self.document;
         let pages = [&own.a, &own.b].map(|id| {

@@ -108,3 +108,22 @@ fn un_arc_plat_reste_courbe() {
     let most = heights.iter().fold(0.0_f64, |most, own| most.max(own.abs()));
     assert!(most * 96.0 > 5.0, "{heights:?}");
 }
+
+/// Une sauvegarde et une surveillance s'y écrivent avec leur mot, pas celui d'un flux.
+#[test]
+fn une_sauvegarde_et_une_surveillance_ont_leur_mot() {
+    use kyf_model::{Relation, RelationKind};
+    for (kind, word) in [
+        (RelationKind::Backup, "se sauvegarde vers"),
+        (RelationKind::Monitoring, "surveille"),
+    ] {
+        let own = Relation {
+            name: "ICMP".to_owned(),
+            ..Relation::new(id("r"), kind, id("a"), id("b"))
+        };
+        let document = related().with_relations(vec![own]).unwrap();
+        let export = export(&document, &Options::default());
+        let page = &files(&export.bytes)["visio/pages/page1.xml"];
+        assert!(page.contains(word) && page.contains("ICMP"), "{word}");
+    }
+}

@@ -1,10 +1,12 @@
 //! Les barres posées sur le plan (planches 1A et 1H) : ce qui défait et la page en haut à gauche, les commandes en haut à droite, les
-//! outils en bas. Ce qui n'existe pas encore est à sa place, inactif. Le reste est dans la barre de titre.
+//! outils en bas. Le reste est dans la barre de titre.
 
+use crate::areas;
 use crate::arrange;
 use crate::band;
 use crate::cables;
 use crate::display;
+use crate::notes;
 use crate::pages::{self, Tag};
 use crate::relations;
 use crate::strip::HEIGHT as TABS;
@@ -24,14 +26,14 @@ use kyf_app::display::NAME as DISPLAY;
 use kyf_app::file_texts;
 use kyf_app::following::texts as view_texts;
 use kyf_app::home_texts;
-use kyf_app::model::{Medium, VlanId};
+use kyf_app::model::{Medium, NoteKind, VlanId};
 use kyf_app::relations::Word;
 use kyf_app::review::texts::{CLOSE as CLOSE_REVIEW, NAME as REVIEW, TIP as REVIEW_TIP};
 use kyf_app::session::relations::Relations;
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::tidy::{self, Tidy};
-use kyf_app::tools::Tool;
+use kyf_app::tools::{Pattern, Tool};
 use kyf_app::{Arrange, ViewSetting};
 
 /// Ouvre la fenêtre de l'export.
@@ -89,6 +91,10 @@ pub enum Ask {
     Relation(relations::Pick),
     /// Montrer les relations de la page, celles du choisi, ou aucune.
     Relations(Relations),
+    /// Tracer une zone, ou entourer ce qui est choisi.
+    Area(areas::Pick),
+    /// Écrire un texte ou une note.
+    Note(notes::Pick),
     /// La liste des câbles s'ouvre : le menu des ports d'un câble branché lui laisse la place.
     Cables,
     /// Ouvrir la liste des pages, ou la fermer.
@@ -114,7 +120,7 @@ pub enum Ask {
 /// Ce que fait un bouton.
 #[derive(Clone, Copy)]
 enum Does {
-    /// Rien pour l'instant.
+    /// Rien : un aperçu attend sa réponse.
     Nothing,
     Do(Action),
     Export,
@@ -125,6 +131,10 @@ enum Does {
     Cables,
     /// Prendre une relation, dans son menu.
     Relations,
+    /// Tracer une zone, dans le sien.
+    Areas,
+    /// Écrire, dans celui de « Texte ».
+    Texts,
     /// Les pages.
     Pages,
     /// Ce que montre le plan.
@@ -165,6 +175,14 @@ pub struct State<'a> {
     pub relates: bool,
     /// La sorte que reprend sa touche.
     pub word: &'static Word,
+    /// On trace une zone.
+    pub traces: bool,
+    /// Ce que trace « Zone ».
+    pub pattern: Pattern,
+    /// L'outil « Texte » est en main.
+    pub writes: bool,
+    /// Ce qu'il écrit.
+    pub note: NoteKind,
     /// La revue est ouverte.
     pub reviews: bool,
     /// Elle vient de se fermer : le clavier revient à son bouton.
@@ -220,11 +238,7 @@ fn act(action: Action, glyph: Glyph) -> Slot<'static> {
     Some((tool(action, glyph), Does::Do(action)))
 }
 
-fn soon(button: Button<'_>) -> Slot<'_> {
-    Some((button.soon(), Does::Nothing))
-}
-
-fn soon_list(name: &str) -> Button<'_> {
+fn list(name: &str) -> Button<'_> {
     Button::text(name, Look::Bare).opens_list()
 }
 
@@ -250,7 +264,7 @@ fn steps(can_undo: bool, can_redo: bool, page: &Tag) -> Vec<Slot<'_>> {
 fn commands<'a>(view: f32, reviews: bool, (name, shown): (&'a str, &'a str)) -> Vec<Slot<'a>> {
     let review = Button::text(REVIEW, Look::Bare).tip(REVIEW_TIP).held(reviews);
     vec![
-        Some((soon_list(name).shows(shown).width(view), Does::Views)),
+        Some((list(name).shows(shown).width(view), Does::Views)),
         Some((review, Does::Review)),
         Some((
             Button::text("Présenter", Look::Bare).tip("Présenter (P)"),
@@ -284,10 +298,15 @@ fn tools<'a>(
     let connect = Some((connect, Does::Cables));
     let relate = relates.map(|held| {
         let tip = shortcuts::of(Action::Relate).map_or("", |line| line.tip);
-        let button = soon_list(relations::NAME).tip(tip).held(held);
+        let button = list(relations::NAME).tip(tip).held(held);
         (button, Does::Relations)
     });
-    let list = |name| soon(soon_list(name));
+    let (name, tip) = shortcuts::of(Action::Area).map_or(("", ""), |line| (line.name, line.tip));
+    let area = Button::text(name, Look::Bare).opens_list().tip(tip);
+    let area = Some((area, Does::Areas));
+    let (name, tip) = shortcuts::of(Action::Text).map_or(("", ""), |line| (line.name, line.tip));
+    let write = Button::text(name, Look::Bare).opens_list().tip(tip);
+    let write = Some((write, Does::Texts));
     let arrange = Some((Button::glyph(ARRANGE, Glyph::Arrange).opens_list(), Does::Arrange));
     let view = Some((Button::glyph(DISPLAY, Glyph::Eye).opens_list(), Does::View));
     let (name, percent) = zoom;
@@ -304,8 +323,8 @@ fn tools<'a>(
                 select,
                 add,
                 connect,
-                list("Zone"),
-                list("Texte"),
+                area,
+                write,
                 fit,
                 Some((more, Does::BottomMenu)),
             ];
@@ -313,18 +332,7 @@ fn tools<'a>(
             slots.map(|slot| slot.map(tight)).into()
         }
         Tier::Medium => vec![
-            select,
-            hand,
-            add,
-            connect,
-            list("Zone"),
-            list("Texte"),
-            None,
-            arrange,
-            percent,
-            fit,
-            None,
-            view,
+            select, hand, add, connect, area, write, None, arrange, percent, fit, None, view,
         ],
         Tier::Large => {
             let line = shortcuts::of(Action::PickSelect);
@@ -334,8 +342,8 @@ fn tools<'a>(
                 hand,
                 add,
                 connect,
-                list("Zone"),
-                list("Texte"),
+                area,
+                write,
                 None,
                 arrange,
                 None,
@@ -629,6 +637,14 @@ impl Bars {
                             Does::Cables if !state.session.allows(Action::Connect) => {
                                 button.because(ui, READ_ONLY)
                             }
+                            Does::Areas if !state.session.allows(Action::Area) => {
+                                button.because(ui, READ_ONLY)
+                            }
+                            Does::Areas => button.held(state.traces),
+                            Does::Texts if !state.session.allows(Action::Text) => {
+                                button.because(ui, READ_ONLY)
+                            }
+                            Does::Texts => button.held(state.writes),
                             _ => button,
                         },
                     };
@@ -670,6 +686,13 @@ impl Bars {
                         Does::Relations => {
                             let picked = relations::menu(&response, palette, state.session, state.word);
                             asks.extend(picked.map(Ask::Relation));
+                        }
+                        Does::Areas => {
+                            let (session, pattern) = (state.session, state.pattern);
+                            asks.extend(areas::menu(&response, palette, session, pattern).map(Ask::Area));
+                        }
+                        Does::Texts => {
+                            asks.extend(notes::menu(&response, palette, state.note).map(Ask::Note));
                         }
                         Does::View => {
                             asks.extend(display::menu(&response, palette, state));

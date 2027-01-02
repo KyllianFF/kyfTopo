@@ -38,6 +38,13 @@ impl App {
         }
     }
 
+    /// Vrai si l'on tient une tuile, un câble, une relation, une zone ou un texte à poser.
+    pub(super) fn has_hands(&self) -> bool {
+        let tools = &self.tools;
+        let marks = tools.tracing().is_some() || tools.writing().is_some();
+        tools.placing().is_some() || self.has_line() || marks
+    }
+
     /// Vrai si un câble ou une relation est en main.
     pub(super) fn has_line(&self) -> bool {
         self.tools.cable().is_some() || self.tools.relating().is_some()

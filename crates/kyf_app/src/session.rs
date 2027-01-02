@@ -3,22 +3,27 @@
 //! Le document change tout de suite, le plan un peu plus tard : entre les deux, ce qui est à l'écran est encore l'ancien. Tous les
 //! rangs employés ici sont ceux du plan ; ce qui sort de la session vient du document, retrouvé par son identifiant.
 
+mod areas;
 mod beside;
 mod change;
 mod clear;
 mod exits;
 mod follow;
 mod keyboard;
+mod notes;
 mod onlooker;
 mod pages;
 mod relating;
 pub mod relations;
 mod selection;
 
+pub(crate) use areas::rect as rect_of;
+pub use areas::{FoundArea, Handle};
 pub use beside::Beside;
 pub use change::{Live, Refused};
 pub use exits::Way;
 pub use keyboard::{Spot, Spots};
+pub use notes::{FoundNote, Pen};
 pub(crate) use pages::Memory;
 
 use crate::files::{Others, Saving};
@@ -155,6 +160,8 @@ pub struct Session {
     focus: Arc<Focus>,
     /// L'objet qui a le clavier.
     current: Option<ObjectId>,
+    /// Ce que le plan ne montre pas encore des zones, ou plus à leur place.
+    late: areas::Late,
     /// Le câble dont un bout est en main.
     apart: Option<ObjectId>,
     /// Les équipements où va le câble en main. `None` : il n'y en a pas.
@@ -313,6 +320,7 @@ impl Session {
             chained: None,
             focus: Arc::default(),
             current: None,
+            late: areas::Late::default(),
             apart: None,
             plugged: None,
             named: Vec::new(),
@@ -528,9 +536,14 @@ impl Session {
     /// Vrai si tous les équipements se voient en entier entre les barres, et s'il y en a.
     fn shows_all(&self, insets: Insets) -> bool {
         let area = self.between(insets);
-        let devices = self.sheet.devices();
-        let mut places = devices.iter().map(|device| self.place_of_device(device));
-        !devices.is_empty() && places.all(|place| area.contains(place.min) && area.contains(place.max))
+        let devices = self.sheet.devices().iter();
+        let places = devices.map(|device| self.place_of_device(device));
+        let areas = self.sheet.areas().iter();
+        let areas = areas.map(|area| self.place_of_area(area));
+        let notes = self.sheet.notes().iter();
+        let notes = notes.filter_map(|note| self.place_of_note(note));
+        let mut places = places.chain(areas).chain(notes).peekable();
+        places.peek().is_some() && places.all(|place| area.contains(place.min) && area.contains(place.max))
     }
 
     /// Ce que les barres laissent du plan, à l'écran.
@@ -669,9 +682,14 @@ impl Session {
             }
         }
         self.change_zoom(fits);
-        if let Some(place) = self.scene().on_screen(&self.view) {
+        // Depuis l'origine, et non depuis la vue d'avant : deux fois de suite donnent exactement la même vue.
+        let view = View {
+            zoom: self.view.zoom,
+            origin: Point::default(),
+        };
+        if let Some(place) = self.scene().on_screen(&view) {
             self.look_at(
-                self.view.to_plan(place.center()),
+                view.to_plan(place.center()),
                 Point::new(self.across(insets), insets.top + height / 2.0),
             );
         }
@@ -728,7 +746,8 @@ impl Session {
             Some((place, label.full.as_deref()?))
         });
         let under = |(place, _): &(Rect, &str)| point.is_some_and(|point| place.contains(point));
-        cut.clone().find(under).or_else(|| cut.next())
+        let found = cut.clone().find(under).or_else(|| cut.next());
+        found.or_else(|| self.entire_title(point?))
     }
 
     /// Ce que représente un élément du plan, s'il est encore là où on le voit.
@@ -751,7 +770,11 @@ impl Session {
                 let device = match target {
                     Target::Device(device) => device,
                     Target::Exit(exit) => self.plan.ties.exit(exit)?.1,
-                    Target::Cable(_) | Target::Cables(_) | Target::Relation(_) => return None,
+                    Target::Cable(_)
+                    | Target::Cables(_)
+                    | Target::Relation(_)
+                    | Target::Area(_)
+                    | Target::Note(_) => return None,
                 };
                 let from = shown.devices().get(device)?;
                 let to = self.sheet.device(&from.id).filter(|to| live.touches(&to.id))?;
@@ -833,7 +856,12 @@ impl Session {
             });
             match self.icon_at(point, near)? {
                 Target::Device(rank) => Some(rank),
-                Target::Cable(_) | Target::Cables(_) | Target::Exit(_) | Target::Relation(_) => None,
+                Target::Cable(_)
+                | Target::Cables(_)
+                | Target::Exit(_)
+                | Target::Relation(_)
+                | Target::Area(_)
+                | Target::Note(_) => None,
             }
         })
     }
@@ -847,7 +875,12 @@ impl Session {
                 continue;
             };
             match &item.shape {
-                Shape::Path { .. } | Shape::Ring { .. } | Shape::Exit(_) => {}
+                Shape::Path { .. }
+                | Shape::Ring { .. }
+                | Shape::Exit(_)
+                | Shape::Area(_)
+                | Shape::Title(_)
+                | Shape::Note(_) => {}
                 Shape::Icon { .. } if place.contains(point) => inside = Some(rank),
                 Shape::Icon { .. } if Rect::square(place.center(), MIN_TARGET).contains(point) => {
                     let center = place.center();
@@ -883,7 +916,11 @@ impl Session {
             }
             // L'écart au milieu du trait, et sa demi-épaisseur.
             let (gap, half) = match &item.shape {
-                Shape::Icon { .. } | Shape::Label { .. } => continue,
+                Shape::Icon { .. }
+                | Shape::Label { .. }
+                | Shape::Area(_)
+                | Shape::Title(_)
+                | Shape::Note(_) => continue,
                 Shape::Path { path, stroke } => {
                     let pen = view.pen(stroke.width);
                     (path.distance(&pen, point), pen.width / 2.0)
@@ -917,11 +954,18 @@ impl Session {
     }
 
     /// Ce qui se survole en un point de l'écran. Une étiquette passe avant un équipement, et lui avant un câble : aucune
-    /// n'est sur un équipement, sauf le nom de ce qui est choisi, faute de place. Le mot d'une relation passe avant un câble, son arc après.
+    /// n'est sur un équipement, sauf le nom de ce qui est choisi, faute de place. Une note se prend partout, avant un câble ; une zone, par
+    /// son titre, avant un câble, ou par son bord, après lui. Le mot d'une relation passe avant un câble, son arc après.
     pub fn target_at(&self, point: Point) -> Option<Target> {
-        let over = self.target_of_device(point).or_else(|| self.word_at(point));
-        let cable = over.or_else(|| self.cable_at(point));
-        cable.or_else(|| self.arc_at(point))
+        let device = self.target_of_device(point);
+        let note = device.or_else(|| self.note_at(point));
+        let text = note
+            .or_else(|| self.title_at(point))
+            .or_else(|| self.word_at(point));
+        let cable = text.or_else(|| self.cable_at(point));
+        cable
+            .or_else(|| self.arc_at(point))
+            .or_else(|| self.edge_at(point))
     }
 
     /// Survole ce qui est sous un point de l'écran, ou rien.
@@ -1039,6 +1083,11 @@ impl Session {
                 let shown = self.plan.document();
                 let ends: Vec<usize> = ends.iter().filter_map(|id| shown.rank(id)).collect();
                 ties.plugging(&ends, &self.chosen)
+            }
+            None if self.drag.is_some() && !self.chosen.areas.is_empty() => {
+                let shown = self.plan.document();
+                let moved = self.live().into_iter().flat_map(Live::moved);
+                ties.carrying(moved.filter_map(|id| shown.rank(id)), &self.chosen)
             }
             None => ties.focus(self.hovered, &self.chosen),
         });
@@ -1333,13 +1382,14 @@ impl Session {
         }
     }
 
+    /// La même chose, à l'écran.
+    pub fn free_place(&self) -> Rect {
+        self.view.rect_to_screen(&self.free_area())
+    }
+
     /// Ce qu'un panneau posé là cacherait, en pixels : des équipements, puis des étiquettes.
     pub fn hidden_by(&self, panel: &Rect) -> (f64, f64) {
-        let area = |place: Rect| {
-            let width = place.max.x.min(panel.max.x) - place.min.x.max(panel.min.x);
-            let height = place.max.y.min(panel.max.y) - place.min.y.max(panel.min.y);
-            width.max(0.0) * height.max(0.0)
-        };
+        let area = |place: Rect| areas::common(&place, panel);
         let written = self.shown(0.0, 0.0, |_| false).filter(|shown| !shown.covered);
         let written = written.map(|shown| shown.item);
         let all = written.chain(self.revealed().map(|(item, _)| item));
@@ -1354,7 +1404,8 @@ impl Session {
                     labels += frame.map_or(0.0, area);
                     continue;
                 }
-                Shape::Path { .. } | Shape::Ring { .. } => continue,
+                Shape::Title(_) | Shape::Note(_) => &mut labels,
+                Shape::Path { .. } | Shape::Ring { .. } | Shape::Area(_) => continue,
             };
             *sum += item.on_screen(&self.view).map_or(0.0, area);
         }

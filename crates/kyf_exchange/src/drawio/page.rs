@@ -9,7 +9,7 @@ use super::report::{Reason, Report};
 use super::shapes::{self, Look};
 use super::text::{self, CableText};
 use crate::kyfrev::{known_medium, round};
-use crate::to_drawio::{RELATIONS_LAYER, dash_pattern, legend_text};
+use crate::to_drawio::{RELATIONS_LAYER, ZONES_LAYER, dash_pattern, legend_text};
 use kyf_model::{
     Area as Zone, AreaShape, CableShape, Color, Counted, Device, DeviceSize, End, Extent, Interface,
     LineStyle, Link, MAX_ALL_INTERFACES, MAX_ALL_WAYPOINTS, MAX_AREA_NAME, MAX_COORDINATE, MAX_INTERFACES,
@@ -342,6 +342,13 @@ impl<'a, 'w> Reader<'a, 'w> {
             };
             if placed.is_lost {
                 self.note(Reason::LostShape, rank);
+            } else if cell.data("decor") == Some("zone") {
+                // Une zone de kyfTopo : elle n'est pas reprise, et cela se dit. Son titre est une forme à part.
+                let name = || cell.data("nom").unwrap_or_default().to_owned();
+                self.report.add(Reason::Zone, name, None, Some(self.area(rank)));
+            } else if cell.data("decor") == Some("note") {
+                // Un texte ou une note, de même. Son signe est une image à part.
+                self.note(Reason::FreeText, rank);
             } else if is_extra(cell) || leads_to_extra() {
                 self.report.add_count(Reason::KyfrevExtra, 1);
                 if cell.given.is_some() {
@@ -349,8 +356,8 @@ impl<'a, 'w> Reader<'a, 'w> {
                     self.report.add_data(cell, &["decor"], None);
                 }
             } else if is_layer {
-                // Celui de nos relations ne range rien que leur compte ne dise déjà.
-                layers += usize::from(cell.id != RELATIONS_LAYER);
+                // Ceux de nos zones et de nos relations ne rangent rien que leur compte ne dise déjà.
+                layers += usize::from(cell.id != RELATIONS_LAYER && cell.id != ZONES_LAYER);
                 self.report.add_data(cell, &[], None);
             } else if placed.is_hidden {
                 self.note(Reason::Hidden, rank);

@@ -8,7 +8,8 @@ use super::zip;
 use super::{Loss, Options, Report};
 use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
 use crate::to_drawio::cells::{
-    self, Arc, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Tag, Way, Wire, draw,
+    self, Arc, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Note, Tag, Title, Way, Wire, Zone, draw,
+    note_lines,
 };
 use crate::to_drawio::pages::{Book, Look, Past, Sheet};
 use crate::to_drawio::xml::{Color, Escaped};
@@ -17,7 +18,7 @@ use kyf_layout::{Drawing, Layout, Texts, medium_stroke};
 use kyf_model::{CableShape, Document, Medium, fold, one_line, shorten};
 use kyf_scene::label::{Side, TEXT_SIZE};
 use kyf_scene::path::Ellipse;
-use kyf_scene::theme::Theme;
+use kyf_scene::theme::{Theme, WASH};
 use kyf_scene::{Dash, Point, Rect, Token};
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Display, Write as _};
@@ -64,7 +65,7 @@ const RELATION_DASH: u8 = 9;
 const OPEN_ARROW: u8 = 1;
 /// Le style de départ : un trait fin, sans flèche ni marge.
 const STYLES: &str = "<DocumentSettings TopPage=\"0\" DefaultTextStyle=\"0\" DefaultLineStyle=\"0\" DefaultFillStyle=\"0\"/>\
-    <FaceNames><FaceName NameU=\"Arial\"/></FaceNames><StyleSheets>\
+    <FaceNames><FaceName NameU=\"Arial\"/><FaceName NameU=\"Courier New\"/></FaceNames><StyleSheets>\
     <StyleSheet ID=\"0\" NameU=\"No Style\" Name=\"No Style\"><Cell N=\"EnableLineProps\" V=\"1\"/>\
     <Cell N=\"EnableFillProps\" V=\"1\"/><Cell N=\"EnableTextProps\" V=\"1\"/><Cell N=\"LineWeight\" V=\"0.01\"/>\
     <Cell N=\"LineColor\" V=\"#000000\"/><Cell N=\"LinePattern\" V=\"1\"/><Cell N=\"Rounding\" V=\"0\"/>\
@@ -75,6 +76,9 @@ const STYLES: &str = "<DocumentSettings TopPage=\"0\" DefaultTextStyle=\"0\" Def
     <Cell N=\"TextBkgnd\" V=\"0\"/><Section N=\"Character\"><Row IX=\"0\"><Cell N=\"Font\" V=\"Arial\"/>\
     <Cell N=\"Color\" V=\"#000000\"/><Cell N=\"Style\" V=\"0\"/><Cell N=\"Size\" V=\"0.125\"/></Row></Section>\
     <Section N=\"Paragraph\"><Row IX=\"0\"><Cell N=\"HorzAlign\" V=\"1\"/></Row></Section></StyleSheet></StyleSheets>";
+
+/// La police à chasse fixe de ce style.
+const MONO: &str = "Courier New";
 
 /// Un nombre, assez précis pour retrouver le centième d'unité du plan au bout d'une grande page.
 struct Exact(f64);
@@ -160,10 +164,15 @@ struct Font(f64, Color, bool);
 
 /// Les caractères d'un texte, et de quel côté il s'aligne : 0 à gauche, 1 au milieu, 2 à droite.
 fn fonts(out: &mut String, fonts: &[Font], align: u8) {
+    letters(out, "Arial", fonts, align);
+}
+
+/// La même chose, dans une autre police.
+fn letters(out: &mut String, face: &str, fonts: &[Font], align: u8) {
     out.push_str("<Section N=\"Character\">");
     for (rank, Font(size, color, is_bold)) in fonts.iter().enumerate() {
         let _ = write!(out, "<Row IX=\"{rank}\">");
-        cell(out, "Font", "Arial");
+        cell(out, "Font", face);
         cell(out, "Color", color);
         cell(out, "Style", u8::from(*is_bold));
         cell(out, "Size", inches(*size));
@@ -379,9 +388,11 @@ struct Shapes {
     /// Le prochain identifiant. La page de fond a le premier, puis chaque équipement le sien : un câble le cite avant qu'il soit écrit.
     next: usize,
     /// Du fond vers l'avant.
+    zones: String,
     relations: String,
     wires: String,
     rings: String,
+    titles: String,
     nodes: String,
     tags: String,
     connects: String,
@@ -413,9 +424,11 @@ impl Shapes {
             page,
             theme,
             next: devices + 2,
+            zones: String::new(),
             relations: String::new(),
             wires: String::new(),
             rings: String::new(),
+            titles: String::new(),
             nodes: String::new(),
             tags: String::new(),
             connects: String::new(),
@@ -550,8 +563,8 @@ impl Shapes {
             name: name.to_owned(),
             sheet,
             contents: format!(
-                "{HEAD}<PageContents {SPACE}><Shapes>{back}{}{}{}{}{}</Shapes>{connects}</PageContents>",
-                self.relations, self.wires, self.rings, self.nodes, self.tags
+                "{HEAD}<PageContents {SPACE}><Shapes>{back}{}{}{}{}{}{}{}</Shapes>{connects}</PageContents>",
+                self.zones, self.relations, self.wires, self.rings, self.titles, self.nodes, self.tags
             ),
         }
     }
@@ -789,18 +802,139 @@ fn along(from: Point, [a, b, to]: [Point; 3], share: f64) -> Point {
 
 impl Ink for Shapes {
     fn len(&self) -> usize {
-        [
+        let all = [
+            &self.zones,
             &self.relations,
             &self.wires,
             &self.rings,
+            &self.titles,
             &self.nodes,
-            &self.tags,
-            &self.connects,
-        ]
-        .iter()
-        .map(|text| text.len())
-        .sum::<usize>()
-            + self.before
+        ];
+        let last = [&self.tags, &self.connects];
+        all.iter().chain(&last).map(|text| text.len()).sum::<usize>() + self.before
+    }
+
+    fn zone(&mut self, zone: &Zone) {
+        let id = self.id();
+        let mut out =
+            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
+        let place = zone.place;
+        placed(
+            &mut out,
+            self.page.at(place.center()),
+            [place.width(), place.height()],
+        );
+        cell(&mut out, "LineWeight", inches(1.0));
+        cell(&mut out, "LineColor", self.color(zone.token));
+        if zone.is_filled {
+            cell(&mut out, "FillForegnd", self.color(zone.token));
+            cell(&mut out, "FillForegndTrans", Exact(1.0 - WASH));
+        } else {
+            cell(&mut out, "FillPattern", 0);
+        }
+        cell(&mut out, "Rounding", inches(zone.corner));
+        mark(&mut out, "zone");
+        frame(&mut out);
+        out.push_str("</Shape>");
+        self.zones.push_str(&out);
+    }
+
+    /// Son signe est une forme à part, juste au-dessus d'elle.
+    fn note(&mut self, note: &Note) {
+        let (place, inside) = (note.place, note.inside);
+        let size = [place.width(), place.height()];
+        let id = self.id();
+        let mut out =
+            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
+        placed(&mut out, self.page.at(place.center()), size);
+        match note.line {
+            Some(line) => {
+                cell(&mut out, "LineWeight", inches(1.0));
+                cell(&mut out, "LineColor", self.color(line));
+                cell(&mut out, "Rounding", inches(note.corner));
+            }
+            None => cell(&mut out, "LinePattern", 0),
+        }
+        match note.ground {
+            Some(ground) => cell(&mut out, "FillForegnd", self.color(ground)),
+            None => cell(&mut out, "FillPattern", 0),
+        }
+        // Le texte commence au même endroit que sur le plan, et va à la ligne dans la même largeur.
+        let high = size[1] - inside.corner.y;
+        cell(&mut out, "TxtPinX", inches(inside.corner.x));
+        cell(&mut out, "TxtPinY", inches(high));
+        // La chasse fixe de Visio est plus large : une route ne se coupe pas en deux.
+        let wide = if note.is_mono { 1.25 } else { 1.0 };
+        cell(&mut out, "TxtWidth", inches(wide * inside.width));
+        cell(&mut out, "TxtHeight", inches(high));
+        cell(&mut out, "TxtLocPinX", 0);
+        cell(&mut out, "TxtLocPinY", inches(high));
+        cell(&mut out, "VerticalAlign", 0);
+        let color = self.color(Token::Text);
+        if note.is_mono {
+            letters(&mut out, MONO, &[Font(inside.size, color, false)], 0);
+        } else {
+            fonts(&mut out, &[Font(inside.size, color, false)], 0);
+        }
+        mark(&mut out, "note");
+        frame(&mut out);
+        let lines: Vec<String> = note_lines(note.text)
+            .map(|line| Escaped(&line).to_string())
+            .collect();
+        let _ = write!(out, "<Text>{}</Text></Shape>", lines.join("\n"));
+        if let Some(sign) = &note.sign {
+            let id = self.id();
+            let center = Point::new(place.min.x + inside.center.x, place.min.y + inside.center.y);
+            let _ = write!(
+                out,
+                "<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">"
+            );
+            placed(&mut out, self.page.at(center), [inside.sign; 2]);
+            cell(
+                &mut out,
+                "LineWeight",
+                inches(sign.width * inside.sign / cells::SIGN),
+            );
+            cell(&mut out, "LineColor", self.color(sign.token));
+            mark(&mut out, "signe");
+            let part = |point: &Point| Point::new(point.x / cells::SIGN, 1.0 - point.y / cells::SIGN);
+            // Un arc d'un signe si petit se contente d'un point sur deux : le fichier a deux fois moins de lignes.
+            let steps = sign.strokes.iter().flat_map(|stroke| {
+                let last = stroke.len() - 1;
+                let kept = stroke.iter().enumerate();
+                let kept = kept.filter(move |(rank, _)| last < 6 || rank % 2 == 0 || *rank == last);
+                kept.map(|(rank, point)| match rank {
+                    0 => icon::Step::Move(part(point)),
+                    _ => icon::Step::Line(part(point)),
+                })
+            });
+            geometry(&mut out, &steps.collect::<Vec<_>>(), false);
+            out.push_str("</Shape>");
+        }
+        self.titles.push_str(&out);
+    }
+
+    fn title(&mut self, title: &Title) {
+        let id = self.id();
+        let mut out =
+            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
+        let size = [title.place.width(), title.place.height()];
+        placed(&mut out, self.page.at(title.place.center()), size);
+        cell(&mut out, "LinePattern", 0);
+        cell(&mut out, "FillPattern", 0);
+        cell(&mut out, "TextBkgnd", Color(title.ground));
+        // Le texte part de la gauche et peut dépasser : notre police n'est pas celle de Visio.
+        cell(&mut out, "TxtPinX", 0);
+        formula(&mut out, "TxtPinY", inches(size[1] / 2.0), "Height*0.5");
+        cell(&mut out, "TxtWidth", inches(size[0] * LOOSE));
+        cell(&mut out, "TxtHeight", inches(size[1]));
+        cell(&mut out, "TxtLocPinX", 0);
+        cell(&mut out, "TxtLocPinY", inches(size[1] / 2.0));
+        fonts(&mut out, &[Font(title.size, Color(title.color), true)], 0);
+        mark(&mut out, "titre");
+        frame(&mut out);
+        let _ = write!(out, "<Text>{}</Text></Shape>", Escaped(title.text));
+        self.titles.push_str(&out);
     }
 
     /// Une icône n'est écrite qu'une fois, dans son maître.
@@ -892,7 +1026,7 @@ impl Ink for Shapes {
             }
             None => {
                 cell(&mut out, "LinePattern", 0);
-                cell(&mut out, "FillForegnd", self.color(Token::Plan));
+                cell(&mut out, "FillForegnd", Color(tag.ground));
             }
         }
         // Le texte peut dépasser de son cadre, mais pas aller à la ligne.
@@ -976,7 +1110,7 @@ impl Ink for Shapes {
         cell(&mut out, "TxtLocPinX", inches(width * shares[0]));
         cell(&mut out, "TxtLocPinY", inches(height * shares[1]));
         cell(&mut out, "VerticalAlign", vertical);
-        cell(&mut out, "TextBkgnd", self.color(Token::Plan));
+        cell(&mut out, "TextBkgnd", Color(node.ground));
         let [size, small] = node.sizes;
         let all = [
             Font(size, self.color(Token::Text), true),

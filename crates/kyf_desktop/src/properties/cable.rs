@@ -106,7 +106,7 @@ impl Chosen<'_> {
         match self {
             Self::One(..) => Some(details::CABLE_ACTIONS),
             Self::Relation(Shown::One { .. }) => Some(super::relation::ACTIONS),
-            Self::Several(_) | Self::Relation(Shown::Several { .. }) => None,
+            Self::Several(_) | Self::Relation(Shown::Several(_)) => None,
         }
     }
 

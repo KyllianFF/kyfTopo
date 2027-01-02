@@ -4,8 +4,8 @@ use crate::add::{ROOM, STEP};
 use crate::shift::{self, Carried};
 use crate::{Counted, Ids, Refusal, Transaction, add};
 use kyf_model::{
-    Aggregate, Device, DeviceDetails, Document, End, Interface, Link, MAX_NAME, ObjectId, PortDetails,
-    Position, Relation, noted, one_line, shorten,
+    Aggregate, Area, Device, DeviceDetails, Document, End, Interface, Link, MAX_NAME, Note, ObjectId,
+    PortDetails, Position, Relation, noted, one_line, shorten,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -18,6 +18,9 @@ const PASTE_STEP: f64 = 28.0;
 const COPY: &str = " copie";
 /// Caractères gardés du nom d'origine : la suite tient toujours, numéro compris.
 const MAX_BASE: usize = MAX_NAME - 12;
+
+/// Vide laissé entre une zone et sa copie double, au moins.
+const AREA_ROOM: Position = Position { x: 40.0, y: 40.0 };
 
 /// Ce qui n'est qu'à une machine, et que sa copie ne reprend pas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,20 +35,23 @@ pub struct Unique {
     pub mac: bool,
 }
 
-/// Une copie : des équipements, leurs câbles, leurs agrégats et leurs relations. Elle ne dépend plus du schéma d'où elle vient, et ne cite rien
-/// qu'elle n'a pas.
+/// Une copie : des équipements, leurs câbles, leurs agrégats et leurs relations, des zones et des notes. Elle ne dépend plus du schéma
+/// d'où elle vient, et ne cite rien qu'elle n'a pas.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
     devices: Vec<Device>,
     links: Vec<Link>,
     aggregates: Vec<Aggregate>,
     relations: Vec<Relation>,
+    areas: Vec<Area>,
+    notes: Vec<Note>,
     left: Unique,
 }
 
 impl Clip {
-    /// Copie les équipements choisis, les câbles et les relations dont les deux bouts le sont, et tous leurs agrégats. `None` sans équipement : la
-    /// copie d'avant est à garder.
+    /// Copie les équipements choisis, les câbles et les relations dont les deux bouts le sont, et tous leurs agrégats, puis les zones et les
+    /// notes choisies. Une zone se copie sans ce qu'elle contient. `None` s'il n'y a que des câbles ou des relations : la copie d'avant est
+    /// à garder.
     ///
     /// Les adresses, le verrou et le groupe n'y sont pas : deux équipements à la même adresse seraient une erreur de réseau. Ni les
     /// numéros de série et d'inventaire, ni le nom d'hôte : la copie est une autre machine, du même modèle. Un port
@@ -81,7 +87,22 @@ impl Clip {
                 ..device.clone()
             })
             .collect();
-        if devices.is_empty() {
+        let areas = document.areas().iter().filter(|area| chosen.contains(&area.id));
+        let areas = areas.map(|area| Area {
+            locked: false,
+            group: None,
+            page: None,
+            ..area.clone()
+        });
+        let areas: Vec<Area> = areas.collect();
+        let notes = document.notes().iter().filter(|note| chosen.contains(&note.id));
+        let notes = notes.map(|note| Note {
+            group: None,
+            page: None,
+            ..note.clone()
+        });
+        let notes: Vec<Note> = notes.collect();
+        if devices.is_empty() && areas.is_empty() && notes.is_empty() {
             return Ok(None);
         }
         // Un vieux fichier peut citer des interfaces absentes : la copie ne les cite plus.
@@ -130,6 +151,8 @@ impl Clip {
             links,
             aggregates,
             relations: relations.collect(),
+            areas,
+            notes,
             left,
         }))
     }
@@ -155,27 +178,34 @@ impl Clip {
         (far(f64::NEG_INFINITY), far(f64::INFINITY))
     }
 
-    /// Le nombre d'équipements : « Copié (3) ». Jamais zéro.
-    pub fn count(&self) -> usize {
-        self.devices.len()
+    /// Ses zones, à leur place d'origine.
+    pub fn areas(&self) -> &[Area] {
+        &self.areas
     }
 
-    /// Les noms des équipements, un par ligne : le texte à donner au presse-papiers de Windows.
+    /// Le nombre d'équipements, de zones et de notes : « Copié (3) ». Jamais zéro.
+    pub fn count(&self) -> usize {
+        self.devices.len() + self.areas.len() + self.notes.len()
+    }
+
+    /// Les noms des équipements et des zones, puis les notes, chacun sur sa ligne : le texte à donner au presse-papiers de Windows. Une
+    /// zone peut n'avoir aucun nom.
     pub fn text(&self) -> String {
-        let names: Vec<&str> = self.devices.iter().map(|device| &*device.name).collect();
+        let devices = self.devices.iter().map(|device| &*device.name);
+        let areas = self.areas.iter().map(|area| &*area.name);
+        let areas = areas.filter(|name| !name.is_empty());
+        let notes = self.notes.iter().map(|note| &*note.text);
+        let names: Vec<&str> = devices.chain(areas).chain(notes).collect();
         names.join("\r\n")
     }
 
     /// Le décalage qui met le milieu de la copie en `center`. `pasted` : combien de fois elle a déjà été collée ; chaque fois la pousse
     /// un peu, pour ne pas recouvrir la précédente. Au bord du plan, elle est poussée de l'autre côté.
     pub fn shift(&self, center: Position, pasted: usize) -> Position {
+        let own = self.bounds();
         let axis = |of: fn(&Position) -> f64| {
-            let places = self.devices.iter().map(|device| of(&device.position));
-            let (low, high) = places.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), place| {
-                (low.min(place), high.max(place))
-            });
             // Entier : les câbles à angle gardent leur tracé exact.
-            (of(&center) - f64::midpoint(low, high) + 0.5).floor()
+            (of(&center) - f64::midpoint(of(&own.low), of(&own.high)) + 0.5).floor()
         };
         let from = Position {
             x: axis(|place| place.x),
@@ -190,19 +220,28 @@ impl Clip {
     pub fn beside(&self, document: &Document) -> Position {
         let carried = self.carried();
         let taken = Taken::new(document.devices().iter().map(|device| device.position));
+        let own = self.bounds();
+        // Une zone double ne se pose sur aucune autre, sauf celle où est l'original.
+        let others = document.areas().iter().filter(|_| !self.areas.is_empty());
+        let others: Vec<Bounds> = others
+            .map(Bounds::area)
+            .filter(|other| !other.holds(&own))
+            .collect();
         let is_free = |by: &Position| {
             let mut places = self
                 .devices
                 .iter()
                 .map(|device| shift::place(device.position, *by));
-            carried.reach(*by) == *by && places.all(|place| taken.is_free(place))
+            carried.reach(*by) == *by
+                && places.all(|place| taken.is_free(place))
+                && !others.iter().any(|other| other.touches(&own, *by))
         };
-        let own = Bounds::of(&self.devices);
+        let room = if self.areas.is_empty() { ROOM } else { AREA_ROOM };
         // Le plus petit nombre de pas qui fait au moins cette distance.
         let steps = |away: f64| (away / STEP).ceil() * STEP;
         let (across, down) = (
-            steps(own.high.x - own.low.x + ROOM.x),
-            steps(own.high.y - own.low.y + ROOM.y),
+            steps(own.high.x - own.low.x + room.x),
+            steps(own.high.y - own.low.y + room.y),
         );
         let around = |right: f64, below: f64, left: f64, above: f64| {
             [(right, 0.0), (0.0, below), (-left, 0.0), (0.0, -above)].map(|(x, y)| Position { x, y })
@@ -212,7 +251,8 @@ impl Clip {
             let (across, down) = (across + more, down + more);
             around(across, down, across, down)
         });
-        let all = Bounds::of(document.devices());
+        let areas = document.areas().iter().filter(|_| !self.areas.is_empty());
+        let all = Bounds::of(document.devices(), areas, [].iter());
         let outside = around(
             steps(all.high.x - own.low.x + ROOM.x),
             steps(all.high.y - own.low.y + ROOM.y),
@@ -225,19 +265,71 @@ impl Clip {
     }
 
     fn carried(&self) -> Carried<'_> {
-        Carried::all(&self.devices, &self.links, &self.relations)
+        Carried::all(
+            &self.devices,
+            &self.links,
+            &self.relations,
+            &self.areas,
+            &self.notes,
+        )
+    }
+
+    fn bounds(&self) -> Bounds {
+        Bounds::of(&self.devices, self.areas.iter(), self.notes.iter())
     }
 }
 
-/// Le rectangle des centres.
+/// Le rectangle des centres des équipements, et des bords des zones et des notes.
+#[derive(Clone, Copy)]
 struct Bounds {
     low: Position,
     high: Position,
 }
 
 impl Bounds {
-    fn of(devices: &[Device]) -> Self {
-        let mut places = devices.iter().map(|device| device.position);
+    fn area(area: &Area) -> Self {
+        let (width, height) = (area.size.width / 2.0, area.size.height / 2.0);
+        let corner = |side: f64| Position {
+            x: area.position.x + side * width,
+            y: area.position.y + side * height,
+        };
+        Self {
+            low: corner(-1.0),
+            high: corner(1.0),
+        }
+    }
+
+    /// Vrai si tout l'autre est dedans, et qu'ils diffèrent.
+    fn holds(&self, other: &Self) -> bool {
+        let is_in = self.low.x <= other.low.x
+            && self.low.y <= other.low.y
+            && self.high.x >= other.high.x
+            && self.high.y >= other.high.y;
+        is_in && (self.low != other.low || self.high != other.high)
+    }
+
+    /// Vrai si l'autre, décalé, empiéterait dessus.
+    fn touches(&self, other: &Self, by: Position) -> bool {
+        other.low.x + by.x < self.high.x
+            && other.high.x + by.x > self.low.x
+            && other.low.y + by.y < self.high.y
+            && other.high.y + by.y > self.low.y
+    }
+
+    fn of<'a>(
+        devices: &[Device],
+        areas: impl Iterator<Item = &'a Area>,
+        notes: impl Iterator<Item = &'a Note>,
+    ) -> Self {
+        let areas = areas.map(Self::area).flat_map(|own| [own.low, own.high]);
+        let notes = notes.map(|note| (note.position, crate::areas::middle(note)));
+        // Son autre bout est aussi loin du milieu.
+        let notes = notes.flat_map(|(one, middle)| {
+            let (x, y) = (2.0 * middle.x - one.x, 2.0 * middle.y - one.y);
+            [one, Position { x, y }]
+        });
+        let devices = devices.iter().map(|device| device.position);
+        let mut places = devices.chain(areas).chain(notes);
         let first = places.next().unwrap_or_default();
         let one = Self {
             low: first,
@@ -302,6 +394,8 @@ pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Re
                 Counted::Waypoints,
                 add::points(&clip.links) + bends.sum::<usize>(),
             ),
+            (Counted::Areas, clip.areas.len()),
+            (Counted::Notes, clip.notes.len()),
         ],
     )?;
     let by = clip.carried().reach(by);
@@ -378,6 +472,24 @@ pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Re
     });
     let relations = add::after(document.relations().len(), relations.collect());
     let mut done = add::arrive(document, devices, links, aggregates);
+    let areas = clip.areas.iter().map(|area| Area {
+        id: ids.draw("z", &mut taken),
+        position: shift::place(area.position, by),
+        ..area.clone()
+    });
+    let areas: Vec<Area> = areas.collect();
+    let notes = clip.notes.iter().map(|note| Note {
+        id: ids.draw("n", &mut taken),
+        ..shift::note(note, by)
+    });
+    let notes: Vec<Note> = notes.collect();
+    let drawn = areas
+        .iter()
+        .map(|area| &area.id)
+        .chain(notes.iter().map(|note| &note.id));
+    done.report.drawn = drawn.cloned().collect();
+    done.patch.areas = add::after(document.areas().len(), areas);
+    done.patch.notes = add::after(document.notes().len(), notes);
     done.patch.relations = relations;
     Ok(done)
 }

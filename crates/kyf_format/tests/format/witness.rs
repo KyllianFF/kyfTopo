@@ -399,7 +399,7 @@ fn expected_zones() -> Document {
             _ if rank % 2 == 1 && rank < 13 => ("srv", "nas"),
             _ => ("nas", "srv"),
         };
-        let kind = random::RELATIONS.get(rank).copied().unwrap_or_default();
+        let kind = random::RELATIONS[..13].get(rank).copied().unwrap_or_default();
         Relation {
             page: home(rank == 1),
             status: states.get(rank).copied().unwrap_or_default(),

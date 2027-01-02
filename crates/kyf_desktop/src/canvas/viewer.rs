@@ -1,7 +1,7 @@
 //! Un schéma que l'on regarde sans pouvoir le modifier, avec des objets entourés, ou qui glissent vers leur place.
 
 use super::relations::Related;
-use super::{Brush, MARGIN, Mesh, Screen, grid, on_window};
+use super::{Brush, MARGIN, Mesh, Screen, grid, notes, on_window};
 use crate::drawings::Drawings;
 use crate::relief::Relief;
 use crate::settings;
@@ -11,6 +11,7 @@ use kyf_app::device_side;
 use kyf_app::focus::{Focus, Target};
 use kyf_app::model::{DeviceSize, ObjectId};
 use kyf_app::session::{Session, Shown};
+use kyf_scene::note::NoteFrame;
 use kyf_scene::sign::Mark;
 use kyf_scene::{Item, Point, Shape, Token};
 use std::collections::{HashMap, HashSet};
@@ -107,6 +108,7 @@ impl Viewer {
             exit: None,
             moving: false,
             still: true,
+            words: notes::WORDS,
             shapes: Vec::new(),
             signs: Vec::new(),
             quads: Mesh::default(),
@@ -133,8 +135,10 @@ impl Viewer {
                 Shape::Path { .. } | Shape::Ring { .. } | Shape::Exit(_)
             ) {
                 cables.push((one, is_now(item)));
-            } else if matches!(one.target, Some(Target::Device(_)))
-                && let Some(place) = item.on_screen(&view)
+            } else if matches!(
+                one.target,
+                Some(Target::Device(_) | Target::Area(_) | Target::Note(_))
+            ) && let Some(place) = item.on_screen(&view)
             {
                 let known = places.entry(id).or_insert((place, is_now(item)));
                 known.0 = known.0.union(&place);
@@ -153,8 +157,12 @@ impl Viewer {
             Some(glide) => brush.glide(&shown, &glide),
             None => {
                 let related = Related::of(session);
+                let is_area = |one: &&Shown<'_>| matches!(one.item.shape, Shape::Area(_));
+                let (areas, others): (Vec<_>, Vec<_>) = shown.iter().partition(is_area);
+                brush.layer(areas.iter().map(|one: &&Shown<'_>| (one.item, one.target, 1.0)));
+                brush.flush();
                 brush.relations(&related.all);
-                brush.layer(shown.iter().map(|one| (one.item, one.target, 1.0)));
+                brush.layer(others.iter().map(|one: &&Shown<'_>| (one.item, one.target, 1.0)));
                 brush.relation_words(&related.all);
             }
         }
@@ -174,20 +182,20 @@ impl Viewer {
 }
 
 impl Brush<'_> {
-    /// Peint chaque équipement entre son ancienne place et la nouvelle. Les câbles, qui n'ont de sens qu'à la fin, se découvrent pendant ce
-    /// temps.
+    /// Peint chaque équipement entre son ancienne place et la nouvelle. Les câbles et les zones, qui n'ont de sens qu'à la fin, se
+    /// découvrent pendant ce temps.
     fn glide(&mut self, shown: &[Shown<'_>], glide: &Glide<'_>) {
-        let is_cable = |one: &&Shown<'_>| matches!(one.item.shape, Shape::Path { .. } | Shape::Ring { .. });
-        self.layer(
-            shown
-                .iter()
-                .filter(is_cable)
-                .map(|one| (one.item, one.target, 1.0)),
-        );
+        let comes = |one: &&Shown<'_>| {
+            matches!(
+                one.item.shape,
+                Shape::Path { .. } | Shape::Ring { .. } | Shape::Area(_)
+            )
+        };
+        self.layer(shown.iter().filter(comes).map(|one| (one.item, one.target, 1.0)));
         self.flush();
         let veil = self.color(Token::Plan).gamma_multiply(1.0 - glide.share);
         self.shapes.push(egui::Shape::rect_filled(self.rect, 0, veil));
-        for one in shown.iter().filter(|one| !is_cable(one)) {
+        for one in shown.iter().filter(|one| !comes(one)) {
             let left = f64::from(1.0 - glide.share);
             let by = glide.from.get(&*one.item.object).copied().unwrap_or_default();
             let by = Point::new(by.x * left, by.y * left);
@@ -213,7 +221,17 @@ impl Brush<'_> {
                     let share = if is_name { 1.0 } else { glide.share };
                     self.label(label, one.target, share, by);
                 }
-                Shape::Path { .. } | Shape::Ring { .. } => {}
+                Shape::Title(title) => self.title(title, glide.share),
+                // Un texte ou une note glisse aussi, s'il change de place.
+                Shape::Note(note) => {
+                    let at = |point: Point| Point::new(point.x + by.x, point.y + by.y);
+                    let rect = kyf_scene::Rect::from_points(at(note.rect.min), at(note.rect.max));
+                    self.note(&NoteFrame {
+                        rect,
+                        ..(**note).clone()
+                    });
+                }
+                Shape::Path { .. } | Shape::Ring { .. } | Shape::Area(_) => {}
             }
         }
     }

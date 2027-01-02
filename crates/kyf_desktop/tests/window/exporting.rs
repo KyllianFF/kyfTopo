@@ -179,12 +179,12 @@ fn ce_qui_est_masque_n_est_pas_dans_le_fichier_ni_dans_son_nom() {
     begin(&mut bench);
     press(&mut bench, DRAWIO);
     ready(&mut bench);
-    hide(&mut bench, "adresses IP");
+    hide(&mut bench, "adresses IP et MAC");
     hide(&mut bench, "noms d'équipements");
     let to = bench.folder.at("Sans rien.drawio");
     bench.plan(&[&to]);
     press(&mut bench, CHOOSE);
-    done(&mut bench, "exporté, adresses IP et noms d'équipements masqués");
+    done(&mut bench, "exporté, adresses et noms d'équipements masqués");
     let text = std::fs::read_to_string(&to).unwrap();
     let document = bench.window.state().session().document().clone();
     for device in document.devices() {
@@ -381,9 +381,9 @@ fn ce_que_le_plan_cache_se_dit_avant_d_exporter() {
         begin(&mut bench);
         assert!(has(&bench.window, "Ce fichier contient") && says(&bench.window));
         // Une fois masquées, elles n'y sont plus.
-        hide(&mut bench, "adresses IP");
+        hide(&mut bench, "adresses IP et MAC");
         assert!(!shows(&bench.window, HIDDEN));
-        hide(&mut bench, "adresses IP");
+        hide(&mut bench, "adresses IP et MAC");
         assert!(shows(&bench.window, HIDDEN));
     }
 }
@@ -429,7 +429,7 @@ fn ce_qui_n_est_pas_masque_se_dit_sous_les_cases() {
             let row = bench.window.get_by_label(&row).rect();
             assert!(row.height() > 30.0, "{size:?} {row:?}");
         }
-        for end in ["adresses IP", "noms d'équipements"] {
+        for end in ["adresses IP et MAC", "noms d'équipements"] {
             // La souris : la case se voit déjà, et la ligne doit se voir aussi sans rien faire.
             let label = to_hide(&bench.window, end);
             bench.window.get_by_label(&label).focus();
@@ -461,7 +461,7 @@ fn ce_qui_n_est_pas_masque_se_dit_sous_les_cases() {
             !text.contains("équipements") && !text.contains("adresses"),
             "{text}"
         );
-        for end in ["adresses IP", "noms d'équipements"] {
+        for end in ["adresses IP et MAC", "noms d'équipements"] {
             hide(&mut bench, end);
         }
         assert_eq!(line(&bench.window), None);
@@ -530,7 +530,7 @@ fn rien_ne_defile_tant_que_tout_tient() {
             begin(&mut bench);
             press(&mut bench, card);
             ready(&mut bench);
-            let ends = ["adresses IP", "noms d'équipements"];
+            let ends = ["adresses IP et MAC", "noms d'équipements"];
             let row = |window: &Window, end| window.get_by_label(&to_hide(window, end)).rect();
             let before = ends.map(|end| row(&bench.window, end));
             for is_hidden in [true, false, true] {
@@ -572,7 +572,7 @@ fn long_names(bench: &mut Bench) {
 #[test]
 fn les_noms_coupes_se_disent_sans_faire_defiler() {
     let said = "2 noms coupés, entiers dans draw.io et Visio";
-    let ends = ["adresses IP", "noms d'équipements"];
+    let ends = ["adresses IP et MAC", "noms d'équipements"];
     let rows = |window: &Window| ends.map(|end| window.get_by_label(&to_hide(window, end)).rect());
     for size in [[900.0, 660.0], [900.0, 700.0], [1280.0, 800.0]] {
         for (card, name) in [(SVG, "Image SVG"), (PNG, "Image PNG")] {
@@ -914,7 +914,7 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
                 reach(&mut bench, card, Role::RadioButton);
                 ready(&mut bench);
                 if is_masked {
-                    for end in ["adresses IP", "noms d'équipements"] {
+                    for end in ["adresses IP et MAC", "noms d'équipements"] {
                         let label = to_hide(&bench.window, end);
                         last(&bench.window, &label).focus();
                         bench.window.run();
@@ -934,7 +934,7 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
                     },
                 );
                 let bytes = std::fs::read(&to).unwrap();
-                let masked = message(&bench.window).contains("adresses IP et noms d'équipements masqués");
+                let masked = message(&bench.window).contains("adresses et noms d'équipements masqués");
                 assert_eq!(masked, is_masked, "{what}");
                 match card {
                     KYFTOPO if is_masked => {
@@ -1241,7 +1241,7 @@ fn les_choix_d_une_image_s_atteignent_au_clavier() {
     press(&mut bench, "Image PNG");
     ready(&mut bench);
     let (addresses, names) = (
-        to_hide(&bench.window, "adresses IP"),
+        to_hide(&bench.window, "adresses IP et MAC"),
         to_hide(&bench.window, "noms d'équipements"),
     );
     let wanted = [
@@ -1319,7 +1319,7 @@ mod images {
             ("i2-png-masque", |bench| {
                 begin(bench);
                 choose(bench, PNG, "Image PNG");
-                hide(bench, "adresses IP");
+                hide(bench, "adresses IP et MAC");
                 hide(bench, "noms d'équipements");
             }),
             ("i3-png-transparent", |bench| {
@@ -1338,7 +1338,7 @@ mod images {
             ("e11-reste", |bench| {
                 long_title(bench);
                 begin(bench);
-                hide(bench, "adresses IP");
+                hide(bench, "adresses IP et MAC");
                 hide(bench, "noms d'équipements");
             }),
             ("e10-avis-replie", |bench| {
@@ -1374,7 +1374,7 @@ mod images {
             ("e3-drawio-masque", |bench| {
                 begin(bench);
                 choose(bench, DRAWIO, "draw.io");
-                hide(bench, "adresses IP");
+                hide(bench, "adresses IP et MAC");
                 hide(bench, "noms d'équipements");
             }),
             ("e4-liste", |bench| {
@@ -1387,7 +1387,7 @@ mod images {
             ("e5-fait", |bench| {
                 begin(bench);
                 choose(bench, VISIO, "Visio (.vsdx)");
-                hide(bench, "adresses IP");
+                hide(bench, "adresses IP et MAC");
                 bench.plan(&[&bench.folder.at("Plan du siege.vsdx")]);
                 press(bench, CHOOSE);
                 done(bench, "exporté");

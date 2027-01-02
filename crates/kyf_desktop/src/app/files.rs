@@ -346,7 +346,7 @@ impl App {
             return false;
         }
         let now = self.open.now(ctx);
-        let question = self.open.tabs.question(now);
+        let question = self.question(now);
         let waits = self.asking.waits(question.as_ref(), &self.open.tabs);
         let since = waits.then(|| *self.files.hands.waits.get_or_insert(now));
         self.files.hands.waits = since;
@@ -446,10 +446,10 @@ impl App {
         let is_field = self.keyboard.is_some_and(|(_, is_field)| is_field);
         let typed = hands.typed.map(|typed| typed + QUIET[usize::from(is_field)]);
         let clicked = hands.clicked.map(|clicked| clicked + DOUBLE);
-        let holds = self.tools.placing().is_some()
-            || self.has_line()
+        let holds = self.has_hands()
             || self.tools.swaps().is_some()
             || self.rename.is_open()
+            || self.writing.is_open()
             || self.properties.is_typing()
             || self.relation_bar.is_typing()
             || self.insert.is_open()
@@ -472,12 +472,16 @@ impl App {
     }
 
     /// La croix de la fenêtre. Ce qui est en train de se faire est d'abord gardé.
-    fn begin_leaving(&mut self, ctx: &Context, now: Duration) {
+    pub(super) fn begin_leaving(&mut self, ctx: &Context, now: Duration) {
         if std::mem::replace(&mut self.files.is_leaving, true) {
             return;
         }
         self.files.hands.demands = true;
         self.keep_typing(ctx);
+        if self.holds_window(ctx) {
+            self.files.is_leaving = false;
+            return;
+        }
         drop_objects(ctx, &mut self.tools, self.open.desk());
         self.open.tabs.quit(now);
     }
@@ -513,6 +517,11 @@ impl App {
             ctx.request_repaint();
         }
         self.files.is_asking = asks;
+    }
+
+    /// La fenêtre est attendue : elle passera devant.
+    pub(super) fn call_window(&mut self) {
+        self.files.comes = Some(false);
     }
 
     /// Vrai quand c'est le moment de demander le premier plan à Windows : une fois par appel. Une fenêtre réduite se rouvre d'abord,
@@ -663,7 +672,7 @@ impl App {
         let is_fresh = |work: &Work| Some(*work) == shown;
         self.fitted = !self.files.fresh.iter().any(is_fresh);
         self.files.fresh.retain(|work| !is_fresh(work));
-        let has_hands = self.has_line() || self.tools.placing().is_some();
+        let has_hands = self.has_hands();
         if self.tools.is_busy() || has_hands || self.tools.swaps().is_some() {
             self.tools.reset();
         }
@@ -887,11 +896,10 @@ impl App {
             }
             Action::CloseTab | Action::NextTab | Action::PreviousTab => {
                 self.leave_plan(ctx);
-                let tabs = &mut self.open.tabs;
                 if action == Action::CloseTab {
-                    tabs.close(shown, now);
+                    self.close_tabs(vec![shown], now, ctx);
                 } else {
-                    tabs.show_next(action == Action::NextTab, now);
+                    self.open.tabs.show_next(action == Action::NextTab, now);
                 }
             }
             Action::TabEarlier | Action::TabLater => {
@@ -1154,15 +1162,14 @@ impl App {
                     if self.open.shown() == Some(work) {
                         self.leave_plan(ctx);
                     }
-                    self.open.tabs.close(work, now);
+                    self.close_tabs(vec![work], now, ctx);
                 }
                 strip::Ask::CloseOthers(work) => {
                     self.leave_plan(ctx);
                     self.open.tabs.show(work, now);
                     let others = self.open.tabs.all().iter().map(Tab::work);
-                    for other in others.filter(|other| *other != work).collect::<Vec<_>>() {
-                        self.open.tabs.close(other, now);
-                    }
+                    let others = others.filter(|other| *other != work).collect();
+                    self.close_tabs(others, now, ctx);
                 }
                 strip::Ask::New => self.act_on_files(Action::New, ctx),
                 strip::Ask::Reopen => self.act_on_files(Action::ReopenTab, ctx),
@@ -1307,7 +1314,7 @@ impl App {
     pub(super) fn show_asking(&mut self, ui: &Ui, palette: &Palette) {
         let ctx = ui.ctx();
         let now = self.open.now(ctx);
-        let question = self.open.tabs.question(now);
+        let question = self.question(now);
         let question = question.filter(|question| self.asking.poses(question));
         let asked = question.and_then(|question| {
             let asked = self.asked_text(&question)?;
@@ -1416,6 +1423,9 @@ impl App {
                 // Si rien d'autre ne la retient, la fenêtre se ferme dès l'image suivante.
                 let _ = self.open.tabs.close_anyway(work, now);
             }
+            Button::TextBack | Button::CopyText(_) | Button::LoseText(_) => {
+                self.answer_text(button, now, ctx)
+            }
             Button::Stay => {
                 tabs.stay(now);
                 self.files.is_leaving = false;
@@ -1490,6 +1500,7 @@ impl App {
         let tab = |work: &Work| self.open.tabs.get(*work);
         Some(match question {
             Question::Leave(work) => file_texts::leave(tab(work)?),
+            Question::Text { .. } => self.refused_texts.asked(),
             Question::Unprotected(work, _) => file_texts::unprotected(tab(work)?),
             Question::Replace(_, path) => file_texts::replace(path),
             Question::NoBin(doomed) => file_texts::no_bin(doomed),

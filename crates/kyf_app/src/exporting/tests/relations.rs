@@ -249,7 +249,10 @@ fn une_sorte_inconnue_ne_devient_pas_une_autre() {
     let zones = include_bytes!("../../../../../testdata/format/format-1-zones.kyftopo");
     let mut session = open(zones).unwrap_or_else(|_| panic!("illisible")).session;
     let all = session.document().relations().iter().map(|own| own.id.clone());
-    let objects = all.filter(|own| !session.has_newer_kind(own)).collect();
+    let all = all.filter(|own| !session.has_newer_kind(own));
+    // Les titres des zones de ce témoin tiennent toute la place de son mot, qui n'en touche aucun.
+    let areas = session.document().areas().iter().map(|own| own.id.clone());
+    let objects = all.chain(areas).collect();
     session.play(&Command::Delete { objects }).unwrap();
     let [own] = session.document().relations() else {
         panic!("une seule")

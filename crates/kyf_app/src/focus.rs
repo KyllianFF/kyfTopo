@@ -18,6 +18,10 @@ pub enum Target {
     Exit(usize),
     /// Une relation, par son rang dans [`Document::relations`]. Un arc qui en réunit plusieurs est désigné par la première.
     Relation(usize),
+    /// Une zone, par son rang dans [`Document::areas`] : on la prend par son bord ou par son titre.
+    Area(usize),
+    /// Un texte ou une note, par son rang dans [`Document::notes`].
+    Note(usize),
 }
 
 impl From<Speaker> for Target {
@@ -58,6 +62,8 @@ pub(crate) struct Chosen {
     pub(crate) exits: HashSet<usize>,
     /// La première relation de chaque arc dont une au moins est choisie.
     pub(crate) relations: HashSet<usize>,
+    pub(crate) areas: HashSet<usize>,
+    pub(crate) notes: HashSet<usize>,
 }
 
 impl Chosen {
@@ -67,7 +73,10 @@ impl Chosen {
         let cables = self.cables.iter().copied().map(Target::Cable);
         let exits = self.exits.iter().copied().map(Target::Exit);
         let relations = self.relations.iter().copied().map(Target::Relation);
-        let mut all = devices.chain(cables).chain(exits).chain(relations);
+        let areas = self.areas.iter().copied().map(Target::Area);
+        let notes = self.notes.iter().copied().map(Target::Note);
+        let lines = cables.chain(exits).chain(relations);
+        let mut all = devices.chain(lines).chain(areas).chain(notes);
         let first = all.next();
         first.filter(|_| all.next().is_none())
     }
@@ -76,13 +85,18 @@ impl Chosen {
     pub(crate) fn device(&self) -> Option<usize> {
         match self.alone()? {
             Target::Device(rank) => Some(rank),
-            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) | Target::Relation(_) => None,
+            Target::Cable(_)
+            | Target::Cables(_)
+            | Target::Exit(_)
+            | Target::Relation(_)
+            | Target::Area(_)
+            | Target::Note(_) => None,
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         let has_lines = !self.cables.is_empty() || !self.exits.is_empty() || !self.relations.is_empty();
-        self.devices.is_empty() && !has_lines
+        self.devices.is_empty() && !has_lines && self.areas.is_empty() && self.notes.is_empty()
     }
 }
 
@@ -147,6 +161,8 @@ impl Focus {
             Target::Cables(set) => self.sets.contains(&set),
             Target::Exit(rank) => self.exits.contains(&rank),
             Target::Relation(rank) => self.relations.contains(&rank),
+            // Une zone est un fond : elle ne pâlit jamais.
+            Target::Area(_) | Target::Note(_) => true,
         }
     }
 
@@ -212,6 +228,11 @@ impl Ties {
                 }
             }
         }
+        let areas = document.areas().iter().enumerate();
+        let areas: HashMap<&str, usize> = areas.map(|(rank, area)| (area.id.as_str(), rank)).collect();
+        let area = |object: &str| areas.get(object).copied().map(Target::Area);
+        let notes = document.notes().iter().enumerate();
+        let notes: HashMap<&str, usize> = notes.map(|(rank, note)| (note.id.as_str(), rank)).collect();
         let ranks: HashMap<&str, usize> = links
             .iter()
             .zip(&bundles)
@@ -235,6 +256,8 @@ impl Ties {
             }
             Shape::Path { .. } | Shape::Ring { .. } => cable(&item.object),
             Shape::Icon { .. } | Shape::Label { .. } => device(&item.object),
+            Shape::Area(_) | Shape::Title(_) => area(&item.object),
+            Shape::Note(_) => notes.get(&*item.object).copied().map(Target::Note),
         });
         let speakers = drawing
             .speakers
@@ -313,7 +336,12 @@ impl Ties {
         let owners = self.owners.iter().flatten();
         let cables = owners.filter_map(|target| match target {
             Target::Cable(rank) => Some(*rank),
-            Target::Device(_) | Target::Cables(_) | Target::Exit(_) | Target::Relation(_) => None,
+            Target::Device(_)
+            | Target::Cables(_)
+            | Target::Exit(_)
+            | Target::Relation(_)
+            | Target::Area(_)
+            | Target::Note(_) => None,
         });
         cables.collect()
     }
@@ -344,6 +372,8 @@ impl Ties {
     pub(crate) fn focus(&self, hovered: Option<Target>, chosen: &Chosen) -> Focus {
         // Rester sur l'objet qu'on vient de choisir ne doit pas pâlir le plan : on continue à travailler.
         let hovered = hovered.filter(|target| !self.is_chosen(*target, chosen));
+        // Une zone survolée ne fait rien ressortir, et rien ne pâlit autour d'elle.
+        let hovered = hovered.filter(|target| !matches!(target, Target::Area(_) | Target::Note(_)));
         let is_several = !chosen.is_empty() && chosen.alone().is_none();
         let mut focus = Focus {
             fades: hovered.is_some() && !is_several,
@@ -382,7 +412,7 @@ impl Ties {
             }
             Some(Target::Cable(ref rank)) => std::slice::from_ref(rank),
             Some(Target::Cables(set)) => self.set(set),
-            None => &[],
+            Some(Target::Area(_) | Target::Note(_)) | None => &[],
         };
         for cable in shown {
             focus.cables.insert(*cable);
@@ -413,6 +443,15 @@ impl Ties {
         focus
     }
 
+    /// La même chose, avec ce qu'emporte une zone que l'on déplace : ses équipements ont le relief d'un voisin.
+    pub(crate) fn carrying(&self, carried: impl Iterator<Item = usize>, chosen: &Chosen) -> Focus {
+        let mut focus = self.focus(None, chosen);
+        for rank in carried {
+            focus.devices.entry(rank).or_insert(Mark::Neighbour);
+        }
+        focus
+    }
+
     fn is_chosen(&self, target: Target, chosen: &Chosen) -> bool {
         match target {
             Target::Device(rank) => chosen.devices.contains(&rank),
@@ -420,13 +459,17 @@ impl Ties {
             Target::Cables(set) => self.set(set).iter().all(|cable| chosen.cables.contains(cable)),
             Target::Exit(rank) => chosen.exits.contains(&rank),
             Target::Relation(rank) => chosen.relations.contains(&rank),
+            Target::Area(rank) => chosen.areas.contains(&rank),
+            Target::Note(rank) => chosen.notes.contains(&rank),
         }
     }
 
     /// Les câbles de la page que désigne une cible : tous ceux d'un agrégat, tous ceux dont parle une étiquette.
     pub(crate) fn links_of(&self, target: Target) -> Vec<usize> {
         let firsts = match &target {
-            Target::Device(_) | Target::Exit(_) | Target::Relation(_) => &[],
+            Target::Device(_) | Target::Exit(_) | Target::Relation(_) | Target::Area(_) | Target::Note(_) => {
+                &[]
+            }
             Target::Cable(rank) => std::slice::from_ref(rank),
             Target::Cables(set) => self.set(*set),
         };
@@ -488,7 +531,9 @@ impl Ties {
             Some(Target::Device(rank)) => self.cables_of(rank).to_vec(),
             Some(Target::Cable(rank)) => vec![rank],
             Some(Target::Cables(set)) => self.set(set).to_vec(),
-            Some(Target::Exit(_) | Target::Relation(_)) | None => Vec::new(),
+            Some(Target::Exit(_) | Target::Relation(_) | Target::Area(_) | Target::Note(_)) | None => {
+                Vec::new()
+            }
         };
         cables.extend(own);
         cables.sort_unstable();

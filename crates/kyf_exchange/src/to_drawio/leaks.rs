@@ -63,6 +63,11 @@ impl<'a> Told<'a> {
             .filter_map(|rank| document.relations().get(rank));
         let named = named.filter(|own| !own.name.trim().is_empty() && self.relations.insert(&own.id));
         all.extend(named.map(|own| (Place::RelationName, &*own.name)));
+        let areas = document.areas().iter().filter(|area| !area.name.is_empty());
+        all.extend(areas.map(|area| (Place::AreaName, &*area.name)));
+        let notes = document.notes().iter();
+        let notes = notes.filter(|note| kyf_layout::note_frame(note).is_some() && !note.text.is_empty());
+        all.extend(notes.map(|note| (Place::NoteText, &*note.text)));
         if options.legend && settings.vlans != VlanLabels::Hidden && !settings.compact {
             let vlans = document.vlans().iter().filter(|vlan| self.vlans.insert(&vlan.id));
             all.extend(vlans.map(|vlan| (Place::VlanName, &*vlan.name)));

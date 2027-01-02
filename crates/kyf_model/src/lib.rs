@@ -21,7 +21,7 @@ pub use details::{
     MAX_RULE, MAX_STACK, MAX_SUBNETS, MAX_TAG, MAX_TAGS, MAX_USAGE, Member, PortDetails, Property, USAGES,
     View, VlanDetails, noted,
 };
-pub use notes::{ImageKind, ImageName, MAX_ANGLE, MAX_NOTE, Note, NoteKind};
+pub use notes::{ImageKind, ImageName, MAX_ANGLE, MAX_NOTE, NOTE_WIDTH, Note, NoteKind};
 pub use pages::{MAX_PAGE_NAME, MAX_PAGES, MAX_PRESENCES, MAX_TRACES, Page, Presence, Trace};
 pub use patch::{Change, Patch, Settings};
 pub use ports::{
@@ -30,7 +30,7 @@ pub use ports::{
     VlanList,
 };
 pub use relations::{Course, MAX_RELATION_NAME, Relation, RelationKind, Status};
-pub use text::{fold, one_line, shorten};
+pub use text::{fold, many_lines, one_line, pasted, shorten};
 
 use details::Checked;
 use pages::Recalled;

@@ -15,7 +15,7 @@ use kyf_scene::exit::{FULL_FROM, Form};
 use kyf_scene::font::Face;
 use kyf_scene::label::{Owner, TEXT_SIZE};
 use kyf_scene::theme::Theme;
-use kyf_scene::{Scene, Shape};
+use kyf_scene::{Point, Scene, Shape, View};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -96,6 +96,12 @@ struct Written<'a> {
     exits: Vec<Option<Form>>,
     /// Les VLAN écrits sur leurs traits.
     tags: Vec<Cow<'a, str>>,
+    /// Les zones dont le titre s'y lit.
+    titles: HashSet<&'a str>,
+    /// Ceux qui y sont coupés.
+    cut_titles: usize,
+    /// Les notes dont le texte s'y lit : tout entier, son cadre est à sa taille.
+    notes: HashSet<&'a str>,
 }
 
 impl<'a> Written<'a> {
@@ -124,6 +130,23 @@ impl<'a> Written<'a> {
                         let line = if is_whole { &tag.whole } else { &tag.short };
                         whole(line.text(), cable, signs)
                     }));
+                    continue;
+                }
+                Shape::Title(title) => {
+                    let view = View {
+                        zoom: ZOOM,
+                        origin: Point::default(),
+                    };
+                    if let Some(placed) = view.title(title, false) {
+                        own.titles.insert(&item.object);
+                        own.cut_titles += usize::from(placed.name.text() != title.name.text());
+                    }
+                    continue;
+                }
+                Shape::Note(note) => {
+                    if !note.text.is_empty() {
+                        own.notes.insert(&item.object);
+                    }
                     continue;
                 }
                 _ => continue,
@@ -235,7 +258,7 @@ impl Told {
             if let Some(own) = name {
                 self.places.insert(Place::RelationName);
                 self.others += usize::from(probe.has_address(&own.name));
-                mask.relation(&own.name);
+                mask.replacing(|mask| mask.text(&own.name));
             }
         }
     }
@@ -287,6 +310,20 @@ impl Told {
             going(stops)?;
             self.others += usize::from(probe.has_address(text));
             mask.text(text);
+        }
+        let titles = original.areas().iter();
+        for area in titles.filter(|area| written.titles.contains(area.id.as_str())) {
+            going(stops)?;
+            self.places.insert(Place::AreaName);
+            self.others += usize::from(probe.has_address(&area.name));
+            mask.replacing(|own| own.text(&area.name));
+        }
+        let notes = original.notes().iter();
+        for note in notes.filter(|note| written.notes.contains(note.id.as_str())) {
+            going(stops)?;
+            self.places.insert(Place::NoteText);
+            self.others += usize::from(probe.has_address(&note.text));
+            mask.replacing(|own| own.text(&note.text));
         }
         // Un renvoi écrit l'équipement et la page où il mène : ils ne sont pas sur celle-ci.
         let leads = original.beyond().into_iter();
@@ -346,7 +383,7 @@ impl Told {
         });
         self.waiting += missing.sum::<usize>() + vlans.count().saturating_sub(written.cables.len());
         // Un nom masqué n'a rien à retrouver ailleurs.
-        self.cut += if hidden.names { 0 } else { written.cut.len() };
+        self.cut += if hidden.names { 0 } else { written.cut.len() } + written.cut_titles;
         self.relate((whole, original), session, (mask, probe));
         going(stops)?;
         self.has_ports |= labels.iter().any(|own| own.ports.iter().any(Option::is_some));

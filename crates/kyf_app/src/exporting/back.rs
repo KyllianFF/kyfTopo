@@ -60,6 +60,10 @@ fn said(left: Left, number: usize) -> String {
             "relation n'y est pas\u{a0}: kyfRev n'a pas de mot connu pour sa sorte",
             "relations n'y sont pas\u{a0}: kyfRev n'a pas de mot connu pour leur sorte",
         ),
+        Left::NearRelation => (
+            "relation «\u{a0}Sauvegarde vers\u{a0}» ou «\u{a0}Surveille\u{a0}» y devient un flux",
+            "relations «\u{a0}Sauvegarde vers\u{a0}» ou «\u{a0}Surveille\u{a0}» y deviennent des flux",
+        ),
         Left::RelationRoute => (
             "tracé de relation n'y est pas",
             "tracés de relations n'y sont pas",

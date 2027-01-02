@@ -263,7 +263,17 @@ impl Field {
                     self.exit_grid.add(&exit.reach(ARROW_FROM));
                     self.exits.push((usize::MAX, (**exit).clone()));
                 }
-                Shape::Label(_) | Shape::Icon { .. } | Shape::Ring { .. } => {}
+                Shape::Note(note) => {
+                    self.body_grid.add(&note.rect);
+                    self.bodies.push(note.rect);
+                }
+                Shape::Title(title) => {
+                    let zone = title.reach();
+                    self.body_grid.add(&zone);
+                    self.bodies.push(zone);
+                }
+                // On écrit sur une zone.
+                Shape::Label(_) | Shape::Icon { .. } | Shape::Ring { .. } | Shape::Area(_) => {}
             }
         }
         self.line_grid = Grid::of_lines(&area, CELLS, lines.iter().copied(), 1.0, MAX_ENTRIES);

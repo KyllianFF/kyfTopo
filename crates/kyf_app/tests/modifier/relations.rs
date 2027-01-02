@@ -504,3 +504,39 @@ fn une_copie_garde_une_sorte_inconnue() {
     );
     assert_eq!(written(&other), [copy.as_str()]);
 }
+
+/// Chaque sorte, avec et sans nom, s'enregistre et se relit telle quelle. Lui donner un nom, puis le retirer, ne change pas sa sorte.
+#[test]
+fn chaque_sorte_se_relit_avec_et_sans_nom() {
+    let words = said::WORDS.iter().chain(said::OTHERS);
+    for word in words {
+        let mut session = session(vec![Relation::new(
+            id("r"),
+            word.kind,
+            id("SRV-Web"),
+            id("SRV-Base"),
+        )]);
+        for name in ["ICMP", "Sauvegarde", "Surveillance", ""] {
+            let command = Command::SetRelation {
+                relation: id("r"),
+                setting: RelationSetting::Name(name.to_owned()),
+            };
+            session.play(&command).unwrap();
+            let bytes = session.saving().bytes(None).unwrap();
+            let again = files::open(&bytes).unwrap().session;
+            for own in [&session, &again] {
+                let [own] = own.document().relations() else {
+                    panic!("une seule")
+                };
+                assert_eq!((own.kind, &*own.name), (word.kind, name), "{}", word.text);
+            }
+            assert!(!again.has_newer_kind(&id("r")));
+            assert_eq!(again.access(), &Access::Write);
+            let line = said::line(again.document(), &again.document().relations()[0], false);
+            assert_eq!(
+                line,
+                said::line(session.document(), &session.document().relations()[0], false)
+            );
+        }
+    }
+}

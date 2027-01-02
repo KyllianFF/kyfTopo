@@ -62,6 +62,8 @@ fn name(session: &Session, target: Target) -> ObjectId {
             beyond.document.links()[beyond.leads[rank].links[0]].id.clone()
         }
         Target::Cable(rank) => document.links()[rank].id.clone(),
+        Target::Area(rank) => document.areas()[rank].id.clone(),
+        Target::Note(rank) => document.notes()[rank].id.clone(),
         Target::Cables(_) => ObjectId::new(SEVERAL),
         Target::Relation(rank) => document.relations()[rank].id.clone(),
     }

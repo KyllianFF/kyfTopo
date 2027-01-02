@@ -87,7 +87,7 @@ pub(super) fn note(word: &Word, [a, b]: [&ObjectId; 2], session: &mut Session) -
         a: a.clone(),
         b: b.clone(),
         kind: word.kind,
-        name: word.name.to_owned(),
+        name: String::new(),
     };
     let report = session.play(&command)?;
     let related = report.and_then(|report| report.related);

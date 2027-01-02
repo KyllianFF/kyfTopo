@@ -14,7 +14,7 @@ mod said;
 pub(crate) mod xml;
 
 pub(crate) use cells::{legend_text, medium_word};
-pub(crate) use ink::{RELATIONS_LAYER, dash_pattern};
+pub(crate) use ink::{RELATIONS_LAYER, ZONES_LAYER, dash_pattern};
 pub use pages::{Look, Sheet, texts_of};
 
 use crate::drawio::MAX_BYTES;
@@ -369,6 +369,8 @@ fn masked<'a>(document: &'a Document, options: &Options) -> Result<Cow<'a, Docum
         .with_aggregates(document.aggregates().to_vec())?
         .with_vlans(document.vlans().to_vec())?
         .with_relations(document.relations().to_vec())?
+        .with_areas(document.areas().to_vec())?
+        .with_notes(document.notes().to_vec())?
         .with_cabling(document.cabling())
         .with_labels(document.labels());
     Ok(Cow::Owned(masked))

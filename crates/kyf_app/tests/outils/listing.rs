@@ -2,11 +2,11 @@
 
 use crate::{Bench, device, id, trio};
 use kyf_app::details::Field;
-use kyf_app::relations::listing::{Entry, Listing, Side, becomes, explained, listing, of_device, refused};
-use kyf_app::relations::{OTHERS, WORDS, word_of};
+use kyf_app::relations::listing::{Entry, Listing, Side, among, explained, listing, of_device, refused};
+use kyf_app::relations::{OTHERS, WORDS};
 use kyf_app::session::{Beside, Insets, Session};
 use kyf_app::shortcuts::Action;
-use kyf_app::{Command, model};
+use kyf_app::{Command, RelationSetting, model};
 use kyf_model::{Device, Document, Page, Relation, RelationKind};
 use kyf_scene::{Point, Rect};
 use model::ObjectId;
@@ -114,7 +114,7 @@ fn celles_du_schema_se_rangent_par_sorte_et_se_cherchent() {
 fn chaque_sorte_s_explique() {
     let document = network();
     for word in WORDS.iter().chain(OTHERS) {
-        let own = relation("x", ["a", "b"], word.kind, word.name);
+        let own = relation("x", ["a", "b"], word.kind, "");
         let text = explained(&document, &own, false).unwrap();
         assert!(text.ends_with('.') && text.len() > 20, "{} : {text}", word.text);
         assert_eq!(explained(&document, &own, true), None);
@@ -124,35 +124,35 @@ fn chaque_sorte_s_explique() {
     assert_eq!(text, "Si B s'arrête, A ne marche plus, ou moins bien.");
 }
 
-/// « Sauvegarde vers » écrit son nom, et le quitter l'efface. Un nom tapé reste quand la sorte change. Un seul pas.
+/// Le nom et la sorte sont deux choses : chaque changement de l'un laisse l'autre. Un seul pas.
 #[test]
-fn changer_de_sorte_garde_un_nom_tape() {
+fn changer_de_sorte_garde_le_nom() {
     let mut bench = Bench::new(network(), 1.0);
-    let word = |text: &str| WORDS.iter().find(|word| word.text == text).unwrap();
-    let mut change = |own: &str, text: &str| {
-        let setting = becomes(bench.session.relation(&id(own)).unwrap(), word(text));
-        let relation = id(own);
+    for (rank, word) in WORDS.iter().chain(OTHERS).skip(1).enumerate() {
+        let setting = RelationSetting::Kind(word.kind);
+        let relation = id("r3");
         bench
             .session
             .play(&Command::SetRelation { relation, setting })
             .unwrap();
-        let now = bench.session.relation(&id(own)).unwrap();
-        (now.kind, now.name.clone())
-    };
-    assert_eq!(
-        change("r3", "Administre"),
-        (RelationKind::Management, "SQL".to_owned())
-    );
-    assert_eq!(
-        change("r3", "Surveille"),
-        (RelationKind::Management, "Surveillance".to_owned())
-    );
-    assert_eq!(change("r3", "Utilise"), (RelationKind::Dependency, String::new()));
-    assert_eq!(bench.steps(), 3);
-    assert_eq!(
-        word_of(RelationKind::DataFlow, "Sauvegarde").unwrap().text,
-        "Sauvegarde vers"
-    );
+        let now = bench.session.relation(&id("r3")).unwrap();
+        assert_eq!((now.kind, &*now.name), (word.kind, "SQL"));
+        assert_eq!(bench.steps(), rank + 1);
+    }
+}
+
+/// Un vieux schéma le dit par un flux nommé « Sauvegarde » et une administration nommée « Surveillance » : ils restent ce qu'ils sont.
+#[test]
+fn un_nom_ne_fait_pas_une_sorte() {
+    let document = network();
+    let old = [
+        (RelationKind::DataFlow, "Sauvegarde", "B a un flux vers C"),
+        (RelationKind::Management, "Surveillance", "B administre C"),
+    ];
+    for (kind, name, said) in old {
+        let own = relation("x", ["b", "c"], kind, name);
+        assert_eq!(kyf_app::relations::line(&document, &own, false), said);
+    }
 }
 
 #[test]
@@ -230,4 +230,28 @@ fn une_relation_choisie_amene_la_vue_a_elle() {
         let place = bench.session.place(&id(end)).unwrap();
         assert!(place.min.x >= 0.0 && place.max.x <= 1200.0, "{end} {place:?}");
     }
+}
+
+/// Cinq mille relations entre les deux mêmes : leur liste se lit d'une traite, et l'on sait tout de suite qu'un seul arc les réunit.
+#[test]
+fn cinq_mille_relations_d_un_arc_se_lisent_vite() {
+    let all = (0..5_000).map(|rank| {
+        let (own, name) = (format!("r{rank}"), format!("n{rank}"));
+        relation(&own, ["a", "b"], RelationKind::DataFlow, &name)
+    });
+    let mut session = Session::new(trio().with_relations(all.collect()).unwrap());
+    let ids: Vec<ObjectId> = session
+        .document()
+        .relations()
+        .iter()
+        .map(|own| own.id.clone())
+        .collect();
+    session.select_only(ids.clone());
+    let start = std::time::Instant::now();
+    assert!(session.share_an_arc(&session.only_relations()));
+    assert_eq!(of_device(&session, &id("a")).len(), 5_000);
+    assert_eq!(among(&session, &ids).0.len(), 5_000);
+    let took = start.elapsed();
+    println!("5 000 relations d'un arc : {took:?}");
+    assert!(took < std::time::Duration::from_millis(400), "{took:?}");
 }

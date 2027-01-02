@@ -223,3 +223,25 @@ fn des_milliers_de_relations_s_ecrivent_vite() {
     assert!(drawing.text.matches("genre=").count() > 15_000);
     assert!(took < std::time::Duration::from_secs(60), "{took:?}");
 }
+
+/// Chaque sorte s'y écrit avec son mot, nommée ou non.
+#[test]
+fn chaque_sorte_a_son_mot() {
+    use RelationKind::{Backup, Management, Monitoring};
+    for (kind, word) in [
+        (Backup, "se sauvegarde vers"),
+        (Monitoring, "surveille"),
+        (Management, "administre"),
+    ] {
+        for name in ["", "ICMP"] {
+            let own = Relation {
+                name: name.to_owned(),
+                ..Relation::new(id("r"), kind, id("a"), id("b"))
+            };
+            let document = related().with_relations(vec![own]).unwrap();
+            let drawn = check("une sorte", &document, &Options::default()).text;
+            assert!(drawn.contains(&format!("genre=\"{word}\"")), "{drawn}");
+            assert_eq!(drawn.contains("nom=\"ICMP\""), !name.is_empty());
+        }
+    }
+}

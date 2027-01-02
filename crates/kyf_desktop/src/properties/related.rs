@@ -17,11 +17,13 @@ use eframe::egui::{
     WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use kyf_app::files::Work;
-use kyf_app::model::{MAX_RELATION_NAME, ObjectId, one_line};
+use kyf_app::model::{MAX_RELATION_NAME, ObjectId};
+use kyf_app::plan::Version;
 use kyf_app::relations::listing::{self, Held, Side};
 use kyf_app::relations::{WORDS, Word};
 use kyf_app::session::Session;
 use kyf_app::{Command, page_name};
+use std::sync::Arc;
 
 /// Le titre de la rubrique, et son bouton.
 const NAME: &str = "Relations";
@@ -71,7 +73,7 @@ impl Form {
     }
 
     fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && (self.name.is_empty() || self.name == self.word.name)
+        self.text.trim().is_empty() && self.name.is_empty()
     }
 
     fn ends<'a>(&'a self, to: &'a ObjectId) -> [&'a ObjectId; 2] {
@@ -108,6 +110,9 @@ pub(super) struct Related {
     pub(super) form: Option<Form>,
     /// Où s'arrête le clavier dans la liste.
     pub(super) row: usize,
+    /// Les lignes de l'équipement, puis celles de plusieurs relations choisies.
+    device: Rows,
+    pub(super) several: Rows,
     /// Les dessins des deux équipements d'une relation.
     pub(super) icons: Option<([String; 2], Drawings)>,
 }
@@ -123,6 +128,43 @@ impl Related {
         let form = self.form.as_ref().filter(|form| form.is_empty());
         let has = |id| ctx.memory(|memory| memory.has_focus(id));
         form.is_some_and(|form| [TO, CALLED].into_iter().any(|field| has(form.id(field))))
+    }
+}
+
+/// Une liste de relations, relue quand le schéma, la page ou ce qu'elle montre change : un seul arc peut en réunir des milliers.
+#[derive(Default)]
+pub struct Rows {
+    seen: Option<(Version, usize, Vec<ObjectId>)>,
+    list: Arc<Listed>,
+}
+
+/// Ses lignes, et ce qu'elles ont en commun.
+pub type Listed = (Vec<Held>, String);
+
+impl Rows {
+    /// Les lignes de `ids`, que lit `read`.
+    fn of(&mut self, session: &Session, ids: &[ObjectId], read: impl FnOnce() -> Listed) -> Arc<Listed> {
+        let now = (session.version(), session.page());
+        let is_same = |(version, page, own): &(Version, usize, Vec<ObjectId>)| {
+            (*version, *page) == now && **own == *ids
+        };
+        if !self.seen.as_ref().is_some_and(is_same) {
+            self.list = Arc::new(read());
+            self.seen = Some((now.0, now.1, ids.to_vec()));
+        }
+        Arc::clone(&self.list)
+    }
+
+    /// Celles d'un équipement.
+    fn of_device(&mut self, session: &Session, device: &ObjectId) -> Arc<Listed> {
+        self.of(session, std::slice::from_ref(device), || {
+            (listing::of_device(session, device), String::new())
+        })
+    }
+
+    /// Celles-ci.
+    pub fn among(&mut self, session: &Session, ids: &[ObjectId]) -> Arc<Listed> {
+        self.of(session, ids, || listing::among(session, ids))
     }
 }
 
@@ -263,7 +305,8 @@ impl Properties {
     /// La rubrique, sous la taille.
     pub(super) fn relations(&mut self, ui: &mut Ui, see: &See<'_>, device: &ObjectId, asks: &mut Vec<Ask>) {
         let (palette, changes) = (see.palette, see.session.changes());
-        let all = listing::of_device(see.session, device);
+        let list = self.related.device.of_device(see.session, device);
+        let all = &list.0;
         if all.is_empty() && !changes {
             return;
         }
@@ -305,13 +348,7 @@ impl Properties {
             self.adds(ui, see, form, asks);
             ui.add_space(ROWS);
         }
-        let taken = rows(
-            ui,
-            palette,
-            "tiroir",
-            &all,
-            (&mut self.related.row, &mut self.own),
-        );
+        let taken = rows(ui, palette, "tiroir", all, (&mut self.related.row, &mut self.own));
         asks.extend(taken.map(|(relation, by_key)| Ask::Choose { relation, by_key }));
     }
 
@@ -364,10 +401,6 @@ impl Properties {
         let place = rect.with_max_x(rect.left() + wide);
         let button = self.button(inner, palette, (KIND, button.small().width(wide)), place);
         if let Some(word) = kinds(&button, palette, Some(form.word)) {
-            // Le nom qu'écrit une sorte part avec elle ; un nom tapé reste.
-            if one_line(&form.name) == form.word.name {
-                word.name.clone_into(&mut form.name);
-            }
             form.word = word;
             inner.ctx().request_repaint();
         }

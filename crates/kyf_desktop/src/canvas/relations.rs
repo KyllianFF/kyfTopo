@@ -2,7 +2,7 @@
 //!
 //! Le trait, les tirets et la flèche ont une taille d'écran : ils ne grossissent pas avec le zoom.
 
-use super::{Brush, CABLE_OUTLINE, kept};
+use super::{Brush, CABLE_OUTLINE, kept, rgb};
 use crate::theme::{self, Palette};
 use eframe::egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke, pos2, vec2};
 use kyf_app::focus::{Mark, Target};
@@ -124,7 +124,7 @@ impl Brush<'_> {
         placed.len()
     }
 
-    /// Leurs mots, sur la couleur du plan, sans cadre.
+    /// Leurs mots, sur la couleur du plan ou de leur zone, sans cadre.
     pub(super) fn relation_words(&mut self, all: &[Seen<'_>]) {
         self.flush();
         for own in all {
@@ -140,7 +140,8 @@ impl Brush<'_> {
                 continue;
             }
             let plan = self.color(Token::Plan);
-            self.shapes.push(Shape::rect_filled(back, 0, plan));
+            let ground = rgb(self.colors.washed(&word.ground));
+            self.shapes.push(Shape::rect_filled(back, 0, ground));
             // La cible de personne : rien d'autre ne la pâlit.
             self.texts(placed.lines(word), shift, |color: Color32| {
                 color.lerp_to_gamma(plan, 1.0 - share)

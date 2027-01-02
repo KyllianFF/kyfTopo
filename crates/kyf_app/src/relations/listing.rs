@@ -3,7 +3,7 @@
 use super::{OTHERS, WORDS, Word, counted, line, word_of};
 use crate::session::Session;
 use crate::texts::{count, named};
-use kyf_edit::{Related, RelationSetting, page_name, relation_refusal};
+use kyf_edit::{Related, page_name, relation_refusal};
 use kyf_model::{Document, ObjectId, Relation, RelationKind, fold, one_line};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -123,7 +123,7 @@ fn held(session: &Session, device: &ObjectId, own: &Relation) -> Held {
         .map(|text| &**text)
         .filter(|text| !text.is_empty())
         .collect();
-    let mut spoken = super::spoken(session, &own.id).unwrap_or_default();
+    let mut spoken = super::spoken_of(session, own);
     if let Some(page) = &page {
         spoken.push_str(&format!(" Sur une autre page, {page}."));
     }
@@ -186,8 +186,7 @@ pub enum Entry<'a> {
 
 /// Les sortes dans l'ordre du menu, puis l'inconnue.
 fn place_of(kind: Option<RelationKind>) -> usize {
-    let all = WORDS.iter().chain(OTHERS);
-    let mut all = all.filter(|own| own.name.is_empty());
+    let mut all = WORDS.iter().chain(OTHERS);
     let count = WORDS.len() + OTHERS.len();
     kind.and_then(|kind| all.position(|own| own.kind == kind))
         .unwrap_or(count)
@@ -195,7 +194,7 @@ fn place_of(kind: Option<RelationKind>) -> usize {
 
 /// Le titre de cette sorte.
 fn title_of(kind: Option<RelationKind>) -> &'static str {
-    let word = kind.and_then(|kind| word_of(kind, ""));
+    let word = kind.and_then(word_of);
     word.map_or(NEWER, |word| word.text)
 }
 
@@ -309,14 +308,12 @@ pub fn explained(document: &Document, own: &Relation, is_newer: bool) -> Option<
         return None;
     }
     let (a, b) = (name(document, &own.a), name(document, &own.b));
-    let word = word_of(own.kind, &own.name);
-    let is_named = word.is_some_and(|word| !word.name.is_empty());
     Some(match own.kind {
         RelationKind::Dependency => format!("Si {b} s'arrête, {a} ne marche plus, ou moins bien."),
         RelationKind::Hosting => format!("{b} tourne sur {a}. Si {a} s'arrête, {b} s'arrête aussi."),
         RelationKind::Storage => format!("Les données de {a} sont sur {b}."),
         RelationKind::Volume => format!("{a} se sert d'un disque que {b} partage."),
-        RelationKind::DataFlow if is_named => {
+        RelationKind::Backup => {
             format!(
                 "{a} garde une copie de ses données sur {b}. C'est ce que vous notez : rien n'est vérifié."
             )
@@ -324,7 +321,7 @@ pub fn explained(document: &Document, own: &Relation, is_newer: bool) -> Option<
         RelationKind::DataFlow => format!(
             "{a} ouvre des échanges vers {b}. C'est ce que vous notez : rien n'est vérifié sur le réseau."
         ),
-        RelationKind::Management if is_named => format!("{a} regarde si {b} marche."),
+        RelationKind::Monitoring => format!("{a} regarde si {b} marche."),
         RelationKind::Management => format!("On règle {b} depuis {a}."),
         RelationKind::Authentication => format!("{a} demande à {b} qui a le droit d'entrer."),
         RelationKind::Cluster => format!("{a} et {b} font le même travail ensemble."),
@@ -336,18 +333,6 @@ pub fn explained(document: &Document, own: &Relation, is_newer: bool) -> Option<
             format!("Les conteneurs de {a} et de {b} sont sur le même réseau.")
         }
     })
-}
-
-/// Le réglage qui donne cette sorte à une relation. « Sauvegarde vers » écrit son nom ; en quitter une qui l'a écrit l'efface ; un nom tapé
-/// reste.
-pub fn becomes(own: &Relation, word: &'static Word) -> RelationSetting {
-    let name = one_line(&own.name);
-    let was_given = WORDS.iter().any(|one| !one.name.is_empty() && one.name == name);
-    if !word.name.is_empty() || was_given {
-        RelationSetting::Word(word.kind, word.name.to_owned())
-    } else {
-        RelationSetting::Kind(word.kind)
-    }
 }
 
 /// Pourquoi cette relation ne peut pas encore se noter, pour le formulaire : « SRV-Web utilise déjà SRV-Base. Donnez un nom pour les

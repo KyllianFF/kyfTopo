@@ -320,3 +320,62 @@ fn vingt_mille_relations_se_tracent_vite() {
     assert!(scene.relations.len() > 15_000);
     assert!(took < Duration::from_secs(20), "{took:?}");
 }
+
+/// Une zone dessous, une note au milieu : le mot prend la couleur de la zone, et ne touche ni la note, ni le titre de la zone.
+#[test]
+fn un_mot_evite_les_notes_et_les_titres_des_zones() {
+    use kyf_model::{Area, Extent, Note, NoteKind};
+    let base = three(relations(&[("a", "b", RelationKind::Dependency, "SQL")]));
+    let bare = drawn(&base).scene.relations[0].clone();
+    let word = bare.word.clone().unwrap();
+    assert!(word.ground.is_empty());
+    let middle = word.area(1.0).center();
+    let size = Extent {
+        width: 900.0,
+        height: 500.0,
+    };
+    let mut area = Area::new(id("z"), Position { x: 250.0, y: 0.0 }, size);
+    area.name = "Salle".to_owned();
+    for (x, is_moved) in [(middle.x, true), (middle.x - 900.0, false)] {
+        let mut note = Note::new(id("n"), NoteKind::Info, "ici", Position { x, y: middle.y });
+        note.size = Some(Extent {
+            width: 60.0,
+            height: 40.0,
+        });
+        let own = base.clone().with_notes(vec![note]).unwrap();
+        let own = own.with_areas(vec![Area {
+            position: Position { x: 250.0, y: 0.0 },
+            ..area.clone()
+        }]);
+        let scene = drawn(&own.unwrap()).scene;
+        let arc = &scene.relations[0];
+        let word = arc.word.as_ref().expect("il y a de la place à côté");
+        assert!(!word.ground.is_empty());
+        assert_eq!(word.area(1.0).center() != middle, is_moved);
+        for item in &scene.items {
+            let taken = match &item.shape {
+                Shape::Title(title) => title.reach(),
+                Shape::Note(note) => note.rect,
+                _ => continue,
+            };
+            for zoom in [0.55, 1.0, 2.0] {
+                assert!(!word.shows(zoom) || !word.area(zoom).intersects(&taken), "{zoom}");
+            }
+        }
+    }
+    // Le titre d'une zone juste là où le mot irait.
+    area.position = Position {
+        x: middle.x + 420.0,
+        y: middle.y + 258.0,
+    };
+    let scene = drawn(&base.with_areas(vec![area]).unwrap()).scene;
+    let title = scene.items.iter().find_map(|item| match &item.shape {
+        Shape::Title(title) => Some(title.reach()),
+        _ => None,
+    });
+    let title = title.unwrap();
+    assert!(title.contains(middle), "{title:?} {middle:?}");
+    if let Some(word) = &scene.relations[0].word {
+        assert!(!word.area(1.0).intersects(&title));
+    }
+}

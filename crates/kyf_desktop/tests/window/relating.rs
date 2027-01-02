@@ -589,6 +589,138 @@ fn un_renvoi_reste_dans_la_fenetre() {
     }
 }
 
+/// Le nom et la sorte sont deux choses, dans la petite barre comme dans le tiroir : « Surveille » nommé « ICMP » surveille toujours.
+#[test]
+fn donner_un_nom_ne_change_pas_la_sorte() {
+    for own in kyf_app::relations::WORDS {
+        let mut window = empty([1280.0, 800.0]);
+        put(
+            &mut window,
+            with(&[("SRV-Web", "SRV-Base", own.kind, "", Status::Active)]),
+        );
+        select(&mut window, &["r0"]);
+        window.get_by_label("Nom de la relation").click();
+        settle(&mut window);
+        letters(&mut window, "ICMP");
+        key(&mut window, Key::Enter);
+        let now = window.state().session().relation(&id("r0")).cloned().unwrap();
+        assert_eq!((now.kind, &*now.name), (own.kind, "ICMP"), "{}", own.text);
+        let button = format!("Sorte de relation : {}", own.text);
+        assert!(window.query_by_role_and_label(Role::Button, &button).is_some());
+    }
+    let mut window = empty([1280.0, 800.0]);
+    select(&mut window, &["SRV-Web"]);
+    window.key_press_modifiers(Modifiers::ALT, Key::Enter);
+    window.run();
+    settle(&mut window);
+    window.get_by_label("Ajouter une relation").click();
+    settle(&mut window);
+    letters(&mut window, "srv-b");
+    key(&mut window, Key::Enter);
+    letters(&mut window, "ICMP");
+    press(&mut window, "Sorte de relation : Utilise");
+    window
+        .get_by_role_and_label(Role::MenuItemRadio, "Surveille")
+        .click();
+    settle(&mut window);
+    press(&mut window, "Ajouter cette relation");
+    assert_eq!(
+        all(&window),
+        ["Relation : SRV-Web surveille SRV-Base, ICMP. En service."]
+    );
+}
+
+/// Un fichier fait pour cela : cinq mille relations sur un seul arc. Une image reste courte, avec leur liste, puis avec le tiroir.
+#[test]
+fn cinq_mille_relations_d_un_arc_ne_figent_pas_la_fenetre() {
+    let names: Vec<String> = (0..5_000).map(|rank| format!("n{rank}")).collect();
+    let all: Vec<_> = names
+        .iter()
+        .map(|name| {
+            (
+                "SRV-Web",
+                "SRV-Base",
+                RelationKind::DataFlow,
+                &**name,
+                Status::Active,
+            )
+        })
+        .collect();
+    let mut window = empty([1280.0, 800.0]);
+    put(&mut window, with(&all));
+    let ids: Vec<String> = (0..all.len()).map(|rank| format!("r{rank}")).collect();
+    let ids: Vec<&str> = ids.iter().map(|own| &**own).collect();
+    for (chosen, opens) in [(&*ids, false), (&*ids, true), (&["SRV-Web"][..], false)] {
+        select(&mut window, chosen);
+        if opens {
+            window.key_press_modifiers(Modifiers::ALT, Key::Enter);
+            window.run();
+            settle(&mut window);
+        }
+        // La plus courte : un poste chargé ralentit les autres.
+        let images = (0..10).map(|_| {
+            let start = std::time::Instant::now();
+            window.step();
+            start.elapsed()
+        });
+        let spent = images.min().unwrap();
+        println!("une image, {} choisis, tiroir {opens} : {spent:?}", chosen.len());
+        assert!(spent < std::time::Duration::from_millis(100), "{spent:?}");
+    }
+}
+
+/// Un plan sur deux pages avec une zone autour des serveurs, une note et les relations.
+pub(crate) fn everything() -> kyf_app::model::Document {
+    use kyf_app::model::{Area, AreaKind, AreaShape, Extent, Note, NoteKind, Position, Relation};
+    let base = pages();
+    let mut all = base.relations().to_vec();
+    for (own, kind, [a, b], name) in [
+        ("copie", RelationKind::Backup, ["SRV-Base", "NAS-Sauvegarde"], ""),
+        (
+            "ping",
+            RelationKind::Monitoring,
+            ["SRV-Annuaire", "SRV-Base"],
+            "ICMP",
+        ),
+    ] {
+        all.push(Relation {
+            name: name.to_owned(),
+            ..Relation::new(id(own), kind, id(a), id(b))
+        });
+    }
+    let base = base.with_relations(all).unwrap();
+    let page = base.pages().first().map(|page| page.id.clone());
+    let area = Area {
+        name: "Salle serveurs".to_owned(),
+        kind: AreaKind::Room,
+        shape: AreaShape::Rounded,
+        page: page.clone(),
+        ..Area::new(
+            id("salle"),
+            Position { x: 480.0, y: 560.0 },
+            Extent {
+                width: 860.0,
+                height: 380.0,
+            },
+        )
+    };
+    let note = Note {
+        page,
+        size: Some(Extent {
+            width: 220.0,
+            height: 60.0,
+        }),
+        ..Note::new(
+            id("note"),
+            NoteKind::Warning,
+            "Sauvegarde à 2 h",
+            Position { x: 620.0, y: 560.0 },
+        )
+    };
+    let made = base.with_areas(vec![area]);
+    made.and_then(|made| made.with_notes(vec![note])).unwrap()
+}
+
 #[cfg(windows)]
 mod images {
     use super::*;
@@ -616,7 +748,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 15] = [
+        let scenes: [(&str, Act); 19] = [
             ("s01-menu", |window| {
                 put(window, mixed());
                 open(window);
@@ -697,6 +829,19 @@ mod images {
             ("s15-renvois", |window| {
                 put(window, pages());
                 select(window, &["SRV-Web"]);
+            }),
+            ("t01-ensemble", |window| put(window, everything())),
+            ("t02-ensemble-relation", |window| {
+                put(window, everything());
+                select(window, &["copie"]);
+            }),
+            ("t03-ensemble-zone", |window| {
+                put(window, everything());
+                select(window, &["salle"]);
+            }),
+            ("t04-ensemble-choix", |window| {
+                put(window, everything());
+                window.state_mut().session_mut().select_all();
             }),
         ];
         for (tone, theme, is_high, size, density) in [

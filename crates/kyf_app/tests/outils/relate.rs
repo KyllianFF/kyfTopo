@@ -115,7 +115,7 @@ fn glisser_de_l_un_a_l_autre_marche_aussi() {
     );
     assert_eq!(
         bench.relations(),
-        [("a b".to_owned(), RelationKind::DataFlow, "Sauvegarde".to_owned())]
+        [("a b".to_owned(), RelationKind::Backup, String::new())]
     );
 }
 
@@ -363,11 +363,7 @@ fn le_menu_a_toutes_les_sortes() {
     let all: Vec<_> = WORDS.iter().chain(OTHERS).collect();
     assert_eq!((WORDS.len(), OTHERS.len()), (7, 8));
     for own in &all {
-        assert_eq!(word_of(own.kind, own.name), Some(*own));
+        assert_eq!(word_of(own.kind), Some(*own));
         assert_eq!(own.kind.is_mutual(), own.text.ends_with(" avec"), "{}", own.text);
     }
-    let text = |kind, name| word_of(kind, name).unwrap().text;
-    assert_eq!(text(RelationKind::DataFlow, "SQL"), "Flux vers");
-    assert_eq!(text(RelationKind::DataFlow, " Sauvegarde "), "Sauvegarde vers");
-    assert_eq!(text(RelationKind::Dependency, "Sauvegarde"), "Utilise");
 }

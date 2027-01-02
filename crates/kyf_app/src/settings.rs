@@ -29,6 +29,8 @@ const BROKEN: &str = "reglages-abime-";
 const MAX_BROKEN: usize = 3;
 /// Taille du fichier, au plus, en octets.
 const MOST: usize = 64 * 1024;
+/// Combien de fois lire un fichier qu'un autre programme tient, comme un antivirus. Chaque lecture attend déjà une seconde.
+const READS: usize = 4;
 /// La forme du fichier. Une version plus récente peut en dire plus : ce que l'on n'y comprend pas reste, et son numéro aussi.
 const FORM: u64 = 1;
 
@@ -165,6 +167,8 @@ pub struct Settings {
     pub sheets: Sheets,
     /// Vrai si ce choix n'a pas pu se relire. Tout se masque alors, et il faut le dire.
     pub is_hidden_lost: bool,
+    /// Vrai si rien n'a pu se relire : tous les autres valent ceux de départ.
+    pub is_all_lost: bool,
 }
 
 impl Default for Settings {
@@ -181,6 +185,7 @@ impl Default for Settings {
             hidden: Hidden::default(),
             sheets: Sheets::default(),
             is_hidden_lost: false,
+            is_all_lost: false,
         }
     }
 }
@@ -200,6 +205,7 @@ impl fmt::Debug for Settings {
             .field("hidden", &self.hidden)
             .field("sheets", &self.sheets)
             .field("is_hidden_lost", &self.is_hidden_lost)
+            .field("is_all_lost", &self.is_all_lost)
             .finish()
     }
 }
@@ -262,6 +268,7 @@ impl Settings {
                 ..start.sheets
             },
             is_hidden_lost: hidden.is_none(),
+            is_all_lost: false,
         }
     }
 
@@ -269,7 +276,10 @@ impl Settings {
     fn lost() -> Self {
         let mut page = Map::new();
         lose(&mut page);
-        Self::of(&page)
+        Self {
+            is_all_lost: true,
+            ..Self::of(&page)
+        }
     }
 
     /// Fait ce changement.
@@ -284,7 +294,10 @@ impl Settings {
             Change::Level(level) => self.look.level = *level,
             Change::Folder(folder) => self.folder.clone_from(folder),
             Change::KeptVersions(count) => self.kept_versions = *count,
-            Change::Hidden(hidden) => (self.hidden, self.is_hidden_lost) = (*hidden, false),
+            Change::Hidden(hidden) => {
+                self.hidden = *hidden;
+                (self.is_hidden_lost, self.is_all_lost) = (false, false);
+            }
             Change::Names(hides) => self.hidden.names = *hides,
             Change::Sheets(sheets) => self.sheets = sheets.kept(),
             Change::Addresses(hides) => self.hidden.addresses = *hides,
@@ -417,11 +430,17 @@ impl SettingsFile {
     /// Les réglages. Absent, le fichier laisse les valeurs de départ. Illisible ou abîmé, de même, sauf pour ce qui est alors perdu. Rien
     /// n'y change.
     pub fn read<D: Disk>(&self, disk: &D) -> Settings {
-        let page = match self.0.read_at_most(disk, NAME, MOST) {
-            Ok(None) => return Settings::default(),
-            Ok(Some(bytes)) => parse(&bytes),
-            Err(_) => None,
-        };
+        let mut page = None;
+        for _ in 0..READS {
+            match self.0.read_at_most(disk, NAME, MOST) {
+                Ok(None) => return Settings::default(),
+                // Il est bon, et sera rendu dans un instant.
+                Err(error) if error.cause == Cause::Held => continue,
+                Ok(Some(bytes)) => page = parse(&bytes),
+                Err(_) => {}
+            }
+            break;
+        }
         page.map_or_else(Settings::lost, |page| Settings::of(&page))
     }
 
@@ -525,7 +544,10 @@ fn write_all(file: &SettingsFile, asked: &Receiver<Change>, unsaved: &Mutex<Vec<
         let is_closing = got == Err(RecvTimeoutError::Disconnected);
         if let Ok(change) = got {
             delay = RETRIES.0;
-            add(&mut waiting, change);
+            // Tous ceux qui attendent, d'une seule écriture : à la fermeture, le temps est compté.
+            for change in std::iter::once(change).chain(asked.try_iter()) {
+                add(&mut waiting, change);
+            }
         } else {
             delay = (delay * 2).min(RETRIES.1);
         }

@@ -406,7 +406,7 @@ fn les_comptes_viennent_des_textes_ecrits() {
         assert_eq!(whole.stays, format!("{start} et les numéros de VLAN."));
         assert_eq!(
             told(marked(), NAMES),
-            format!("{start}, les numéros de VLAN et les adresses IP.")
+            format!("{start}, les numéros de VLAN et les adresses.")
         );
         assert_eq!(
             told(marked(), ADDRESSES),

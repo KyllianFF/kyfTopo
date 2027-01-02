@@ -1,7 +1,9 @@
 //! Les phrases que l'application écrit sous le plan ou dit au lecteur d'écran.
 
+use crate::area_texts;
 use crate::arrange;
 use crate::details;
+use crate::note_texts;
 use crate::page_texts;
 use crate::plan::Version;
 use crate::relations;
@@ -44,7 +46,18 @@ pub fn removed(report: &Report, now: Version) -> Option<Notice> {
     }
     let mut name = None;
     let mut text = match (report.devices.as_slice(), report.links.as_slice()) {
-        ([], []) => String::new(),
+        ([], []) => match &*report.areas {
+            [] if report.notes > 0 => area_texts::notes(report.notes),
+            [] => String::new(),
+            [area] => {
+                name = Some(area_texts::named(area).to_owned());
+                " retirée. Ce qu'elle contenait reste".to_owned()
+            }
+            all => format!(
+                "{} zones retirées. Ce qu'elles contenaient reste",
+                count(all.len())
+            ),
+        },
         ([], [ends]) => format!("Câble entre {} et {} retiré", named(&ends[0]), named(&ends[1])),
         ([], links) => format!("{} câbles retirés", count(links.len())),
         ([device], _) => {
@@ -62,16 +75,31 @@ pub fn removed(report: &Report, now: Version) -> Option<Notice> {
     if undoes.is_some() {
         text.push('.');
     }
-    let locked = match report.locked.as_slice() {
-        [] => None,
-        [device] => Some(format!(
+    let has_more = !report.devices.is_empty() || !report.links.is_empty() || !report.relations.is_empty();
+    if has_more {
+        text += &area_texts::also(report);
+    } else if !report.areas.is_empty() {
+        text += &area_texts::also_notes(report);
+    }
+    let locked = match (report.locked.as_slice(), report.locked_areas) {
+        ([], _) => None,
+        ([area], 1) => Some(format!(
+            "« {} » est verrouillée : elle ne s'efface pas.",
+            area_texts::named(area)
+        )),
+        ([device], _) => Some(format!(
             "« {} » est verrouillé : il ne s'efface pas.",
             named(device)
         )),
-        devices => Some(format!(
-            "{} équipements sont verrouillés : ils ne s'effacent pas.",
-            count(devices.len())
-        )),
+        (all, areas) => {
+            let all = all.len();
+            let (what, they) = match areas {
+                0 => ("équipements sont verrouillés", "ils"),
+                _ if areas == all => ("zones sont verrouillées", "elles"),
+                _ => ("objets sont verrouillés", "ils"),
+            };
+            Some(format!("{} {what} : {they} ne s'effacent pas.", count(all)))
+        }
     };
     if let Some(locked) = locked {
         if !text.is_empty() {
@@ -553,6 +581,8 @@ pub fn refused(refused: &Refused) -> Notice {
         }
         other => match other {
             Refused::Command(refusal) => details::refusal(refusal)
+                .or_else(|| area_texts::refusal(refusal))
+                .or_else(|| note_texts::refusal(refusal))
                 .or_else(|| arrange::refusal(refusal))
                 .or_else(|| page_texts::refusal(refusal)),
             _ => None,

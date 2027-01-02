@@ -66,10 +66,6 @@ pub fn set(document: &Document, id: &ObjectId, setting: &RelationSetting) -> Res
     let mut after = before.clone();
     match setting {
         RelationSetting::Kind(kind) => after.kind = *kind,
-        RelationSetting::Word(kind, name) => {
-            after.kind = *kind;
-            rename(&mut after, name)?;
-        }
         RelationSetting::Status(status) => after.status = *status,
         RelationSetting::Name(name) => rename(&mut after, name)?,
         RelationSetting::Turned => {

@@ -73,7 +73,7 @@ impl Session {
         let Some(Target::Relation(first)) = arc else {
             return false;
         };
-        let arc = self.arc_ids(first);
+        let arc: std::collections::HashSet<ObjectId> = self.arc_ids(first).into_iter().collect();
         arc.len() == ids.len() && ids.iter().all(|id| arc.contains(id))
     }
 

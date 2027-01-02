@@ -9,8 +9,8 @@ use super::pages::{Plan, is_named};
 use super::raw::{List, Loose, Raw, RawDrawn, RawWaypoint};
 use super::{Omission, Report, bounded, interface_id, round};
 use kyf_model::{
-    Area, AreaKind, AreaShape, Color, Extent, MAX_ANGLE, MAX_AREA_NAME, MAX_COORDINATE, MAX_NOTE, Note,
-    NoteKind, ObjectId, Position,
+    Area, AreaKind, AreaShape, Color, Extent, MAX_ANGLE, MAX_AREA_NAME, MAX_COORDINATE, Note, NoteKind,
+    ObjectId, Position,
 };
 use std::collections::HashSet;
 
@@ -193,7 +193,7 @@ fn note(raw: RawDrawn, losses: &mut Losses) -> Option<(Note, Slot<Note>)> {
     };
     let corner = corner(raw.position)?;
     let size = extent(&raw, &mut losses.wrong);
-    let text = losses.long(raw.texte, MAX_NOTE);
+    let text = losses.note(raw.texte);
     if text.is_empty() {
         return None;
     }

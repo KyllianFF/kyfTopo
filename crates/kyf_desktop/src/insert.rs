@@ -41,6 +41,8 @@ const FEW: usize = 3;
 const NAME: &str = "Insérer un équipement";
 const HINT: &str = "switch, pare-feu, serveur…";
 const NOBODY: &str = "Aucun équipement ne correspond.";
+/// La liste, pour un lecteur d'écran.
+const FOUND: &str = "Équipements trouvés";
 
 struct Open {
     here: Option<Here>,
@@ -424,6 +426,7 @@ impl Open {
         });
         ui.ctx().accesskit_node_builder(list.response.id, |node| {
             node.set_role(Role::ListBox);
+            node.set_label(FOUND);
         });
         if found.is_empty() {
             let text = RichText::new(NOBODY).color(palette.second);

@@ -142,4 +142,33 @@ mod images {
             save(&mut bench, "s17-trop-pour-visio");
         }
     }
+
+    #[test]
+    #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]
+    fn ecrire_l_export_de_tout_ensemble() {
+        let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
+        let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::create_dir_all(&folder).unwrap();
+        for (tone, theme, is_high, size) in [
+            ("clair", Theme::Light, false, [1280.0, 800.0]),
+            ("contraste", Theme::Dark, true, [470.0, 540.0]),
+        ] {
+            for (card, line) in [(DRAWIO, "draw.io"), (KYFREV, "kyfRev (.json)")] {
+                let mut bench = siege(builder(theme, size, 1.0).wgpu());
+                bench.window.state_mut().draw_window(true);
+                if is_high {
+                    theme::set_contrast(&bench.window.ctx, true);
+                }
+                put_at(&mut bench.window, crate::relating::everything());
+                begin(&mut bench);
+                choose(&mut bench, card, line);
+                ready(&mut bench);
+                bench.window.run();
+                let image = bench.window.render().unwrap();
+                let name = if card == DRAWIO { "drawio" } else { "kyfrev" };
+                let file = format!("t05-export-{name}-{:.0}-{tone}.png", size[0]);
+                image.save(folder.join(file)).unwrap();
+            }
+        }
+    }
 }

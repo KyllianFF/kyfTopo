@@ -2,7 +2,8 @@
 
 use crate::{Refusal, Transaction};
 use kyf_model::{
-    Change, Device, Document, Landing, Link, MAX_COORDINATE, MAX_LANDING, ObjectId, Patch, Position, Relation,
+    Area, Change, Device, Document, Landing, Link, MAX_COORDINATE, MAX_LANDING, Note, ObjectId, Patch,
+    Position, Relation,
 };
 use std::collections::HashSet;
 
@@ -13,6 +14,8 @@ pub(crate) struct Carried<'a> {
     links: Vec<(usize, &'a Link)>,
     /// Les relations pliées à la main, de même.
     relations: Vec<(usize, &'a Relation)>,
+    areas: Vec<(usize, &'a Area)>,
+    notes: Vec<(usize, &'a Note)>,
 }
 
 impl<'a> Carried<'a> {
@@ -24,7 +27,13 @@ impl<'a> Carried<'a> {
         let moves: HashSet<&ObjectId> = devices.iter().map(|(_, device)| &device.id).collect();
         let links = document.links().iter().enumerate();
         let relations = document.relations().iter().enumerate();
+        let areas = document.areas().iter().enumerate();
+        let notes = document.notes().iter().enumerate();
         Self {
+            areas: areas
+                .filter(|(_, area)| !area.locked && chosen.contains(&area.id))
+                .collect(),
+            notes: notes.filter(|(_, note)| chosen.contains(&note.id)).collect(),
             devices,
             links: links
                 .filter(|(_, link)| !link.waypoints.is_empty() || link.landing.is_some())
@@ -38,11 +47,19 @@ impl<'a> Carried<'a> {
     }
 
     /// Tout ce qui est donné, verrou ou non : une copie n'a pas encore de place à garder.
-    pub fn all(devices: &'a [Device], links: &'a [Link], relations: &'a [Relation]) -> Self {
+    pub fn all(
+        devices: &'a [Device],
+        links: &'a [Link],
+        relations: &'a [Relation],
+        areas: &'a [Area],
+        notes: &'a [Note],
+    ) -> Self {
         Self {
             devices: devices.iter().enumerate().collect(),
             links: links.iter().enumerate().collect(),
             relations: relations.iter().enumerate().collect(),
+            areas: areas.iter().enumerate().collect(),
+            notes: notes.iter().enumerate().collect(),
         }
     }
 
@@ -71,7 +88,10 @@ impl<'a> Carried<'a> {
         let devices = self.devices.iter().map(|(_, device)| &device.position);
         let points = self.links.iter().flat_map(|(_, link)| &link.waypoints);
         let bends = self.relations.iter().flat_map(|(_, own)| &own.waypoints);
-        for place in devices.chain(points).chain(bends) {
+        let areas = self.areas.iter().map(|(_, area)| &area.position);
+        let notes = self.notes.iter().map(|(_, note)| note);
+        let notes = notes.flat_map(|note| [&note.position].into_iter().chain(&note.tip));
+        for place in devices.chain(points).chain(bends).chain(areas).chain(notes) {
             x.keep(place.x, MAX_COORDINATE);
             y.keep(place.y, MAX_COORDINATE);
         }
@@ -169,6 +189,15 @@ pub(crate) fn points(all: &[Position], by: Position) -> Vec<Position> {
     all.iter().map(|point| place(*point, by)).collect()
 }
 
+/// Une note décalée, avec sa pointe si elle en a une.
+pub(crate) fn note(note: &Note, by: Position) -> Note {
+    Note {
+        position: place(note.position, by),
+        tip: note.tip.map(|tip| place(tip, by)),
+        ..note.clone()
+    }
+}
+
 /// Un câble dont les deux bouts bougent : son tracé suit.
 pub(crate) fn route(link: &Link, by: Position) -> Link {
     Link {
@@ -209,11 +238,24 @@ pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>, by: Position) -> R
         };
         (after != **own).then(|| Change::replaced(*rank, (*own).clone(), after))
     });
+    let areas = carried.areas.iter().filter_map(|(rank, area)| {
+        let after = Area {
+            position: place(area.position, by),
+            ..(*area).clone()
+        };
+        (after != **area).then(|| Change::replaced(*rank, (*area).clone(), after))
+    });
+    let notes = carried.notes.iter().filter_map(|(rank, before)| {
+        let after = note(before, by);
+        (after != **before).then(|| Change::replaced(*rank, (*before).clone(), after))
+    });
     Ok(Transaction {
         patch: Patch {
             devices: devices.collect(),
             links: links.collect(),
             relations: relations.collect(),
+            areas: areas.collect(),
+            notes: notes.collect(),
             ..Patch::default()
         },
         ..Transaction::default()

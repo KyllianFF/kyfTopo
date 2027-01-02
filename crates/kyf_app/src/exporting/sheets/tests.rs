@@ -473,6 +473,39 @@ fn les_renvois_s_impriment_et_se_masquent() {
     assert_eq!(hidden.names, 6);
 }
 
+/// Chaque feuille a les zones de sa page, et elles seules. Une page qui n'a qu'une zone n'est pas vide, et la légende n'en dit rien.
+#[test]
+fn les_zones_s_impriment_sur_la_feuille_de_leur_page() {
+    use kyf_model::{Area, Extent};
+    let zone = |name: &str, page: &str| {
+        let size = Extent {
+            width: 500.0,
+            height: 300.0,
+        };
+        let mut area = Area::new(id(name), Position { x: 180.0, y: 0.0 }, size);
+        area.name = name.to_owned();
+        area.page = Some(id(page));
+        area
+    };
+    let areas = vec![zone("Baie nord", "p0"), zone("Étage", "p1"), zone("Cour", "p2")];
+    let whole = book(&[("Un", 3), ("Deux", 3), ("Trois", 0)], 2);
+    let made = printed(whole.with_areas(areas).unwrap(), wish(|_| {}));
+    let all = texts_of(&made);
+    assert_eq!(all.len(), 3);
+    for (page, own) in all.iter().enumerate() {
+        for (rank, name) in ["Baie nord", "Étage", "Cour"].iter().enumerate() {
+            assert_eq!(own.iter().any(|text| text == name), rank == page, "{own:?}");
+        }
+        assert!(
+            !own.iter().any(|text| text.to_lowercase().contains("zone")),
+            "{own:?}"
+        );
+    }
+    assert!(!notice(&made).is_some_and(|own| own.text.contains("est vide")));
+    assert!(!made.lacks.as_ref().is_some_and(|own| own.whole.contains("zones")));
+    assert!(made.stays.contains("de zones"), "{}", made.stays);
+}
+
 /// Chaque page s'imprime comme elle se voit : avec les routes que l'écran y a laissées, d'où que l'on exporte.
 #[test]
 fn une_page_s_imprime_comme_elle_se_voit() {

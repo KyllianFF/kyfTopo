@@ -4,10 +4,13 @@
 //! de suivant : Tab sort du plan. Un lecteur d'écran, lui, trouve tous les équipements à l'écran : voir [`Session::in_sight`].
 
 use super::{Insets, MIN_TARGET, Session};
+use crate::area_texts;
 use crate::focus::Target;
+
 use crate::texts;
 use kyf_model::{Device, ObjectId};
 use kyf_scene::{Item, MIN_ZOOM, Point, Rect, Shape, View};
+use std::collections::HashMap;
 
 /// Un objet que le clavier atteint.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,8 +42,8 @@ impl Session {
         self.current.as_ref()
     }
 
-    /// L'objet courant et ses deux voisins. On entre dans le plan par ce qui est choisi, sinon par le premier équipement à
-    /// l'écran, sinon par le tout premier objet.
+    /// L'objet courant et ses deux voisins. On entre dans le plan par ce qui est choisi, sinon par la première zone ou le premier
+    /// équipement à l'écran, dans l'ordre où l'on lit, sinon par le tout premier objet.
     pub fn spots(&self) -> Spots {
         self.stops(false)
     }
@@ -51,7 +54,9 @@ impl Session {
         let stops = |target: &&Target| match target {
             Target::Device(_) => true,
             Target::Relation(rank) => !devices && self.reaches(*rank),
-            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => !devices,
+            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) | Target::Area(_) | Target::Note(_) => {
+                !devices
+            }
         };
         let current = self.current.as_ref();
         let Some(place) = current.and_then(|id| self.place_in_order(id)) else {
@@ -66,10 +71,16 @@ impl Session {
             let entry = self.selection.first().and_then(|id| self.place_in_order(id));
             let entry = entry.or_else(|| {
                 order.iter().position(|target| match target {
-                    Target::Device(_) => self
+                    Target::Device(_) | Target::Area(_) if stops(&target) => self
                         .place_of(*target)
                         .is_some_and(|place| screen.intersects(&place)),
-                    Target::Cable(_) | Target::Cables(_) | Target::Exit(_) | Target::Relation(_) => false,
+                    Target::Device(_)
+                    | Target::Area(_)
+                    | Target::Note(_)
+                    | Target::Cable(_)
+                    | Target::Cables(_)
+                    | Target::Exit(_)
+                    | Target::Relation(_) => false,
                 })
             });
             let first = order[entry.unwrap_or(0).min(order.len())..].iter();
@@ -92,8 +103,8 @@ impl Session {
         }
     }
 
-    /// Tout ce qu'un lecteur d'écran trouve sur le plan, dans l'ordre où l'on lit : les arrêts de Tab, que désigne `true`, et tous
-    /// les autres équipements à l'écran.
+    /// Tout ce qu'un lecteur d'écran trouve sur le plan, dans l'ordre où l'on lit : les arrêts de Tab, que désigne `true`, et toutes
+    /// les autres zones et tous les autres équipements à l'écran.
     pub fn in_sight(&self, stops: Spots) -> Vec<(Spot, bool)> {
         let screen = Rect::from_points(Point::default(), self.size);
         let mut stops: Vec<Spot> = [stops.previous, stops.current, stops.next]
@@ -101,6 +112,9 @@ impl Session {
             .flatten()
             .collect();
         let mut all = Vec::new();
+        // Comptés une fois pour toutes les zones.
+        let areas = self.sheet.areas().iter().map(|area| &area.id);
+        let held: HashMap<&ObjectId, usize> = areas.zip(kyf_edit::held(&self.sheet)).collect();
         for target in &self.plan.order {
             let shown = self.plan.document();
             let id = match target {
@@ -108,16 +122,18 @@ impl Session {
                 Target::Cable(rank) => shown.links().get(*rank).map(|link| &link.id),
                 Target::Exit(rank) => self.plan.leaving(*rank).next(),
                 Target::Relation(rank) => shown.relations().get(*rank).map(|own| &own.id),
+                Target::Area(rank) => shown.areas().get(*rank).map(|area| &area.id),
+                Target::Note(rank) => shown.notes().get(*rank).map(|note| &note.id),
                 Target::Cables(_) => None,
             };
             if let Some(rank) = stops.iter().position(|stop| Some(&stop.id) == id) {
                 all.push((stops.remove(rank), true));
-            } else if matches!(target, Target::Device(_))
+            } else if matches!(target, Target::Device(_) | Target::Area(_) | Target::Note(_))
                 && self
                     .place_of(*target)
                     .is_some_and(|place| screen.intersects(&place))
             {
-                all.extend(self.spot(*target).map(|spot| (spot, false)));
+                all.extend(self.spot_among(*target, &held).map(|spot| (spot, false)));
             }
         }
         // Le plan ne montre pas encore celui qui vient d'arriver.
@@ -153,7 +169,9 @@ impl Session {
             min: Point::new(insets.left, insets.top),
             max: Point::new(self.size.x - insets.right, self.size.y - insets.bottom),
         };
-        if self.sheet.rank(id).is_some() {
+        let fits = place.width() <= area.width() && place.height() <= area.height();
+        let is_drawn = || self.area(id).is_some() || self.note(id).is_some();
+        if self.sheet.rank(id).is_some() || fits && is_drawn() {
             self.slide_to(&place, insets);
         } else if !area.intersects(&place) {
             // Un câble peut être plus long que l'écran : en voir une partie suffit.
@@ -196,10 +214,14 @@ impl Session {
         }
     }
 
-    /// Fait glisser la vue juste assez pour montrer les équipements choisis entre les barres.
+    /// Fait glisser la vue juste assez pour montrer les équipements, les zones et les notes choisis entre les barres.
     pub(crate) fn show_selection(&mut self) {
         let chosen = self.selection().iter().filter_map(|id| self.sheet.device(id));
         let places = chosen.map(|device| self.place_of_device(device));
+        let areas = self.selected_areas().into_iter();
+        let places = places.chain(areas.map(|area| self.place_of_area(area)));
+        let notes = self.selected_notes().into_iter();
+        let places = places.chain(notes.filter_map(|note| self.place_of_note(note)));
         if let Some(place) = places.reduce(|all, one| all.union(&one)) {
             self.slide_to(&place, self.room);
         }
@@ -237,9 +259,13 @@ impl Session {
     pub fn place(&self, id: &ObjectId) -> Option<Rect> {
         match self.sheet.device(id) {
             Some(device) => Some(self.place_of_device(device)),
-            None => match self.target_of(id) {
-                Some(target) => self.place_of(target),
-                None => self.place_of_lead(id),
+            None => match (self.area(id), self.note(id)) {
+                (Some(area), _) => Some(self.place_of_area(area)),
+                (None, Some(note)) => self.place_of_note(note),
+                (None, None) => match self.target_of(id) {
+                    Some(target) => self.place_of(target),
+                    None => self.place_of_lead(id),
+                },
             },
         }
     }
@@ -278,7 +304,12 @@ impl Session {
         let order = &self.plan.order;
         let device = |target: &Target| match target {
             Target::Device(_) => self.objects(*target).into_iter().next(),
-            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) | Target::Relation(_) => None,
+            Target::Cable(_)
+            | Target::Cables(_)
+            | Target::Exit(_)
+            | Target::Relation(_)
+            | Target::Area(_)
+            | Target::Note(_) => None,
         };
         if forward {
             order[place + 1..].iter().find_map(device)
@@ -295,6 +326,14 @@ impl Session {
     fn spoken(&self, id: &ObjectId, chosen: bool) -> Option<String> {
         if let Some(device) = self.sheet.device(id) {
             return Some(texts::spoken_device(device, chosen));
+        }
+        if let Some(area) = self.area(id) {
+            let devices = self.sheet.devices().iter();
+            let held = devices.filter(|device| area.holds(device.position)).count();
+            return Some(area_texts::spoken(area, held, chosen));
+        }
+        if let Some(note) = self.note(id) {
+            return Some(self.spoken_note(note, chosen));
         }
         if let Some(Target::Exit(rank)) = self.target_of(id) {
             return self.spoken_exit(rank, chosen);
@@ -343,9 +382,17 @@ impl Session {
 
     /// `None` si l'objet n'est plus dans le document.
     fn spot(&self, target: Target) -> Option<Spot> {
+        self.spot_among(target, &HashMap::new())
+    }
+
+    /// La même chose. `held` : ce que contiennent les zones, si c'est déjà compté.
+    fn spot_among(&self, target: Target, held: &HashMap<&ObjectId, usize>) -> Option<Spot> {
         let id = self.objects(target).into_iter().next()?;
         let chosen = self.is_selected(&id);
-        let name = self.spoken(&id, chosen)?;
+        let name = match (held.get(&id), self.area(&id)) {
+            (Some(held), Some(area)) => area_texts::spoken(area, *held, chosen),
+            _ => self.spoken(&id, chosen)?,
+        };
         Some(Spot {
             name,
             chosen,
@@ -358,6 +405,10 @@ impl Session {
     fn late_spot(&self, id: &ObjectId) -> Option<Spot> {
         let place = if let Some(device) = self.sheet.device(id) {
             self.place_of_device(device)
+        } else if let Some(area) = self.area(id) {
+            self.place_of_area(area)
+        } else if let Some(note) = self.note(id) {
+            self.place_of_note(note)?
         } else {
             let (a, b) = match self.relation(id) {
                 Some(own) => (&own.a, &own.b),
@@ -414,6 +465,11 @@ impl Session {
             }
             Target::Exit(rank) => self.place_of_exit(rank),
             Target::Relation(rank) => self.place_of_arc(rank),
+            Target::Area(rank) => {
+                let area = self.area(&shown.areas().get(rank)?.id)?;
+                Some(self.place_of_area(area))
+            }
+            Target::Note(rank) => self.place_of_note(self.note(&shown.notes().get(rank)?.id)?),
             Target::Cables(_) => None,
         }
     }

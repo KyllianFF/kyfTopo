@@ -4,7 +4,10 @@
 //! leur résultat est reporté là où le schéma garde les places et les tracés de cette page.
 
 use crate::paste::Taken;
-use crate::{Arrange, Clip, Command, Counted, Ids, Refusal, Report, Transaction, add, delete, paste, shift};
+use crate::{
+    AreaCommand, Arrange, Clip, Command, Counted, Ids, NoteCommand, Refusal, Report, Transaction, add,
+    delete, paste, shift,
+};
 use kyf_model::{
     Area, Change, Course, Device, Document, Landing, Link, MAX_PAGE_NAME, Note, ObjectId, Page, Patch,
     Position, Presence, Relation, Trace, one_line, shorten,
@@ -118,9 +121,10 @@ pub fn plan_on(
         }
         Command::Duplicate { objects } => {
             let own = placed(document, sheet, objects)?;
+            let count = own.iter().filter(|id| document.rank(id).is_some()).count();
             add::room(
                 document,
-                &[(Counted::Devices, own.len()), (Counted::Presences, own.len())],
+                &[(Counted::Devices, count), (Counted::Presences, count)],
             )?;
             let own: Vec<ObjectId> = own.into_iter().cloned().collect();
             let Some(clip) = Clip::copy(sheet, &own)? else {
@@ -130,21 +134,53 @@ pub fn plan_on(
             Ok(arrived(here, paste::plan(document, &clip, by, ids)?))
         }
         Command::Paste { clip, .. } => {
-            add::room(document, &[(Counted::Presences, clip.count())])?;
+            add::room(document, &[(Counted::Presences, clip.devices().len())])?;
             Ok(arrived(here, crate::plan(document, command, ids)?))
         }
         Command::Add { .. } | Command::Attach { .. } => {
             add::room(document, &[(Counted::Presences, 1)])?;
             Ok(arrived(here, crate::plan(document, command, ids)?))
         }
-        Command::Connect { .. } | Command::Relate { .. } => {
-            Ok(arrived(here, crate::plan(document, command, ids)?))
-        }
+        Command::Areas(AreaCommand::Add { .. })
+        | Command::Notes(NoteCommand::Add { .. })
+        | Command::Connect { .. }
+        | Command::Relate { .. } => Ok(arrived(here, crate::plan(document, command, ids)?)),
         Command::Delete { objects } => {
             let chosen = crate::chosen(document, objects)?;
             Ok(leave(document, page, &chosen))
         }
-        _ => crate::plan(document, command, ids),
+        // Ceux-ci changent ce qui est déjà là, où qu'il soit. Écrits un par un : une commande neuve ne compile pas sans dire où elle va.
+        Command::Areas(AreaCommand::Place { .. } | AreaCommand::Set { .. } | AreaCommand::Rename { .. })
+        | Command::Notes(NoteCommand::Write { .. } | NoteCommand::Place { .. } | NoteCommand::Kind { .. })
+        | Command::Rename { .. }
+        | Command::SetRelation { .. }
+        | Command::Reconnect { .. }
+        | Command::ChangePort { .. }
+        | Command::SetLink { .. }
+        | Command::SetDevice { .. }
+        | Command::SetDetail { .. }
+        | Command::SetAddress { .. }
+        | Command::MoveAddress { .. }
+        | Command::RenamePort { .. }
+        | Command::SetPorts { .. }
+        | Command::AddPort { .. }
+        | Command::RemovePort { .. }
+        | Command::DeclareVlan { .. }
+        | Command::DeclareVlans { .. }
+        | Command::SetVlan { .. }
+        | Command::RemoveVlan { .. }
+        | Command::SetLinkVlans { .. }
+        | Command::Bundle { .. }
+        | Command::RenameBundle { .. }
+        | Command::SetMembers { .. }
+        | Command::SetLacp { .. }
+        | Command::Unbundle { .. }
+        | Command::SetView(_)
+        // Celle-ci dit elle-même sa page.
+        | Command::Place { .. }
+        | Command::SetVoice { .. }
+        | Command::SetIgnored(_)
+        | Command::Pages(_) => crate::plan(document, command, ids),
     }
 }
 
@@ -200,14 +236,16 @@ fn known(document: &Document, page: usize) -> Result<(), Refusal> {
     }
 }
 
-/// Les équipements choisis qui sont sur cette page : eux seuls y ont une place. Un câble peut en sortir.
+/// Ce qui est choisi et qui a sa place sur cette page : équipements, zones et notes. Un câble peut en sortir.
 fn placed<'a>(
     document: &Document,
     sheet: &Document,
     objects: &'a [ObjectId],
 ) -> Result<HashSet<&'a ObjectId>, Refusal> {
     let mut chosen = crate::chosen(document, objects)?;
-    chosen.retain(|id| sheet.rank(id).is_some());
+    let areas = sheet.areas().iter().map(|area| &area.id);
+    let drawn: HashSet<&ObjectId> = areas.chain(sheet.notes().iter().map(|note| &note.id)).collect();
+    chosen.retain(|id| sheet.rank(id).is_some() || drawn.contains(id));
     Ok(chosen)
 }
 
@@ -413,6 +451,30 @@ fn lifted(document: &Document, page: usize, moved: &Transaction) -> Transaction 
             course.waypoints.clone_from(&here.waypoints);
         }
     }
+    // Une zone ou une note n'est que sur une page : sa place ici est la seule qu'elle ait.
+    let areas = moved
+        .patch
+        .areas
+        .iter()
+        .filter_map(|change| change.after.as_ref());
+    let areas: HashMap<&ObjectId, Position> = areas.map(|(_, here)| (&here.id, here.position)).collect();
+    for (rank, area) in document.areas().iter().enumerate().filter(|_| !areas.is_empty()) {
+        if let Some(position) = areas.get(&area.id) {
+            entry(&mut edit.areas, rank, area).position = *position;
+        }
+    }
+    let notes = moved
+        .patch
+        .notes
+        .iter()
+        .filter_map(|change| change.after.as_ref());
+    let notes: HashMap<&ObjectId, &Note> = notes.map(|(_, here)| (&here.id, here)).collect();
+    for (rank, note) in document.notes().iter().enumerate().filter(|_| !notes.is_empty()) {
+        if let Some(here) = notes.get(&note.id) {
+            let after = entry(&mut edit.notes, rank, note);
+            (after.position, after.tip) = (here.position, here.tip);
+        }
+    }
     Transaction {
         patch: edit.finish(),
         report: moved.report.clone(),
@@ -534,10 +596,11 @@ fn leave(document: &Document, page: usize, chosen: &HashSet<&ObjectId>) -> Trans
             gone.insert(&device.id);
         }
     }
-    // Ce qui n'est pas un équipement est un câble, ou une relation.
+    // Ce qui n'est pas un équipement est un câble, une relation, une zone ou une note.
     gone.extend(chosen.iter().copied().filter(|id| document.rank(id).is_none()));
     let mut done = delete::plan(document, &gone);
     add_to(&mut done.patch.devices, devices);
+    locked.append(&mut done.report.locked);
     done.report.locked = locked;
     rest.sort_unstable();
     let is_alone = left.len() == 1;

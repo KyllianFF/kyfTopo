@@ -37,9 +37,13 @@ Les adresses se lisent en premier, puis les noms les plus rares ; « et 4 autres
 
 **Ce que l'on ne masque pas se dit toujours.** Dès qu'une case est cochée, une phrase sous les cases cite le titre, le nom du fichier, et les noms de ports, d'agrégats, de VLAN ou de types inconnus. Elle ne cite que ce que ce format écrit et que ce schéma contient. Le titre n'est pas remplacé d'office : lui seul dit de quel plan il s'agit. Sa place est gardée avant de cocher, pour que rien ne bouge sous la souris. Tant que tout tient, rien ne défile non plus : l'aperçu cède la place qu'il faut.
 
+**Un fichier masqué n'a aucun point ignoré de la Revue, et le dit.** L'empreinte d'une adresse la rendrait à qui les essaierait toutes. La règle d'une version plus récente est un texte que l'on ne sait pas lire : la couper pourrait laisser une valeur, la garder aussi.
+
 Ce qui reste en clair sans être annoncé :
 
-- une adresse écrite en un seul nombre, décimal ou hexadécimal ; une adresse MAC ;
+- une adresse IP écrite en un seul nombre, décimal ou hexadécimal ;
+- une adresse MAC de douze chiffres sans séparateur, ou en deux moitiés, sauf si le schéma l'a, si « MAC » ou un autre indice la désigne (décision 28), ou si elle commence comme celles d'un fabricant courant : c'est peut-être un numéro de client ; de même, un mot comme « façade » suivi de chiffres ;
+- une adresse MAC aux séparateurs rares (« 3c/5a/b4/9f/e1/7d », « [3c][5a]… », « 3c, 5a, b4… »), ou coupée au milieu d'un groupe écrit d'un seul tenant ;
 - trois nombres comme « 1.2.3 » ou « 8.8.8 », pris pour une version, sauf s'ils commencent par 20 ou plus, par un réseau privé, ou comme une adresse du schéma ;
 - le milieu ou la fin d'une adresse (« 0.99 », « :db8:77 »), des nombres séparés par quatre signes ou plus, une IPv6 sans aucun séparateur ;
 - un mot de quatre lettres ou moins collé à un autre sans majuscule (« paie » pour « srvpaie »), ou suivi d'un « s » ;
@@ -59,7 +63,7 @@ La lecture a été complétée pour cela : débit et VLAN de chaque bout, port h
 
 Un câble dont l'autre bout est ailleurs devient un renvoi : un trait et un cadre « vers SW-3, Étage 1 », avec le nom entier. Le cadre porte un lien de page (`data:page/id,page-2`), la forme que draw.io écrit lui-même. Vers une page non cochée, le texte reste sans lien. Notre lecture reconnaît ces décors et ne les prend pas pour des équipements.
 
-**Une page non cochée ne laisse rien.** Rien de ce qui ne vient que d'elle n'entre dans le fichier : ni ses équipements, ni ses VLAN, même déclarés pour tout le schéma, ni leurs numéros sur l'étiquette d'un câble, ni ce que l'on compte ou dit perdu. Le schéma est réduit une fois, dans `kyf_app::exporting::apart`, avant d'être écrit : la même règle vaut pour draw.io, Visio et le PDF, et pour une image, qui n'a que la page regardée. Un VLAN dont aucune page ne se sert reste : il est à tout le schéma. Une image et un PDF gardent aussi le numéro du VLAN que l'on suit : on l'a demandé.
+**Une page non cochée ne laisse rien.** Rien de ce qui ne vient que d'elle n'entre dans le fichier : ni ses équipements, ni ses zones (nom, sorte, couleur), ni ses VLAN, même déclarés pour tout le schéma, ni leurs numéros sur l'étiquette d'un câble, ni ce que l'on compte ou dit perdu. Le schéma est réduit une fois, dans `kyf_app::exporting::apart`, avant d'être écrit : la même règle vaut pour draw.io, Visio et le PDF, et pour une image, qui n'a que la page regardée. Un VLAN dont aucune page ne se sert reste : il est à tout le schéma. Une image et un PDF gardent aussi le numéro du VLAN que l'on suit : on l'a demandé.
 
 **Une seule exception** : un renvoi vers une page non cochée garde le nom de l'équipement d'en face et celui de sa page. La page cochée les montre à l'écran ; sans eux, le câble n'irait nulle part. L'avertissement le dit en premier, une fois, avec leur nombre : « 2 renvois nomment des pages non cochées ». « Masquer les noms » les remplace tous les deux, la page par « Page 3 ».
 

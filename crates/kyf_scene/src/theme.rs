@@ -4,6 +4,10 @@ use crate::Token;
 
 /// Part de sa couleur dans le fond d'une étiquette.
 const TINT: f64 = 0.2;
+/// Part de sa couleur dans le fond d'une zone.
+pub const WASH: f64 = 0.07;
+/// Part de sa couleur dans le titre d'une zone ; le reste est celle du texte.
+const TITLE: f64 = 0.75;
 
 /// Une couleur opaque : rouge, vert, bleu.
 pub type Rgb = [u8; 3];
@@ -25,6 +29,9 @@ impl Theme {
     pub const fn color(self, token: Token) -> Rgb {
         let (light, dark) = match token {
             Token::Plan => (0xff_ff_ff, 0x23_23_23),
+            Token::Surface => (0xf0_f0_f0, 0x30_30_30),
+            Token::Border => (0x6b_6b_6b, 0xa3_a3_a3),
+            Token::Notice => (0xf0_e2_cc, 0x44_35_22),
             Token::Grid => (0xf2_f2_f2, 0x2a_2a_2a),
             Token::Text => (0x1a_1a_1a, 0xf0_f0_f0),
             Token::Second | Token::Copper | Token::Radio | Token::Console | Token::VlanGray => {
@@ -47,11 +54,12 @@ impl Theme {
             Self::Dark => dark,
             Self::Contrast => match token {
                 // Le quadrillage ne se voit pas.
-                Token::Plan | Token::Grid => 0x00_00_00,
+                Token::Plan | Token::Grid | Token::Surface | Token::Notice => 0x00_00_00,
                 Token::Selection => 0xff_7a_d1,
                 Token::Warning => 0xff_e0_66,
                 Token::Alert => 0xff_a8_a0,
                 Token::Text
+                | Token::Border
                 | Token::Second
                 | Token::Copper
                 | Token::Radio
@@ -71,11 +79,35 @@ impl Theme {
         if self == Self::Contrast {
             return plan;
         }
-        std::array::from_fn(|rank| {
-            let (plan, color) = (f64::from(plan[rank]), f64::from(color[rank]));
-            (plan + (color - plan) * TINT).round() as u8
-        })
+        mix(plan, color, TINT)
     }
+
+    /// Ce que voit l'œil là où ces zones se recouvrent, de la plus grande à la plus petite. En contraste élevé, elles n'ont pas de fond.
+    pub fn washed(self, tokens: &[Token]) -> Rgb {
+        let plan = self.color(Token::Plan);
+        if self == Self::Contrast {
+            return plan;
+        }
+        let over = |back, token: &Token| mix(back, self.color(*token), WASH);
+        tokens.iter().fold(plan, over)
+    }
+
+    /// Le titre d'une zone de cette couleur. En contraste élevé, celle du texte.
+    pub fn title(self, token: Token) -> Rgb {
+        let text = self.color(Token::Text);
+        if self == Self::Contrast {
+            return text;
+        }
+        mix(text, self.color(token), TITLE)
+    }
+}
+
+/// `from`, avec cette part de `to`.
+fn mix(from: Rgb, to: Rgb, share: f64) -> Rgb {
+    std::array::from_fn(|rank| {
+        let (from, to) = (f64::from(from[rank]), f64::from(to[rank]));
+        (from + (to - from) * share).round() as u8
+    })
 }
 
 /// Le contraste entre deux couleurs, de 1 à 21 (calcul du WCAG 2).
@@ -119,11 +151,26 @@ mod tests {
             ]) {
                 assert!(contrast(theme.color(token), plan) >= 3.0, "{theme:?} {token:?}");
             }
+            for (ground, line) in [
+                (Token::Surface, Token::Border),
+                (Token::Notice, Token::Warning),
+                (Token::Plan, Token::Second),
+            ] {
+                let [ground, line] = [ground, line].map(|token| theme.color(token));
+                assert!(contrast(theme.color(Token::Text), ground) >= 7.0, "{theme:?}");
+                assert!(contrast(line, ground) >= 3.0, "{theme:?}");
+                assert!(contrast(line, plan) >= 3.0, "{theme:?}");
+            }
             for token in Token::VLANS {
                 let back = theme.tint(token);
                 let ink = theme.color(Token::Text);
                 assert!(contrast(ink, back) >= 7.0, "{theme:?} {token:?}");
                 assert_eq!(back == plan, theme == Theme::Contrast, "{theme:?} {token:?}");
+                // Le titre d'une zone, même dans deux autres.
+                for tokens in [&[][..], &[token], &[token, token, token]] {
+                    let back = theme.washed(tokens);
+                    assert!(contrast(theme.title(token), back) >= 4.5, "{theme:?} {token:?}");
+                }
             }
         }
     }

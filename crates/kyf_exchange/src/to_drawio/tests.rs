@@ -10,6 +10,8 @@ use kyf_model::{
 use kyf_scene::Point;
 use std::collections::{HashMap, HashSet};
 
+pub(crate) mod areas;
+pub(crate) mod notes;
 pub(crate) mod plan;
 pub(crate) mod random;
 pub(crate) mod relations;
@@ -451,7 +453,15 @@ pub(crate) fn check_read(
             continue;
         }
         let is_odd = note.reason == drawio::Reason::CableText && note.count == odd;
-        assert!(is_odd || sure.contains(&note.reason), "{name} : {note:?}");
+        // Une zone ne se relit pas encore de draw.io ni de Visio : chacune se dit.
+        let is_zone = note.reason == drawio::Reason::Zone && note.count == document.areas().len();
+        // Un texte ou une note non plus.
+        let notes = document.notes().iter().filter(|own| kyf_layout::is_drawn(own));
+        let is_text = note.reason == drawio::Reason::FreeText && note.count == notes.count();
+        assert!(
+            is_odd || is_zone || is_text || sure.contains(&note.reason),
+            "{name} : {note:?}"
+        );
     }
     assert_eq!(shown.devices, before.devices.len());
     assert_eq!(shown.links, before.links.len());
@@ -485,9 +495,14 @@ fn check_diagram(name: &str, diagram: roxmltree::Node) {
     let mut ends = Vec::new();
     for (rank, node) in root.children().filter(roxmltree::Node::is_element).enumerate() {
         let (id, cell) = if node.has_tag_name("mxCell") {
-            // Le calque des relations, s'il y en a, vient avant celui du reste.
+            // Le calque des relations, s'il y en a, vient avant celui du reste ; celui des zones, avant lui.
             let id = node.attribute("id").unwrap();
-            let is_first = rank < 2 || known.contains_key("relations") && id == "1";
+            let layers = ["0", "zones", "relations", "1"];
+            let at = |own: &str| layers.iter().position(|layer| *layer == own);
+            let is_first = at(id).is_some()
+                && known
+                    .keys()
+                    .all(|known| at(known) < at(id) || at(known).is_none());
             assert!(is_first, "seuls la racine et les calques n'ont pas de données");
             (id, node)
         } else {

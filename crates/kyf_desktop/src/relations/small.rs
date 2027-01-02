@@ -2,7 +2,7 @@
 
 use super::{KIND, TURN, UNKNOWN, kinds};
 use crate::cables::walk;
-use crate::properties::related::{ROW, rows};
+use crate::properties::related::{ROW, Rows, rows};
 use crate::theme::{Palette, TEXT, regular, shadow, strong};
 use crate::widgets::{
     Button, Field, GAP, Glyph, HEIGHT, ISLAND_PAD, Look, bound, enter_field, panel_frame, scroll_edge,
@@ -16,7 +16,7 @@ use kyf_app::RelationSetting;
 use kyf_app::details::Field as Entry;
 use kyf_app::files::Work;
 use kyf_app::model::{ObjectId, Relation, one_line};
-use kyf_app::relations::listing::{self, Held, becomes};
+use kyf_app::relations::listing;
 use kyf_app::relations::{self, word_of};
 use kyf_app::session::{Beside, Session};
 
@@ -83,6 +83,8 @@ impl Draft {
 pub struct RelationBar {
     near: Beside,
     draft: Option<Draft>,
+    /// Les lignes de la liste.
+    list: Rows,
     /// Où s'arrête le clavier dans la liste.
     row: usize,
     /// Ce qui s'y touche, à la dernière image.
@@ -181,7 +183,7 @@ impl RelationBar {
             ..
         } = *around;
         let is_newer = session.has_newer_kind(&own.id);
-        let word = word_of(own.kind, &own.name).filter(|_| !is_newer);
+        let word = word_of(own.kind).filter(|_| !is_newer);
         let shown = word.map_or(UNKNOWN, |word| word.text);
         let name = format!("{KIND} : {shown}");
         let kind = || {
@@ -241,7 +243,7 @@ impl RelationBar {
                     end(ui, 0);
                     let button = kind().show(ui, palette);
                     let picked = kinds(&button, palette, word);
-                    changes.extend(picked.map(|word| set(becomes(own, word))));
+                    changes.extend(picked.map(|word| set(RelationSetting::Kind(word.kind))));
                     stops.push(button);
                     end(ui, 1);
                     if has_way {
@@ -334,10 +336,8 @@ impl RelationBar {
         let Some(first) = all.first().and_then(|id| session.relation(id)) else {
             return;
         };
-        let held: Vec<Held> = listing::of_device(session, &first.a)
-            .into_iter()
-            .filter(|own| all.contains(&own.id))
-            .collect();
+        let list = self.list.among(session, all);
+        let held = &list.0;
         let title = relations::between(session.document(), first, held.len());
         let seen = held.len().min(SEEN) as f32 * ROW;
         let size = vec2(LIST, TITLE + seen) + Vec2::splat(2.0 * ISLAND_PAD);
@@ -369,7 +369,7 @@ impl RelationBar {
                     let scroll = ScrollArea::vertical().max_height(seen).min_scrolled_height(seen);
                     let shown = scroll.show(ui, |ui| {
                         ui.set_width(if held.len() > SEEN { LIST - 10.0 } else { LIST });
-                        rows(ui, palette, "petite liste", &held, (&mut self.row, &mut self.own))
+                        rows(ui, palette, "petite liste", held, (&mut self.row, &mut self.own))
                     });
                     scroll_edge(ui, palette, &shown);
                     changes.extend(shown.inner.map(|(id, by_key)| Change::Only(id, by_key)));

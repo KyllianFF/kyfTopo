@@ -14,21 +14,26 @@ fn main() {
 }
 
 #[cfg(windows)]
+#[path = "vrai_poste/releve.rs"]
+mod releve;
+#[cfg(windows)]
+#[path = "vrai_poste/temoin.rs"]
+mod temoin;
+
+#[cfg(windows)]
 mod poste {
+    use super::releve::{assert_same, comes, compare, is_allowed, notes, photo, places, reg, start};
+    use super::temoin::Witness;
     use kyf_install::{
-        Drafts, Engine, Fate, Flow, Kept, Machine, Order, Others, Package, Places, Progress, RELAY, REMOVE,
-        Refusal, Situation, Stop, SystemMachine, Version, keep_own_program, relay, stand_guard,
+        Drafts, Engine, Fate, Flow, Kept, Machine, Order, Others, Package, Progress, RELAY, REMOVE, Refusal,
+        Situation, Stop, SystemMachine, Version, keep_own_program, relay, stand_guard,
     };
     use kyf_storage::{Disk, SystemDisk};
-    use std::collections::BTreeSet;
     use std::ffi::OsString;
     use std::io::Read;
-    use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::process::Command;
 
-    const NO_WINDOW: u32 = 0x0800_0000;
     /// Ce qui se lance à la demande de l'essai.
     const WAIT: &str = "attend";
     const LEAVE: &str = "retire";
@@ -78,17 +83,8 @@ mod poste {
         }
     }
 
-    fn is_allowed() -> bool {
-        let is = |name: &str, value: &str| std::env::var(name).is_ok_and(|found| found == value);
-        is("GITHUB_ACTIONS", "true") && is("KYFTOPO_INSTALLE", "1")
-    }
-
-    fn engine() -> Engine<'static, SystemDisk, SystemMachine> {
-        Engine::new(&SystemDisk, &SystemMachine)
-    }
-
-    fn places() -> Places {
-        SystemMachine.places().unwrap()
+    fn engine() -> Engine<'static, SystemDisk, Witness> {
+        Engine::new(&SystemDisk, &Witness)
     }
 
     /// Cet essai sert de programme et de désinstallateur.
@@ -130,95 +126,12 @@ mod poste {
         Ok(done.before)
     }
 
-    fn reg(words: &[&str]) -> String {
-        let out = Command::new(places().windows.join(r"System32\reg.exe"))
-            .args(words)
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    }
-
-    /// Chaque valeur du registre où un installateur pourrait écrire, avec sa clé devant, et chaque fichier des dossiers touchés.
-    fn photo() -> BTreeSet<String> {
-        let mut all = BTreeSet::new();
-        for root in [
-            r"HKCU\Software\Classes",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts",
-            r"HKCU\Environment",
-            r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall",
-            r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run",
-            r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-        ] {
-            let mut key = String::new();
-            for line in reg(&["query", root, "/s"])
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-            {
-                if line.starts_with("HKEY_") {
-                    key = line.to_owned();
-                    all.insert(key.clone());
-                } else {
-                    all.insert(format!("{key} :: {}", line.trim()));
-                }
-            }
-        }
-        // Ce que l'Explorateur note pour lui-même pendant l'essai.
-        all.retain(|line| !line.contains(r"\Local Settings"));
-        let places = places();
-        for folder in [
-            &places.start_menu,
-            &places.desktop,
-            &places.local_data.join("Programs"),
-            &places.local_data.join(r"Programs\kyfTopo"),
-        ] {
-            for entry in std::fs::read_dir(folder).into_iter().flatten() {
-                let path = entry.unwrap().path();
-                let size = path
-                    .metadata()
-                    .map_or(0, |found| if found.is_file() { found.len() } else { 0 });
-                all.insert(format!("{} ({size})", path.display()));
-            }
-        }
-        all
-    }
-
-    #[track_caller]
-    fn assert_same(found: &BTreeSet<String>, expected: &BTreeSet<String>) {
-        let more: Vec<_> = found.difference(expected).collect();
-        let less: Vec<_> = expected.difference(found).collect();
-        assert!(
-            more.is_empty() && less.is_empty(),
-            "en plus : {more:#?}\nen moins : {less:#?}"
-        );
-    }
-
-    fn start(program: &Path, words: &[&str]) -> Child {
-        Command::new(program)
-            .args(words)
-            .stdin(Stdio::piped())
-            .creation_flags(NO_WINDOW)
-            .spawn()
-            .unwrap()
-    }
-
-    fn comes(mut is_true: impl FnMut() -> bool) -> bool {
-        let start = Instant::now();
-        while !is_true() {
-            if start.elapsed() > Duration::from_secs(30) {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        true
-    }
-
     /// Le désinstallateur installé, lancé comme le fait Windows. Il s'efface lui-même, et sa copie aussi.
     fn leave(folder: &Path) -> String {
         let said = std::env::temp_dir().join("kyftopo-retrait.txt");
-        let _ = std::fs::remove_file(&said);
+        for path in [&said, &notes()] {
+            let _ = std::fs::remove_file(path);
+        }
         let mut uninstaller = start(&folder.join("desinstaller.exe"), &[LEAVE, said.to_str().unwrap()]);
         assert!(uninstaller.wait().unwrap().success());
         assert!(comes(
@@ -378,18 +291,16 @@ mod poste {
         assert_eq!(leave(&folder), r#"Ok("[]")"#);
         // Rien de plus qu'avant. Une clé vide qui contenait les nôtres a pu partir avec elles.
         let after = photo();
-        assert_eq!(
-            after.difference(&before).collect::<Vec<_>>(),
-            Vec::<&String>::new()
-        );
-        let less: Vec<_> = before.difference(&after).collect();
+        let gap = compare(&after, &before);
+        assert!(gap.more.is_empty(), "{gap}");
+        let less = gap.less;
         assert!(
             less.iter()
                 .all(|line| line.starts_with("HKEY_") && !line.contains(" :: ")),
             "{less:#?}"
         );
         for key in less {
-            reg(&["add", key, "/f"]);
+            reg(&["add", &key, "/f"]);
         }
         assert_same(&photo(), &before);
         install(&new).unwrap();

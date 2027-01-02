@@ -1,5 +1,6 @@
 //! Les phrases d'un schéma de plusieurs pages.
 
+use crate::area_texts;
 use crate::plan::Version;
 use crate::relations;
 use crate::texts::{Notice, count, named, removed};
@@ -126,24 +127,30 @@ pub(crate) fn left(report: &Report, paged: &Paged, now: Version) -> Option<Notic
             )
         }
     };
-    if report.devices.is_empty()
-        && let Some(gone) = relations::leaving(report)
-    {
-        let leave = if report.links.len() + report.relations.len() == 1 {
-            "quitte"
-        } else {
-            "quittent"
-        };
-        notice.text += &format!(" {gone} {leave} le schéma.");
-    }
+    notice.text += &alone(report);
+    notice.text += &area_texts::also(report);
     add_locked(&mut notice, report, now);
     Some(notice)
+}
+
+/// Les câbles et les relations qui partent sans qu'aucun équipement ne parte : « 1 câble et 2 relations quittent le schéma. ».
+fn alone(report: &Report) -> String {
+    let Some(gone) = relations::leaving(report).filter(|_| report.devices.is_empty()) else {
+        return String::new();
+    };
+    let leave = if report.links.len() + report.relations.len() == 1 {
+        "quitte"
+    } else {
+        "quittent"
+    };
+    format!(" {gone} {leave} le schéma.")
 }
 
 /// Ceux qui restent parce qu'ils sont verrouillés.
 fn add_locked(notice: &mut Notice, report: &Report, now: Version) {
     let locked = Report {
         locked: report.locked.clone(),
+        locked_areas: report.locked_areas,
         ..Report::default()
     };
     if let Some(locked) = removed(&locked, now) {
@@ -179,6 +186,7 @@ pub fn page_removed(report: &Report, now: Version) -> Option<Notice> {
             },
         );
     }
+    text += &alone(report);
     Some(Notice {
         before: "Page ",
         ..undone(Some(&paged.page), text, now, true)
@@ -194,6 +202,7 @@ pub fn erased(report: &Report, now: Version) -> Option<Notice> {
     };
     let with = relations::with(report);
     let mut notice = undone(name, format!("{devices} du schéma{with}."), now, true);
+    notice.text += &area_texts::also(report);
     add_locked(&mut notice, report, now);
     Some(notice)
 }

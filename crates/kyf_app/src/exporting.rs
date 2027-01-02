@@ -418,7 +418,14 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                 let has_images = original.notes().iter().any(|note| note.image.is_some());
                 (
                     bytes,
-                    texts::kept(is_masked, has_more, hides, has_images, whole.page_count()),
+                    texts::kept(
+                        is_masked,
+                        has_more,
+                        hides,
+                        has_images,
+                        !original.ignored().is_empty(),
+                        whole.page_count(),
+                    ),
                 )
             }
         }
@@ -437,8 +444,8 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                 }
                 let is_whole =
                     is_field && wish.hidden.addresses || place == Place::DeviceName && wish.hidden.names;
-                if place == Place::RelationName {
-                    mask.relation(text);
+                if matches!(place, Place::AreaName | Place::NoteText | Place::RelationName) {
+                    mask.replacing(|own| own.text(text));
                 } else if !is_whole {
                     mask.text(text);
                 }

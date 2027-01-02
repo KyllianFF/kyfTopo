@@ -72,6 +72,9 @@ pub fn side(size: DeviceSize) -> f64 {
 const WIDEST: f64 = 56.0 * 52.0 / 38.0;
 
 pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>, how: Arrange) -> Result<Transaction, Refusal> {
+    if let Some(done) = crate::areas::arrange(document, chosen, how)? {
+        return Ok(done);
+    }
     let devices = document.devices().iter().enumerate();
     let devices: Vec<Chosen<'_>> = devices
         .filter(|(_, device)| chosen.contains(&device.id))

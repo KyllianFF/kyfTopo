@@ -64,3 +64,32 @@ fn le_trait_ne_grossit_pas_et_le_mot_s_efface_de_loin() {
         assert_eq!(svg.contains("utilise"), has_word, "{zoom}");
     }
 }
+
+/// Une zone passe dessous, un câble dessus : un arc reste lisible au milieu d'une zone.
+#[test]
+fn un_arc_passe_sur_une_zone() {
+    use kyf_scene::area::AreaFrame;
+    let rect = Rect::from_points(Point::new(5.0, 5.0), Point::new(395.0, 195.0));
+    let token = Token::VlanViolet;
+    let zone = item(Shape::Area(AreaFrame {
+        rect,
+        rounded: false,
+        token,
+    }));
+    for items in [vec![zone.clone()], vec![zone, line(Token::Fiber, 60.0, 6.0)]] {
+        let scene = Scene {
+            items,
+            relations: vec![arc(Some("utilise"))],
+        };
+        let svg = to_svg(&scene, &view(1.0), SIZE, Theme::Light);
+        let at = |text: &str| svg.find(text).unwrap_or_else(|| panic!("{text} : {svg}"));
+        let (area, dashes) = (
+            at(&Color(Theme::Light.color(token)).to_string()),
+            at("stroke-dasharray=\"4 4\""),
+        );
+        assert!(area < dashes && dashes < at("utilise"));
+        if let Some(cable) = svg.find(&Color(Theme::Light.color(Token::Fiber)).to_string()) {
+            assert!(dashes < cable);
+        }
+    }
+}

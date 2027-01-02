@@ -97,7 +97,7 @@ impl Properties {
             _ => None,
         };
         let chosen = self.chosen(see, &target.links).or_else(|| {
-            let shown = Shown::of(see.session, &target.relations)?;
+            let shown = Shown::of(see.session, &target.relations, &mut self.related.several)?;
             Some(Chosen::Relation(shown))
         });
         let title = match (&single, &chosen) {
@@ -165,8 +165,8 @@ impl Properties {
                             Chosen::Relation(Shown::One { own, is_newer, .. }) => {
                                 own_ui.relation(ui, see, (own, *is_newer), &mut asks);
                             }
-                            Chosen::Relation(Shown::Several { all, .. }) => {
-                                own_ui.relations_shown(ui, see, all, &mut asks);
+                            Chosen::Relation(Shown::Several(list)) => {
+                                own_ui.relations_shown(ui, see, &list.0, &mut asks);
                             }
                         });
                     }

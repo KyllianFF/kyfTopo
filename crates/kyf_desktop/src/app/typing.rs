@@ -22,7 +22,7 @@ impl App {
     pub(super) fn place_drawer(&mut self, ui: &Ui, whole: &Bars) -> Option<Typed> {
         let hands = Hands {
             is_busy: self.tools.is_busy(),
-            carries: self.tools.placing().is_some() || self.has_line() || self.catalog.is_open(),
+            carries: self.has_hands() || self.catalog.is_open(),
         };
         let before = self.side_room();
         let (work, session) = (self.open.shown(), self.open.session());
@@ -110,7 +110,7 @@ impl App {
         {
             return true;
         }
-        let is_typing = self.properties.is_typing() || self.rename.is_typing();
+        let is_typing = self.properties.is_typing() || self.rename.is_typing() || self.writing.is_typing();
         let before = self.session().version();
         self.keep_typing(ctx);
         std::mem::take(&mut self.gives_up) || is_typing && self.session().version() == before
@@ -121,13 +121,11 @@ impl App {
         if self.review.is_open() || self.vlans.is_open() || self.all_relations.is_open() {
             return;
         }
-        let is_writing = self.rename.is_open() || self.insert.is_open() || self.meter.running();
+        let is_writing =
+            self.rename.is_open() || self.writing.is_open() || self.insert.is_open() || self.meter.running();
         let click = Click {
             pressed: self.canvas.pressed,
-            holds: self.tools.tool() != Tool::Select
-                || self.tools.placing().is_some()
-                || self.has_line()
-                || is_writing,
+            holds: self.tools.tool() != Tool::Select || self.has_hands() || is_writing,
             moves: self.session().dragged().is_some() || self.tools.frame().is_some(),
             is_busy: self.tools.is_busy(),
             before,
@@ -328,8 +326,10 @@ impl App {
     /// change de schéma, l'enregistre ou le ferme. Un nom refusé laisse l'ancien.
     pub(super) fn keep_typing(&mut self, ctx: &Context) {
         if let Some(Named { device, name, .. }) = self.rename.leave(ctx, usize::MAX) {
-            let _ = self.session_mut().play(&Command::Rename { device, name });
+            let command = self.naming_of(&device, name);
+            let _ = self.session_mut().play(&command);
         }
+        self.keep_note(ctx);
         self.keep_page_name(ctx);
         self.keep_relation_name(ctx);
         self.keep_field(ctx);

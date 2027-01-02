@@ -37,6 +37,10 @@ pub enum RelationKind {
     Management,
     /// Une authentification.
     Authentication,
+    /// Le premier garde une copie de ses données sur le second.
+    Backup,
+    /// Le premier regarde si le second marche.
+    Monitoring,
 }
 
 impl RelationKind {
@@ -55,7 +59,9 @@ impl RelationKind {
             | Self::Volume
             | Self::DataFlow
             | Self::Management
-            | Self::Authentication => false,
+            | Self::Authentication
+            | Self::Backup
+            | Self::Monitoring => false,
         }
     }
 }

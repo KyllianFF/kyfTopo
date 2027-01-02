@@ -5,7 +5,7 @@ use super::cable::{link, section};
 use super::panel::{PICTURE, ROWS, Row, See, UNDER_LABEL};
 use super::pieces::{Note, Tone, label};
 use super::ports::part;
-use super::related::rows;
+use super::related::{Listed, Rows, rows};
 use super::{Ask, Enter, Entry, Properties, entry_id};
 use crate::canvas::relations::sample;
 use crate::drawings::Drawings;
@@ -14,11 +14,12 @@ use crate::theme::{Palette, TEXT, regular};
 use crate::widgets::{Button, Field, Glyph, Look, SMALL_HEIGHT, clip_node};
 use eframe::egui::{Id, Pos2, Rect, Ui, pos2, vec2};
 use kyf_app::model::{ObjectId, Relation, one_line};
-use kyf_app::relations::listing::{self, Held, becomes};
+use kyf_app::relations::listing::{self, Held};
 use kyf_app::relations::{self, word_of};
 use kyf_app::session::Session;
 use kyf_app::shortcuts::Action;
 use kyf_app::{Command, RelationSetting};
+use std::sync::Arc;
 
 /// Le titre, et la liste « ··· ».
 const NAME: &str = "Relation";
@@ -37,15 +38,12 @@ pub(super) enum Shown {
         says: String,
         is_newer: bool,
     },
-    Several {
-        all: Vec<Held>,
-        under: String,
-    },
+    Several(Arc<Listed>),
 }
 
 impl Shown {
     /// `None` : elles ne sont plus dans le schéma.
-    pub(super) fn of(session: &Session, ids: &[ObjectId]) -> Option<Self> {
+    pub(super) fn of(session: &Session, ids: &[ObjectId], several: &mut Rows) -> Option<Self> {
         if let [only] = ids {
             let own = session.relation(only)?;
             return Some(Self::One {
@@ -54,21 +52,21 @@ impl Shown {
                 own: Box::new(own.clone()),
             });
         }
-        let (all, under) = listing::among(session, ids);
-        (!all.is_empty()).then_some(Self::Several { all, under })
+        let list = several.among(session, ids);
+        (!list.0.is_empty()).then_some(Self::Several(list))
     }
 
     pub(super) fn title(&self) -> String {
         match self {
             Self::One { .. } => NAME.to_owned(),
-            Self::Several { all, .. } => relations::counted(all.len()),
+            Self::Several(list) => relations::counted(list.0.len()),
         }
     }
 
     pub(super) fn under(&self) -> String {
         match self {
             Self::One { says, .. } => says.clone(),
-            Self::Several { under, .. } => under.clone(),
+            Self::Several(list) => list.1.clone(),
         }
     }
 
@@ -76,7 +74,7 @@ impl Shown {
     pub(super) fn trace(&self, ui: &Ui, palette: &Palette, at: Pos2) {
         let is_mutual = match self {
             Self::One { own, is_newer, .. } => own.kind.is_mutual() || *is_newer,
-            Self::Several { .. } => true,
+            Self::Several(_) => true,
         };
         let left = at.x + (PICTURE - crate::cables::SAMPLE.1) / 2.0;
         sample(ui.painter(), palette, pos2(left, at.y), is_mutual);
@@ -114,7 +112,7 @@ impl Properties {
         if self.enters == Some(Enter::First) {
             self.enters = Some(Enter::At(end_id(&own.id, 0)));
         }
-        let word = word_of(own.kind, &own.name).filter(|_| !is_newer);
+        let word = word_of(own.kind).filter(|_| !is_newer);
         let has_way = !own.kind.is_mutual() && !is_newer;
         let set = |setting| {
             Ask::Play(Command::SetRelation {
@@ -143,7 +141,7 @@ impl Properties {
                 .opens_list();
             let button = self.button(ui, palette, (KIND, button.width(place.width())), place);
             if let Some(word) = kinds(&button, palette, word) {
-                asks.push(set(becomes(own, word)));
+                asks.push(set(RelationSetting::Kind(word.kind)));
             }
         } else {
             // Comme le nom et l'état : un champ, qui se lit et se copie.

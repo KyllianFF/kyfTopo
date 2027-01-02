@@ -93,10 +93,14 @@ impl Session {
         self.select_only(all);
     }
 
-    /// Choisit tous les équipements, sans les câbles.
+    /// Choisit tous les équipements, toutes les zones et toutes les notes, sans les câbles. Ce qui ne se dessine pas ne se choisit pas :
+    /// il s'effacerait sans que personne le voie.
     pub fn select_all(&mut self) {
-        let devices = self.sheet.devices().iter();
-        self.select_only(devices.map(|device| device.id.clone()).collect::<Vec<_>>());
+        let devices = self.sheet.devices().iter().map(|device| &device.id);
+        let areas = self.sheet.areas().iter().map(|area| &area.id);
+        let notes = self.sheet.notes().iter().map(|note| &note.id);
+        let all = devices.chain(areas).chain(notes);
+        self.select_only(all.cloned().collect::<Vec<_>>());
     }
 
     /// Les objets que désigne une cible : un équipement, un câble, ceux d'un agrégat, d'un renvoi ou ceux dont parle une étiquette, les
@@ -106,6 +110,23 @@ impl Session {
         if let Target::Device(rank) = target {
             let id = shown.devices().get(rank).map(|device| device.id.clone());
             return self.existing(id);
+        }
+        if let Target::Area(rank) = target {
+            let id = shown.areas().get(rank).map(|area| &area.id);
+            return id
+                .filter(|id| self.area(id).is_some())
+                .cloned()
+                .into_iter()
+                .collect();
+        }
+        if let Target::Note(rank) = target {
+            // Sans parcourir la page : un lecteur d'écran le demande pour chaque note, à chaque image.
+            let id = shown.notes().get(rank).map(|note| &note.id);
+            return id
+                .filter(|id| self.note(id).is_some())
+                .cloned()
+                .into_iter()
+                .collect();
         }
         if let Target::Exit(rank) = target {
             return self.existing(self.plan.leaving(rank).cloned());
@@ -136,12 +157,15 @@ impl Session {
             }
         }
         others.retain(|id| {
-            let arc = self.plan.target(id.as_str());
-            let arc = arc.filter(|target| matches!(target, Target::Relation(_)));
-            if let Some(Target::Relation(first)) = arc {
-                chosen.relations.insert(first);
-            }
-            arc.is_none()
+            let (area, note) = (self.plan.areas.get(*id), self.plan.notes.get(*id));
+            chosen.areas.extend(area);
+            chosen.notes.extend(note);
+            let arc = match self.plan.target(id.as_str()) {
+                Some(Target::Relation(first)) => Some(first),
+                _ => None,
+            };
+            chosen.relations.extend(arc);
+            area.is_none() && note.is_none() && arc.is_none()
         });
         if !others.is_empty() {
             let links = shown.links().iter().enumerate();
@@ -166,13 +190,25 @@ impl Session {
 }
 
 impl Session {
-    /// Ceux de ces objets qui touchent cette page, chacun une fois, dans l'ordre donné : ses équipements, et tout câble ou
-    /// toute relation dont un bout au moins y est.
+    /// Ceux de ces objets qui touchent cette page, chacun une fois, dans l'ordre donné : ses équipements, ses zones, ses notes dessinées, et
+    /// tout câble ou toute relation dont un bout au moins y est. Une note que rien ne montre s'effacerait sans que personne le voie.
     pub(super) fn existing(&self, ids: impl IntoIterator<Item = ObjectId>) -> Vec<ObjectId> {
         let is_here = |id: &ObjectId| self.sheet.rank(id).is_some();
         let mut seen = HashSet::new();
         let mut known: Vec<ObjectId> = ids.into_iter().filter(|id| seen.insert(id.clone())).collect();
-        seen.retain(|id| !is_here(id));
+        seen.retain(|id| !is_here(id) && self.known_area(id).is_none());
+        if !seen.is_empty() {
+            for area in self.sheet.areas() {
+                seen.remove(&area.id);
+            }
+        }
+        if !seen.is_empty() {
+            for note in self.sheet.notes() {
+                if seen.contains(&note.id) && kyf_layout::is_drawn(note) {
+                    seen.remove(&note.id);
+                }
+            }
+        }
         if !seen.is_empty() {
             for link in self.document.links() {
                 if seen.contains(&link.id) && (is_here(&link.a.device) || is_here(&link.b.device)) {

@@ -194,8 +194,14 @@ fn through(a: Point, b: Point, by: Point) -> Point {
     )
 }
 
-/// Trace les relations du document, et place leurs mots. `labels` : les textes déjà posés.
-pub(crate) fn place(document: &Document, labels: &mut Labels, texts: &Texts) -> Vec<Relation> {
+/// Trace les relations du document, et place leurs mots. `labels` : les textes déjà posés. `taken` : les notes et les titres des zones, dans
+/// le plan. Aucun mot ne s'y écrit.
+pub(crate) fn place(
+    document: &Document,
+    labels: &mut Labels,
+    texts: &Texts,
+    taken: Vec<Rect>,
+) -> Vec<Relation> {
     if document.relations().is_empty() {
         return Vec::new();
     }
@@ -215,9 +221,10 @@ pub(crate) fn place(document: &Document, labels: &mut Labels, texts: &Texts) -> 
     all.sort_by_key(|own| own.relations.first().copied());
     if texts.cables {
         board.within(MAX_WORK[1], |board| {
-            write(document, &texts.newer, &mut all, board)
+            write(document, &texts.newer, &mut all, (board, taken))
         });
     }
+    ground(labels, &mut all);
     all
 }
 
@@ -326,8 +333,20 @@ fn line(document: &Document, newer: &HashSet<ObjectId>, own: &Relation, face: Fa
     Some(written(&format!("{}{status}", head.text())))
 }
 
+/// Le fond de chaque mot est celui des zones où il est, comme un nom.
+fn ground(labels: &mut Labels, all: &mut [Relation]) {
+    for word in all.iter_mut().filter_map(|own| own.word.as_mut()) {
+        word.ground = labels.under(word);
+    }
+}
+
 /// Donne un mot à chaque arc qui a la place du sien, du plus loin au plus près : ce qui est écrit reste.
-fn write(document: &Document, newer: &HashSet<ObjectId>, all: &mut [Relation], board: &mut Board) {
+fn write(
+    document: &Document,
+    newer: &HashSet<ObjectId>,
+    all: &mut [Relation],
+    (board, taken): (&mut Board, Vec<Rect>),
+) {
     let mut waiting: Vec<(usize, Line, Line)> = all
         .iter()
         .enumerate()
@@ -342,6 +361,9 @@ fn write(document: &Document, newer: &HashSet<ObjectId>, all: &mut [Relation], b
         .map(Relation::bounds)
         .reduce(|all, one| all.union(&one));
     let Some(area) = area else { return };
+    let Some(mut taken) = Taken::new(all, taken) else {
+        return;
+    };
     // Les mots posés. Les étiquettes du plan n'en savent rien : ce que l'on survole les couvre.
     let (mut words, mut grid): (Vec<Label>, _) = (Vec::new(), Grid::new(&area, CELLS));
     for zoom in WORD_STEPS {
@@ -361,6 +383,7 @@ fn write(document: &Document, newer: &HashSet<ObjectId>, all: &mut [Relation], b
                     let word = written(at, widest, zoom);
                     let zone = word.zone(zoom);
                     if shows_around(own, &zone, zoom)
+                        && taken.is_free(&zone)
                         && !board.on_any_device(&zone, zoom)
                         && (*over || !board.on_cable(&zone, zoom))
                         && !board.on_label(&word, usize::MAX)
@@ -468,6 +491,7 @@ pub fn strengthen(
         waiting.push((rank, line));
     }
     if zoom < WORDS_FROM {
+        ground(labels, own);
         return;
     }
     labels.board_mut().within(MOST_NOW.1, |board| {
@@ -494,6 +518,7 @@ pub fn strengthen(
             }
         }
     });
+    ground(labels, own);
 }
 
 /// Vrai si l'arc se voit de chaque côté de cette zone, à ce zoom.

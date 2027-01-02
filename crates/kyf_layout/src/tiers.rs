@@ -6,15 +6,18 @@
 //! Les places ne viennent que du schéma, jamais du hasard : le même donne toujours le même. Un plan déjà rangé ne bouge plus.
 
 mod astray;
+mod blocks;
 mod flaws;
 mod graph;
 mod lanes;
 mod leaves;
+mod notes;
 mod pack;
 mod place;
 mod rows;
 mod sites;
 mod straight;
+mod zones;
 
 #[cfg(test)]
 mod tests;
@@ -30,7 +33,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use flaws::{Fault, Flaws, Written, examine, flaws};
 pub use lanes::routes;
+pub use notes::{Look, Notes, notes};
 pub use straight::{Along, straighten};
+pub use zones::{TIDY_FROM, occupied, spills};
 
 /// Le pas des places trouvées. C'est celui de la grille du plan.
 const GRID: f64 = 24.0;
@@ -101,13 +106,14 @@ struct Foot {
 }
 
 impl Foot {
-    /// Le nom est gardé là où il se pose d'abord : à droite pour un équipement réseau, et si `aside`, dessous pour les autres.
-    fn of(device: &Device, address: Option<&str>, aside: bool) -> Self {
+    /// Le nom est gardé là où il se pose d'abord : à droite pour un équipement réseau, et si `aside`, dessous pour les autres. Il prend la
+    /// place qu'il a à ce zoom.
+    fn of(device: &Device, address: Option<&str>, aside: bool, zoom: f64) -> Self {
         let kind = kyf_catalog::find_or_generic(&device.kind);
         let half = side(device.size) / 2.0;
         let width = |text: &str, face, size| match text.trim() {
             "" => 0.0,
-            text => Line::new(text, face, size, Token::Text).width() * text_size(size, NAMED_AT) / NAMED_AT,
+            text => Line::new(text, face, size, Token::Text).width() * text_size(size, zoom) / zoom,
         };
         let widths = [
             width(&device.name, Face::Strong, NAME_SIZE),
@@ -115,8 +121,9 @@ impl Foot {
         ];
         let lines = widths.iter().filter(|width| **width > 0.0).count() as f64;
         let most = widths[0].max(widths[1]);
-        let cut = f64::from(u8::from(most > WIDEST_NAME));
-        let most = most.min(WIDEST_NAME);
+        let widest = WIDEST_NAME * NAMED_AT / zoom;
+        let cut = f64::from(u8::from(most > widest));
+        let most = most.min(widest);
         if aside || (matches!(kind.category, "reseau" | "contexte") && !kind.name_below) {
             Self {
                 left: half,
@@ -250,11 +257,24 @@ pub struct Held<'a> {
     pub areas: Vec<&'a Area>,
     /// D'autres équipements.
     pub devices: HashSet<&'a ObjectId>,
+    /// Celles où plus rien ne bouge, même si un nom en sort : grandir en couvrirait une autre.
+    pub frozen: Vec<&'a Area>,
+    /// Ce qu'occupe chacun autour de son centre, tel que dessiné : voir [`occupied`]. Vide : on le devine.
+    pub rooms: &'a [Rect],
+}
+
+/// De nouvelles places.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Places {
+    /// Ceux qui bougent, et où.
+    pub devices: Vec<(ObjectId, Position)>,
+    /// Le cadre de chaque zone qui suit ce qu'elle contient, qu'il change ou non, par son rang dans [`Document::areas`].
+    pub areas: Vec<(usize, Rect)>,
 }
 
 /// Ce qu'occupe chaque équipement avec son nom et son adresse, sans signe ni renvoi. `aside` : tous les noms sont à droite. Un renvoi qui
 /// part vers le bas prend la place du nom : celui-ci va alors à droite aussi.
-fn named(document: &Document, texts: &Texts, rooms: &[exits::Room], aside: bool) -> Vec<Foot> {
+fn named(document: &Document, texts: &Texts, rooms: &[exits::Room], aside: bool, zoom: f64) -> Vec<Foot> {
     let falls: HashSet<usize> = rooms
         .iter()
         .filter(|room| room.down.is_some())
@@ -263,36 +283,58 @@ fn named(document: &Document, texts: &Texts, rooms: &[exits::Room], aside: bool)
     let address = |rank: usize| texts.addresses.get(rank).and_then(Option::as_deref);
     let devices = document.devices().iter().enumerate();
     devices
-        .map(|(rank, device)| Foot::of(device, address(rank), aside || falls.contains(&rank)))
+        .map(|(rank, device)| Foot::of(device, address(rank), aside || falls.contains(&rank), zoom))
         .collect()
 }
 
 /// Ce qui est demandé : un document d'une seule page, et ceux qui bougent.
+#[derive(Clone)]
 struct Scope<'a> {
     document: &'a Document,
     /// Vrai pour chaque équipement à ranger, verrouillé ou non. Ce que l'on laisse en place n'en est pas.
     chosen: Vec<bool>,
+    /// Vrai pour ceux dont la demande parle, même laissés en place.
+    aimed: Vec<bool>,
+    /// Vrai pour ceux qui reculent s'il faut de la place à une zone : ce que l'on range, et ce que l'on laisse en place, qui ne se dérange
+    /// que pour cela.
+    yields: Vec<bool>,
     /// Vrai si tout le schéma est rangé.
     is_whole: bool,
     feet: Vec<Foot>,
     /// Les mêmes, avec leur nom à droite.
     aside: Vec<Foot>,
+    /// Ce qu'occupera chacun autour de son centre, à peu près, au zoom où les zones se règlent. Vide s'il n'y en a pas.
+    guess: Vec<Rect>,
     /// Les zones laissées en place.
     walls: Vec<Rect>,
+    /// Voir [`Held::rooms`].
+    rooms: &'a [Rect],
+    /// Voir [`Held::frozen`].
+    frozen: Vec<&'a Area>,
 }
 
 impl<'a> Scope<'a> {
-    fn new(document: &'a Document, texts: &Texts, chosen: &[ObjectId], held: &Held) -> Self {
+    fn new(document: &'a Document, texts: &Texts, chosen: &[ObjectId], held: &Held<'a>) -> Self {
         let wanted: HashSet<&ObjectId> = chosen.iter().collect();
         let devices = document.devices().iter();
+        let aimed = devices.clone();
+        let aimed = aimed.map(|device| wanted.is_empty() || wanted.contains(&device.id));
+        let aimed: Vec<bool> = aimed.collect();
         let chosen: Vec<bool> = devices
             .clone()
-            .map(|device| {
-                (wanted.is_empty() || wanted.contains(&device.id))
+            .zip(&aimed)
+            .map(|(device, is_aimed)| {
+                *is_aimed
                     && !held.devices.contains(&device.id)
                     && !held.areas.iter().any(|area| area.holds(device.position))
             })
             .collect();
+        let yields = devices.clone().zip(&aimed).map(|(device, is_aimed)| {
+            let is_stuck = |area: &&Area| area.locked && area.holds(device.position);
+            let is_frozen = held.frozen.iter().any(|area| area.holds(device.position));
+            *is_aimed && !device.locked && !is_frozen && !held.areas.iter().any(is_stuck)
+        });
+        let yields = yields.collect();
         let walls = held.areas.iter().map(|area| {
             let (at, x, y) = (area.position, area.size.width / 2.0, area.size.height / 2.0);
             Rect {
@@ -301,8 +343,8 @@ impl<'a> Scope<'a> {
             }
         });
         let rooms = exits::rooms(document, texts);
-        let feet = |aside: bool| {
-            let mut feet = named(document, texts, &rooms, aside);
+        let feet = |aside: bool, zoom: f64| {
+            let mut feet = named(document, texts, &rooms, aside, zoom);
             for room in &rooms {
                 for zone in [&room.up, &room.down].into_iter().flatten() {
                     feet[room.device] = feet[room.device].around(&document.devices()[room.device], zone);
@@ -314,10 +356,63 @@ impl<'a> Scope<'a> {
             document,
             is_whole: chosen.iter().all(|chosen| *chosen),
             chosen,
-            feet: feet(false),
-            aside: feet(true),
+            aimed,
+            yields,
+            feet: feet(false, NAMED_AT),
+            aside: feet(true, NAMED_AT),
+            guess: if document.areas().is_empty() {
+                Vec::new()
+            } else {
+                let feet = feet(false, TIDY_FROM).into_iter();
+                feet.map(|foot| place::area(foot, Point::default(), 0.0))
+                    .collect()
+            },
             walls: walls.collect(),
+            rooms: held.rooms,
+            frozen: held.frozen.clone(),
         }
+    }
+
+    /// Ce qu'occupe celui-ci, posé là, avec ce qui s'écrit autour de lui.
+    fn room(&self, rank: usize, at: Point) -> Option<Rect> {
+        match self.rooms.get(rank) {
+            Some(room) => Some(zones::shifted(room, at.x, at.y)),
+            None => Some(place::area(*self.feet.get(rank)?, at, 0.0)),
+        }
+    }
+
+    /// Ce qu'il lui faut de libre, posé là, avec cet air autour.
+    fn area(&self, rank: usize, at: Point, air: f64) -> Rect {
+        let area = place::area(self.feet[rank], at, air);
+        match self.rooms.get(rank) {
+            Some(room) => area.union(&zones::shifted(room, at.x, at.y).expand(air)),
+            None => area,
+        }
+    }
+
+    /// Les places trouvées, et le cadre des zones qui les suivent. S'il y a des zones, tous ont une place.
+    fn placed(&self, places: &[Option<Point>]) -> Places {
+        let devices = self.moved(places);
+        if self.document.areas().is_empty() {
+            return Places {
+                devices,
+                areas: Vec::new(),
+            };
+        }
+        Places {
+            devices,
+            areas: zones::Zones::new(self).following(places),
+        }
+    }
+
+    /// Les mêmes, avec ceux qui restent où ils sont.
+    fn everywhere(&self, places: &[Option<Point>]) -> Vec<Option<Point>> {
+        let places = places.iter().enumerate();
+        let places = places.map(|(rank, place)| {
+            let own = place::point(self.device(rank).position);
+            Some(place.filter(|_| self.moves(rank)).unwrap_or(own))
+        });
+        places.collect()
     }
 
     fn device(&self, rank: usize) -> &'a Device {
@@ -333,7 +428,7 @@ impl<'a> Scope<'a> {
     fn moved(&self, places: &[Option<Point>]) -> Vec<(ObjectId, Position)> {
         let exact = |place: f64| ((place * 1e6).round() / 1e6).clamp(-MAX_COORDINATE, MAX_COORDINATE) + 0.0;
         let all = places.iter().enumerate();
-        all.filter(|(rank, _)| self.moves(*rank))
+        all.filter(|(rank, _)| self.moves(*rank) || self.yields[*rank])
             .filter_map(|(rank, place)| {
                 let (device, place) = (self.device(rank), (*place)?);
                 let place = Position {
@@ -361,10 +456,30 @@ pub fn by_role(
     chosen: &[ObjectId],
     held: &Held,
     stop: &AtomicBool,
-) -> Option<Vec<(ObjectId, Position)>> {
-    let scope = Scope::new(document, texts, chosen, held);
+) -> Option<Places> {
+    let mut scope = Scope::new(document, texts, chosen, held);
+    if !held.areas.is_empty() {
+        // Une zone laissée en place peut grandir autour de ses noms : rien ne se pose là non plus.
+        scope.walls = zones::Zones::new(&scope).walls(held);
+    }
     let graph = graph::Graph::new(&scope);
-    let tile = sites::page(&graph, stop)?;
-    let places = place::settle(&scope, &graph, &tile, stop)?;
-    Some(scope.moved(&places))
+    if document.areas().is_empty() {
+        let tile = sites::page(&graph, 1.0, stop)?;
+        let places = place::settle(&scope, &graph, &tile, &[], stop)?;
+        return Some(scope.placed(&places));
+    }
+    let zones = zones::Zones::new(&scope);
+    let places = zones.arrange(&scope.chosen, stop)?;
+    let frames = zones.apart(&places);
+    let nodes = graph.nodes.iter().enumerate();
+    let nodes = nodes.filter_map(|(node, one)| Some((node, places[one.rank]?)));
+    let tile = Tile {
+        places: nodes.collect(),
+        foot: Foot::default(),
+    };
+    let places = place::settle(&scope, &graph, &tile, &frames, stop)?;
+    // Un verrouillé, ou ce que l'on n'a pas choisi, peut encore gêner.
+    let mut places = scope.everywhere(&places);
+    zones.part(&mut places, |rank| !scope.yields[rank], true, stop)?;
+    Some(scope.placed(&places))
 }

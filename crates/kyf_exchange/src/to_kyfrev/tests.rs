@@ -362,6 +362,18 @@ fn les_relations_se_relisent() {
             "statut": "prevu", "proprietes": {}, "points": [] })
     );
 
+    // Une sauvegarde et une surveillance y deviennent des flux, avec leur nom : cela se compte.
+    let near = [RelationKind::Backup, RelationKind::Monitoring].map(|kind| Relation {
+        name: "ICMP".to_owned(),
+        ..Relation::new(id(&format!("{kind:?}")), kind, a.clone(), b.clone())
+    });
+    let export = write(&with(near.to_vec())).unwrap();
+    assert_eq!(export.left, [(Left::NearRelation, 2)]);
+    let file: serde_json::Value = serde_json::from_str(&export.text).unwrap();
+    for own in file["relations"].as_array().unwrap() {
+        assert_eq!((&own["genre"], &own["nom"]), (&"flux".into(), &"ICMP".into()));
+    }
+
     let hosting = Relation::new(id("h"), RelationKind::Hosting, a.clone(), c.clone());
     let own = Relation::new(id("s"), RelationKind::Vpn, a.clone(), a);
     assert_eq!(

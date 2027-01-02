@@ -422,18 +422,8 @@ fn document_names(window: &Window) -> usize {
 }
 
 #[test]
-fn un_bouton_a_venir_est_a_sa_place_mais_inactif() {
+fn tous_les_boutons_des_barres_servent() {
     let mut window = build(builder(Theme::Light, [1440.0, 900.0], 1.0), Sample::Siege);
-    for name in ["Zone", "Texte"] {
-        let node = window.get_by_role_and_label(Role::Button, name);
-        let node = node.accesskit_node();
-        assert!(node.is_disabled(), "{name}");
-        assert_eq!(
-            node.description().as_deref(),
-            Some("Pas encore disponible"),
-            "{name}"
-        );
-    }
     for name in [
         "Page Page 1, 1 sur 1, liste",
         "Exporter…",
@@ -441,6 +431,8 @@ fn un_bouton_a_venir_est_a_sa_place_mais_inactif() {
         "Ajouter",
         "Connecter",
         "Relation",
+        "Zone",
+        "Texte",
         "Déplacer le plan",
         "Zoom avant",
         "Zoom arrière",

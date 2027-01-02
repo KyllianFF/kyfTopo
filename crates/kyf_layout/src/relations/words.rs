@@ -18,6 +18,8 @@ pub fn kind(kind: RelationKind) -> &'static str {
         RelationKind::DataFlow => "flux vers",
         RelationKind::Management => "administre",
         RelationKind::Authentication => "s'authentifie sur",
+        RelationKind::Backup => "se sauvegarde vers",
+        RelationKind::Monitoring => "surveille",
     }
 }
 

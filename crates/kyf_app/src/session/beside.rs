@@ -423,7 +423,8 @@ impl Session {
                 Shape::Label(_) if matches!(target, Some(Target::Device(_))) => &mut solids,
                 Shape::Label(_) => &mut labels,
                 Shape::Exit(_) => &mut solids,
-                Shape::Path { .. } | Shape::Ring { .. } => continue,
+                Shape::Title(_) | Shape::Note(_) => &mut labels,
+                Shape::Path { .. } | Shape::Ring { .. } | Shape::Area(_) => continue,
             };
             let place = match &item.shape {
                 Shape::Exit(exit) => self.view.exit(exit, true).frame,

@@ -3,6 +3,7 @@
 
 pub mod listing;
 
+use crate::note_texts;
 use crate::session::Session;
 use crate::session::relations::{MANY, Relations};
 use crate::texts::{Notice, count, named, plain};
@@ -20,38 +21,25 @@ pub struct Word {
     pub verb: &'static str,
     /// La sorte écrite.
     pub kind: RelationKind,
-    /// Le nom écrit : le format n'a pas de sorte pour tout.
-    pub name: &'static str,
 }
 
-const fn words(text: &'static str, verb: &'static str, kind: RelationKind, name: &'static str) -> Word {
-    Word {
-        text,
-        verb,
-        kind,
-        name,
-    }
+const fn words(text: &'static str, verb: &'static str, kind: RelationKind) -> Word {
+    Word { text, verb, kind }
 }
 
 /// Les sortes du menu, dans l'ordre.
 pub const WORDS: &[Word] = &[
-    words("Utilise", "utilise", RelationKind::Dependency, ""),
-    words("Flux vers", "a un flux vers", RelationKind::DataFlow, ""),
-    words(
-        "Sauvegarde vers",
-        "se sauvegarde vers",
-        RelationKind::DataFlow,
-        "Sauvegarde",
-    ),
-    words("Surveille", "surveille", RelationKind::Management, "Surveillance"),
-    words("Administre", "administre", RelationKind::Management, ""),
+    words("Utilise", "utilise", RelationKind::Dependency),
+    words("Flux vers", "a un flux vers", RelationKind::DataFlow),
+    words("Sauvegarde vers", "se sauvegarde vers", RelationKind::Backup),
+    words("Surveille", "surveille", RelationKind::Monitoring),
+    words("Administre", "administre", RelationKind::Management),
     words(
         "S'authentifie sur",
         "s'authentifie sur",
         RelationKind::Authentication,
-        "",
     ),
-    words("Héberge", "héberge", RelationKind::Hosting, ""),
+    words("Héberge", "héberge", RelationKind::Hosting),
 ];
 
 /// Celles de « Autres sortes ».
@@ -60,43 +48,31 @@ pub const OTHERS: &[Word] = &[
         "Stocke ses données sur",
         "stocke ses données sur",
         RelationKind::Storage,
-        "",
     ),
-    words(
-        "Monte un volume de",
-        "monte un volume de",
-        RelationKind::Volume,
-        "",
-    ),
-    words("Tunnel VPN avec", "a un tunnel VPN avec", RelationKind::Vpn, ""),
-    words("Grappe avec", "est en grappe avec", RelationKind::Cluster, ""),
+    words("Monte un volume de", "monte un volume de", RelationKind::Volume),
+    words("Tunnel VPN avec", "a un tunnel VPN avec", RelationKind::Vpn),
+    words("Grappe avec", "est en grappe avec", RelationKind::Cluster),
     words(
         "Haute disponibilité avec",
         "est en haute disponibilité avec",
         RelationKind::HighAvailability,
-        "",
     ),
-    words("Wi-Fi avec", "est en Wi-Fi avec", RelationKind::Wifi, ""),
+    words("Wi-Fi avec", "est en Wi-Fi avec", RelationKind::Wifi),
     words(
         "Liaison d'opérateur avec",
         "a une liaison d'opérateur avec",
         RelationKind::Carrier,
-        "",
     ),
     words(
         "Réseau de conteneurs avec",
         "partage un réseau de conteneurs avec",
         RelationKind::ContainerNetwork,
-        "",
     ),
 ];
 
-/// Ce qu'une relation de cette sorte et de ce nom est dans le menu : « Sauvegarde vers » pour un flux nommé « Sauvegarde ».
-pub fn word_of(kind: RelationKind, name: &str) -> Option<&'static Word> {
-    let name = one_line(name);
-    let all = || WORDS.iter().chain(OTHERS).filter(|own| own.kind == kind);
-    let named = all().find(|own| !own.name.is_empty() && own.name == name);
-    named.or_else(|| all().find(|own| own.name.is_empty()))
+/// Ce qu'une relation de cette sorte est dans le menu. Son nom n'y change rien.
+pub fn word_of(kind: RelationKind) -> Option<&'static Word> {
+    WORDS.iter().chain(OTHERS).find(|own| own.kind == kind)
 }
 
 /// Une relation est en main. `start` : son premier équipement, s'il est désigné.
@@ -146,7 +122,7 @@ pub fn counted(number: usize) -> String {
 /// « SRV-Web utilise SRV-Base », « SRV-Base se sauvegarde vers NAS-01 ».
 pub fn phrase(own: &Related) -> String {
     let [a, b] = own.devices.each_ref().map(|name| named(name));
-    match word_of(own.kind, &own.name) {
+    match word_of(own.kind) {
         Some(word) if !own.kind.is_mutual() => format!("{a} {} {b}", word.verb),
         _ => sentence(own.kind, [a, b]),
     }
@@ -165,24 +141,25 @@ pub fn line(document: &Document, relation: &Relation, is_newer: bool) -> String 
 
 /// Ce qu'en dit le lecteur d'écran : « Relation : SRV-Web utilise SRV-Base, SQL. En service. »
 pub fn spoken(session: &Session, relation: &ObjectId) -> Option<String> {
-    let document = session.document();
-    let own = document.relations().iter().find(|own| own.id == *relation)?;
-    let line = line(document, own, session.has_newer_kind(relation));
+    Some(spoken_of(session, session.relation(relation)?))
+}
+
+/// Pareil, pour une relation déjà trouvée.
+fn spoken_of(session: &Session, own: &Relation) -> String {
+    let line = line(session.document(), own, session.has_newer_kind(&own.id));
     let start = if line.starts_with("Relation") {
         ""
     } else {
         "Relation : "
     };
-    // La phrase dit déjà le nom qu'écrit une sorte : « Sauvegarde ».
-    let word = word_of(own.kind, &own.name).filter(|_| !session.has_newer_kind(relation));
     let name = match one_line(&own.name) {
-        name if name.is_empty() || word.is_some_and(|word| word.name == name) => String::new(),
+        name if name.is_empty() => name,
         name => format!(", {name}"),
     };
-    Some(format!(
+    format!(
         "{start}{line}{name}. {}.",
         crate::details::status_name(own.status)
-    ))
+    )
 }
 
 /// Ce qui part avec un équipement : « , avec 1 câble et 2 relations ». Rien s'il part seul.
@@ -249,6 +226,8 @@ fn already(own: &Related) -> String {
         RelationKind::DataFlow => "a déjà un flux vers",
         RelationKind::Management => "administre déjà",
         RelationKind::Authentication => "s'authentifie déjà sur",
+        RelationKind::Backup => "se sauvegarde déjà vers",
+        RelationKind::Monitoring => "surveille déjà",
         RelationKind::Cluster
         | RelationKind::HighAvailability
         | RelationKind::Wifi
@@ -312,22 +291,8 @@ pub fn unseen(number: usize) -> Option<String> {
     }
 }
 
-/// Ce qui manque à un dessin de ces pages.
+/// Ce qui manque à un dessin de ces pages, et que l'écran ne montre pas non plus.
 pub fn left_out(pages: &[Arc<Document>]) -> Option<String> {
-    let has = |has: fn(&Document) -> bool| pages.iter().any(|page| has(page));
-    let all = [
-        (has(|page| !page.areas().is_empty()), "zones"),
-        (has(|page| !page.notes().is_empty()), "notes"),
-    ];
-    let all: Vec<&str> = all
-        .iter()
-        .filter(|(has, _)| *has)
-        .map(|(_, name)| *name)
-        .collect();
-    let (last, first) = all.split_last()?;
-    Some(if first.is_empty() {
-        format!("les {last} n'y sont pas")
-    } else {
-        format!("les {} et les {last} n'y sont pas", first.join(", les "))
-    })
+    let has = pages.iter().any(|page| note_texts::are_undrawn(page));
+    has.then(|| format!("les {} n'y sont pas", note_texts::UNDRAWN))
 }

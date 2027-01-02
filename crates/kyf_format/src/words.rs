@@ -115,6 +115,8 @@ words!(RelationKind {
     DataFlow = "dataFlow",
     Management = "management",
     Authentication = "authentication",
+    Backup = "backup",
+    Monitoring = "monitoring",
 });
 words!(Status {
     Active = "active",

@@ -351,6 +351,13 @@ impl Session {
                 .map(|frame| Rect::from_points(self.view.to_plan(frame.min), self.view.to_plan(frame.max)));
             taken.extend(frame);
         }
+        // Ni une note, ni le titre d'une zone.
+        let drawn = plan.scene().items.iter().filter_map(|item| match &item.shape {
+            Shape::Title(title) => Some(title.reach()),
+            Shape::Note(note) => Some(note.rect),
+            _ => None,
+        });
+        taken.extend(drawn.filter(|zone| zone.intersects(&around)));
         let newer = self.newer_kinds();
         let mut labels = plan.labels();
         relations::strengthen(plan.document(), &newer, &mut labels, &mut strong, taken, zoom);

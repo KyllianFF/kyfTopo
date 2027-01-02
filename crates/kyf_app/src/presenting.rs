@@ -293,7 +293,13 @@ impl Deck {
         next.session.set_view(view);
         self.shown.session.hover_at(None);
         let before = std::mem::replace(&mut self.shown, next);
-        let page = before.want.page;
+        let (page, own) = (before.want.page, page_id(&before));
+        let is_other_schema = std::mem::take(&mut self.is_other);
+        // Relu, le schéma a pu changer l'ordre de ses pages, ou en mettre une autre au même rang.
+        let is_other_page = match (own, page_id(&self.shown)) {
+            (Some(own), Some(now)) if is_other_schema => own != now,
+            _ => page != self.shown.want.page,
+        };
         if std::mem::replace(&mut self.is_fresh, true) {
             self.ready.push(before);
         }
@@ -301,8 +307,8 @@ impl Deck {
         self.ready.sort_by_key(|sheet| sheet.want.page.abs_diff(now));
         self.ready.truncate(KEPT);
         Some(Turn {
-            is_other_page: now != page,
-            is_other_schema: std::mem::take(&mut self.is_other),
+            is_other_page,
+            is_other_schema,
         })
     }
 
@@ -310,6 +316,12 @@ impl Deck {
     pub fn is_settled(&self) -> bool {
         self.draft().is_none() && self.is_fresh && self.shown.want == self.wanted
     }
+}
+
+/// L'identifiant de sa page. `None` : son schéma n'en a pas.
+fn page_id(sheet: &Sheet) -> Option<ObjectId> {
+    let pages = sheet.whole.pages();
+    pages.get(sheet.want.page).map(|page| page.id.clone())
 }
 
 /// Un pas dans les pages.
@@ -328,7 +340,7 @@ pub enum Step {
 /// Ce qui vient de changer à l'écran. Ni l'un ni l'autre : la même page, écrite autrement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Turn {
-    /// Une page d'un autre rang.
+    /// Une autre page. Relue à un autre rang, c'est la même.
     pub is_other_page: bool,
     /// Le schéma n'est plus le même : il a été relu, et rien n'y est peut-être à sa place.
     pub is_other_schema: bool,
