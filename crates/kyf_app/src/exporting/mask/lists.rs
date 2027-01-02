@@ -101,6 +101,11 @@ pub(super) fn is_told(text: &[char], start: usize) -> bool {
     words.iter().any(|word| LISTS.contains(&&**word))
 }
 
+/// Vrai si le mot juste devant cette place annonce des numéros.
+pub(super) fn is_named(text: &[char], start: usize) -> bool {
+    word_before(text, start).is_some_and(|word| LISTS.contains(&&*word))
+}
+
 /// Des nombres d'affilée, séparés par le même signe.
 struct Run {
     numbers: Vec<Range<usize>>,
