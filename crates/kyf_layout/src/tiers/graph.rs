@@ -220,7 +220,7 @@ impl Graph {
 }
 
 /// L'ordre de deux noms, où « PC 2 » vient avant « PC 10 ».
-fn natural(one: &str, other: &str) -> Ordering {
+pub fn natural(one: &str, other: &str) -> Ordering {
     let (mut a, mut b) = (one.trim(), other.trim());
     loop {
         let (Some(first), Some(second)) = (a.chars().next(), b.chars().next()) else {
