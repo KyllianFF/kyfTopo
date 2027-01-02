@@ -11,6 +11,7 @@ use std::io::Read as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod apart;
+mod areas;
 mod both;
 mod images;
 mod pages;
