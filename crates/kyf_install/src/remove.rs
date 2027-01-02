@@ -3,7 +3,7 @@
 //! Seuls partent les fichiers que l'inventaire reconnaît, sous les noms de [`Item::ALL`]. Aucun dossier n'est vidé, aucun schéma cherché.
 //! L'entrée de Windows part en dernier : arrêté au milieu, le retrait se relance.
 
-use crate::entries::{Entry, KEYS, LOCATION, Rule, UNINSTALL, entries, is_named};
+use crate::entries::{Entry, KEYS, LOCATION, Rule, UNINSTALL, entries, is_named, is_surely_ours};
 use crate::install::{path_to, shortcut, swap, write_new};
 use crate::inventory::{INVENTORY, Inventory, drawn};
 use crate::journal::{Known, absent_is_done};
@@ -365,9 +365,11 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         }
         for key in KEYS.into_iter().rev() {
             let is_here = part().any(|entry| path_to(&entry.key).any(|above| above == key));
-            // Sans inventaire, on ne sait plus : vide, elle ne sert à personne.
-            let is_created = inventory.is_none_or(|inventory| inventory.keys.contains(&key));
-            if is_here && (is_created || is_named(key)) {
+            let is_ours = match inventory {
+                Some(inventory) => inventory.keys.contains(&key) || is_named(key),
+                None => is_surely_ours(key),
+            };
+            if is_here && is_ours {
                 self.patiently(|| self.machine.remove_empty_key(key))?;
             }
         }

@@ -398,7 +398,7 @@ fn une_coupure_dans_un_dossier_choisi_ne_laisse_pas_d_orphelin() {
 }
 
 /// Quelqu'un efface ce dossier à la main.
-fn vanish(world: &World, folder: &Path) {
+pub fn vanish(world: &World, folder: &Path) {
     for name in world.disk.names() {
         let name = native(Path::new(&name));
         if name.starts_with(folder) {
@@ -414,11 +414,22 @@ fn vanish(world: &World, folder: &Path) {
     world.disk.restart();
 }
 
-/// Les raccourcis qui menaient au dossier disparu étaient les nôtres : ils se remplacent à l'installation, et rien ne reste au retrait, pas
-/// même une clé vide. Celui d'un autre programme reste.
+/// Plus rien de nous. L'inventaire perdu, la seule clé commune que nous avions créée ici reste, vide : elle a pu être là avant nous.
+#[track_caller]
+fn assert_left_clean(world: &World, when: &str) {
+    assert!(
+        world
+            .machine
+            .drop_empty_key(r"Software\Classes\.drawio\OpenWithProgids"),
+        "{when}"
+    );
+    assert_eq!(world.photo(), World::new().photo(), "{when}");
+}
+
+/// Les raccourcis qui menaient au dossier disparu étaient les nôtres : ils se remplacent à l'installation, et il ne reste au retrait
+/// qu'une clé vide. Celui d'un autre programme reste.
 #[test]
 fn ce_qui_menait_au_dossier_disparu_est_a_nous() {
-    let clean = World::new().photo();
     let (start_menu, desktop) = (
         places().start_menu.join("kyfTopo.lnk"),
         places().desktop.join("kyfTopo.lnk"),
@@ -436,7 +447,7 @@ fn ce_qui_menait_au_dossier_disparu_est_a_nous() {
     let folder = world.engine().location().unwrap();
     let removed = world.engine().remove(&folder, Fate::Keep, &mut |_| {});
     assert_eq!(removed.unwrap().kept, []);
-    assert_eq!(world.photo(), clean);
+    assert_left_clean(&world, "sans être remis");
     // Remis ailleurs, avec ou sans raccourci sur le Bureau, ou au même endroit.
     for (order, has_desktop) in [
         (everything(), true),
@@ -456,7 +467,7 @@ fn ce_qui_menait_au_dossier_disparu_est_a_nous() {
         let folder = done.program.parent().unwrap().to_string_lossy().into_owned();
         let removed = world.engine().remove(&folder, Fate::Keep, &mut |_| {});
         assert_eq!(removed.unwrap().kept, []);
-        assert_eq!(world.photo(), clean);
+        assert_left_clean(&world, &folder);
     }
     // Un raccourci qui vise autre chose reste.
     let world = begin();
@@ -475,7 +486,6 @@ fn ce_qui_menait_au_dossier_disparu_est_a_nous() {
 /// Ni « Annuler », ni une coupure, ni une panne n'y changent rien.
 #[test]
 fn un_dossier_disparu_se_remplace_ou_se_remet() {
-    let clean = World::new().photo();
     let (folder, mut order) = chosen();
     order.choices.desktop = true;
     let begin = || {
@@ -505,7 +515,7 @@ fn un_dossier_disparu_se_remplace_ou_se_remet() {
         for after in world.after_reboot() {
             assert_eq!(install(&after, &NEW, &everything()).unwrap().kept, [], "{at}");
             assert_eq!(remove(&after, Fate::Keep).unwrap().kept, [], "{at}");
-            assert_eq!(after.photo(), clean, "{at}");
+            assert_left_clean(&after, &at.to_string());
         }
     }
 }
