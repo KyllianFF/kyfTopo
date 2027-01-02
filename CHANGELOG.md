@@ -135,6 +135,9 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Un numéro de série de quatre chiffres ne remplace plus un débit ; l'export signale qu'il reste lisible.
 - Une adresse MAC coupée par un retour à la ligne, ou aux séparateurs mêlés, se masque aussi. Un morceau resté lisible s'annonce.
 - En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
+- **Un installateur pour Windows**, sans mot de passe administrateur : il installe, met à jour et répare. Annuler remet tout comme avant.
+- **Un désinstallateur** qui ne touche jamais à vos schémas, et garde vos réglages sauf si vous demandez le contraire.
+- Installation sans fenêtre, pour les administrateurs : `docs/installation-silencieuse.md`.
 - **Revue.** « Ignorer » met de côté un point accepté ; « Rétablir » le ramène. Il revient seul si ce qu'il signale change.
 - La Revue signale un agrégat dont les deux bouts ne s'accordent pas.
 - VLAN voix : sur un port, sur plusieurs à la fois, ou sur un câble.
@@ -144,6 +147,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Une page illisible n'arrête plus l'import : le compte rendu la nomme, et les autres arrivent.
 - Les relations d'un schéma de kyfRev sont comptées et restent dans son fichier d'origine.
 - Une adresse IP ou MAC coupée par un retour à la ligne se masque aussi, et le texte garde ses lignes.
+- Un lecteur d'écran lit tous les titres, listes et menus.
 - Exporter plusieurs pages d'un coup vers draw.io et Visio : vous cochez les pages, et les renvois d'une page à l'autre restent des liens.
 - Exporter vers kyfRev (.json), toujours dans un nouveau fichier. Ce que kyfRev ne sait pas garder est dit avant.
 - Les réglages ne se perdent plus quand un antivirus tient leur fichier un instant.

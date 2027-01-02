@@ -151,6 +151,8 @@ mod refusals;
 )]
 #[path = "window/review.rs"]
 mod review;
+#[path = "window/spoken.rs"]
+mod spoken;
 #[allow(
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
@@ -186,7 +188,10 @@ fn builder(theme: Theme, size: [f32; 2], density: f32) -> HarnessBuilder<App> {
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(200)
         .with_render_cursor(false)
-        .with_context_setup(theme::install)
+        .with_context_setup(|ctx| {
+            theme::install(ctx);
+            spoken::listen(ctx);
+        })
 }
 
 fn build(builder: HarnessBuilder<App>, sample: Sample) -> Window {

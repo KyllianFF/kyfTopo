@@ -13,7 +13,7 @@ use crate::{
     Scope, Step, Stop, Version,
 };
 use kyf_storage::{Cause, Disk, Fault, Fingerprint, Kind, Step as Act, is_temporary};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Ce qui entoure le nom des copies du désinstallateur, dans le dossier des programmes de ce compte. Entre les deux, le début de leur
 /// empreinte et six signes : `kyfTopo-retrait-0123456789abcdef-a1b2c3.exe`.
@@ -56,6 +56,8 @@ pub enum Fate {
 /// Ce que dit le désinstallateur avant de rien faire.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Farewell {
+    /// Le dossier que l'on retire.
+    pub folder: PathBuf,
     /// La version installée. `None` : son inventaire manque.
     pub version: Option<Version>,
     /// Ce qu'il y a à garder ou à effacer.
@@ -102,6 +104,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
             version: site.inventory.as_ref().map(|(inventory, _)| inventory.version),
             data: self.hoard(&places).seen,
             is_open: self.is_held(&site)?,
+            folder: site.folder,
         })
     }
 

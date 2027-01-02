@@ -12,5 +12,5 @@ Un crate n'est créé que lorsqu'un lot en a besoin. Les greffons sont remis à 
 
 - `kyf_ui` a l'apparence : thème, polices, tailles, boutons, champs, dessins d'équipement, fond et boutons de la barre de titre, moteur de dessin. Il ne voit que `kyf_scene` et `kyf_catalog`. Ni `kyf_app`, ni `kyf_storage`, ni aucun autre paquet qu'eframe, wgpu et resvg : rien n'y lit un fichier ni le réseau.
 - `kyf_desktop` a l'application : plan, onglets, tiroirs, questions. Les onglets restent ici, car ils ne montrent que des schémas ouverts.
-- egui n'est permis que dans ces deux crates, et dans `kyf_setup`, l'installateur à venir.
+- egui n'est permis que dans ces deux crates, et dans `kyf_setup`, l'installateur et le désinstallateur.
 - `kyf_desktop` redonne `theme`, `widgets`, `drawings` et `echo` sous leurs anciens noms.
