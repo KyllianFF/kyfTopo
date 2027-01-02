@@ -53,6 +53,8 @@ Un contrôle chez GitHub a montré une fois cette clé déjà là, donc absente 
 
 **Le registre de GitHub bouge tout seul.** Windows y installe parfois ses propres paquets du Store pendant l'essai : 383 lignes en plus dans `Software\Classes`, le 2 janvier 2027. La comparaison (`ecart`, essayée par `ecarts`) met de côté ce qui ne mène qu'à un paquet arrivé depuis le premier relevé, et le dit en une ligne. Toute classe où l'installateur écrit, et toute ligne qui nomme kyfTopo, restent comparées telles quelles ; le reste, inexpliqué, est un échec.
 
+Ce même jour, vingt lignes de Windows ont semblé retirées : toutes celles qui suivent `Local Settings` dans l'ordre du registre, et elles seules. kyfTopo ne peut pas les atteindre : il n'écrit et ne retire que dans une liste fermée de vingt clés, une valeur à la fois, et une clé seulement si elle est vide ; le faux registre le vérifie à chaque coupure. Au relevé suivant, elles étaient là de nouveau, identiques. Le relevé s'est donc très probablement arrêté en chemin, pendant que Windows enregistrait ses paquets ; son prochain arrêt le dira. Il compare maintenant les clés nommées et les clés lues, recommence s'il en manque, et échoue s'il reste incomplet. Aucune absence n'est excusée.
+
 **Écarté.**
 
 - Renommer et effacer au redémarrage : il faut être administrateur.

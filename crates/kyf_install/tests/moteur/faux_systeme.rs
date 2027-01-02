@@ -2,7 +2,7 @@
 //! coupure tombe donc entre deux, dans l'ordre où tout se fait.
 
 use crate::faux_disque::FakeDisk;
-use kyf_install::{Data, Engine, Machine, Others, Places, Scope};
+use kyf_install::{Data, Engine, Machine, Others, Places, REGISTRY_KEYS, Scope};
 use kyf_storage::{Disk, Fault, Identity, Secrecy};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -131,7 +131,9 @@ impl World {
                 Data::text("Autre"),
             ),
         ] {
-            world.machine.set_value(key, name, &data).unwrap();
+            world.machine.make_key(key);
+            let mut state = world.machine.state.borrow_mut();
+            state.values.insert((key.to_owned(), name.to_owned()), data);
         }
         world.disk.restart();
         world
@@ -229,6 +231,13 @@ impl FakeMachine {
     }
 }
 
+/// Ce que le moteur écrit ou retire est dans sa liste fermée, à chaque coupure, annulation et panne de tous ces essais : les clés d'un
+/// autre programme, ou d'un paquet de Windows, sont hors de sa portée.
+#[track_caller]
+fn assert_listed(key: &str) {
+    assert!(REGISTRY_KEYS.contains(&key), "hors de la liste : {key}");
+}
+
 impl Machine for FakeMachine {
     type Hold = ();
     type Anchor = ();
@@ -296,6 +305,7 @@ impl Machine for FakeMachine {
     }
 
     fn set_value(&self, key: &str, name: &str, data: &Data) -> Result<(), Fault> {
+        assert_listed(key);
         // Windows crée d'abord la clé, puis la valeur : une coupure tombe aussi entre les deux.
         self.act("create_key")?;
         self.make_key(key);
@@ -308,6 +318,7 @@ impl Machine for FakeMachine {
     }
 
     fn remove_value(&self, key: &str, name: &str) -> Result<(), Fault> {
+        assert_listed(key);
         self.act("remove_value")?;
         self.state
             .borrow_mut()
@@ -322,6 +333,7 @@ impl Machine for FakeMachine {
     }
 
     fn remove_empty_key(&self, key: &str) -> Result<bool, Fault> {
+        assert_listed(key);
         self.act("remove_empty_key")?;
         let mut state = self.state.borrow_mut();
         let inside = format!("{key}\\");
