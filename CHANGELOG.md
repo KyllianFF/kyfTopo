@@ -224,6 +224,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Revue : un double clic sur un numéro du plan n'ouvre plus le nom d'un équipement voisin, et le plan se déplace aussi en partant d'un numéro.
 - Fermer vite des onglets n'ouvre plus de schéma vide : quand « + » arrive sous la souris, le clic qui suit ne le touche pas.
 - L'aperçu de « Réorganiser » attend la fin du menu ouvert, au lieu de le fermer. Après « Utilise », pris au clavier, la Revue ou l'Adressage ne reprend plus le clavier au plan.
+- Alt+Entrée ouvre les propriétés même quand un bouton a le clavier, sans le presser. Ctrl+Entrée et Ctrl+Espace ne pressent plus aucun bouton non plus : elles pouvaient retirer ou désactiver un port.
 - Dans « Général », un câble vers un équipement dont le port porte le même nom ne dit plus ce nom deux fois.
 
 ### Sécurité

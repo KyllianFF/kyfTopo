@@ -513,6 +513,9 @@ impl App {
             input::spend_space(ui.ctx());
         }
         self.files.title_bar.listen(ui.ctx());
+        // Sur le plan, Ctrl+Entrée ajoute au choix, et Alt+Entrée ouvre les propriétés.
+        let asks_properties = !self.canvas.has_keyboard(ui)
+            && input::spend_chords(ui.ctx(), |id| self.properties.holds(id) || self.review.holds(id));
         if self.presents(ui.ctx()) {
             self.show_presenting(ui, &palette);
             return;
@@ -637,6 +640,12 @@ impl App {
             self.listen(ui.ctx());
         }
         let shows_ports = self.asked().is_some();
+        if asks_properties
+            && !(asks || shows_ports || self.catalog.is_open())
+            && !(self.tools.is_busy() || self.meter.running())
+        {
+            self.act(Action::Properties, &bars, ui);
+        }
         // Tab reste dans la recherche tant qu'elle a le clavier. Il passerait sinon au menu des ports, où Échap repose le câble.
         let searches = self.keyboard.is_some_and(|(id, _)| self.search.holds(id));
         if shows_ports && !asks && !searches {

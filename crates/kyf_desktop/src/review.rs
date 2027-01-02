@@ -326,7 +326,12 @@ impl Review {
             } => modifiers.alt && !modifiers.command,
             _ => false,
         };
-        if ctx.input(|input| input.events.iter().any(asks)) {
+        let has = ctx.input_mut(|input| {
+            let before = input.events.len();
+            input.events.retain(|event| !asks(event));
+            input.events.len() < before
+        });
+        if has {
             return Some(Ask::Properties);
         }
         let (in_list, on_arrow) = (focused == panel::list_id(), self.arrows.contains(&focused));

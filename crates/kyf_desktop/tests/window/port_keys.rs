@@ -76,6 +76,58 @@ fn desactiver_les_ports_choisis_garde_le_clavier() {
     }
 }
 
+/// Alt ou Ctrl tenue, Entrée et Espace ne pressent pas le bouton qui a le clavier. Alt+Entrée y mène au plan, comme
+/// ailleurs dans le tiroir.
+#[test]
+fn une_entree_avec_alt_ou_ctrl_ne_presse_aucun_bouton() {
+    for (held, own) in [
+        (Modifiers::ALT, Key::Enter),
+        (Modifiers::COMMAND, Key::Enter),
+        (Modifiers::COMMAND, Key::Space),
+    ] {
+        let mut window = sized([1280.0, 800.0], Sample::Siege);
+        ports(&mut window, "SW-Core");
+        check(&mut window, "1/6");
+        window.get_by_role_and_label(Role::Button, "Désactiver").focus();
+        window.run();
+        let before = window.state().session().document().clone();
+        window.key_press_modifiers(held, own);
+        settle(&mut window);
+        assert_eq!(*window.state().session().document(), before, "{held:?} {own:?}");
+        let stays = held != Modifiers::ALT;
+        assert_eq!(at(&window) == "Désactiver", stays, "{held:?} {own:?}");
+        assert!(is_open(&window), "{held:?} {own:?}");
+    }
+}
+
+/// D'un bouton du pied, de l'en-tête ou des outils, Alt+Entrée ouvre les propriétés sans le presser.
+#[test]
+fn alt_entree_ouvre_les_proprietes_depuis_un_bouton() {
+    for name in ["Annuler", "Légende", "Relation"] {
+        let mut window = sized([1280.0, 800.0], Sample::Siege);
+        let moved = Command::Move {
+            objects: vec![id(&window, "FW-1")],
+            by: kyf_app::model::Position { x: 7.0, y: 0.0 },
+        };
+        window.state_mut().session_mut().play(&moved).unwrap().unwrap();
+        let own = id(&window, "SW-Core");
+        window.state_mut().session_mut().select(Some(own));
+        calm(&mut window);
+        if is_open(&window) {
+            window.get_by_label("Fermer les propriétés").click();
+            window.run();
+        }
+        assert!(!is_open(&window));
+        let before = window.state().session().document().clone();
+        window.get_by_role_and_label(Role::Button, name).focus();
+        window.run();
+        alt_enter(&mut window);
+        assert!(is_open(&window), "{name}");
+        assert_eq!(*window.state().session().document(), before, "{name}");
+        assert!(!egui::Popup::is_any_open(&window.ctx), "{name}");
+    }
+}
+
 /// Annuler ou rétablir enlève le port qui a le clavier : il passe à la ligne voisine, depuis la ligne, ses réglages ou la façade.
 #[test]
 fn annuler_un_port_donne_le_clavier_a_son_voisin() {
