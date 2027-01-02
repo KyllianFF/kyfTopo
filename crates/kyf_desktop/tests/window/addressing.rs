@@ -4,15 +4,15 @@ use super::add::message;
 use super::display::press;
 use super::follow::show as show_views;
 use super::modify::{at, click, focused, names_chosen};
-use super::ports::{id, key};
+use super::ports::{click_on, id, key};
 use super::properties::{alt_enter, calm, is_open as has_drawer, retype, show, tab, undo};
 use super::*;
-use kyf_app::addressing::texts;
+use kyf_app::addressing::{Addressing, texts};
 use kyf_app::model::{
     Device, DeviceDetails, Document, End, Interface, Link, Medium, Page, PortMode, PortNature, PortVlans,
     Position, Vlan, VlanDetails, VlanId,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 
 const PANEL: &str = "Adressage";
 const CLOSE: &str = texts::CLOSE;
@@ -165,7 +165,7 @@ fn sized(size: [f32; 2], document: Document) -> Window {
     with(builder(Theme::Light, size, 1.0), document)
 }
 
-/// Attend que le panneau montre bien ce document.
+/// Attend que le panneau, ou l'onglet Réseau, montre bien ce document.
 #[track_caller]
 fn wait(window: &mut Window) {
     window.run_steps(25);
@@ -510,9 +510,7 @@ fn le_reseau_donne_la_prochaine_libre() {
     let mut window = sized([1280.0, 800.0], planche());
     show(&mut window, "PC-201");
     tab(&mut window, "Réseau");
-    window.run_steps(30);
     wait(&mut window);
-    window.run_steps(30);
     let said = read(&window);
     assert!(said.contains("Prochaine libre dans Bureaux"), "{said}");
     assert!(said.contains("10.0.10.2"), "{said}");
@@ -530,8 +528,7 @@ fn le_reseau_donne_la_prochaine_libre() {
         said.contains("10.0.10.2 est à PC-201, à la place de 10.0.10.101/24."),
         "{said}"
     );
-    window.run_steps(30);
-    calm(&mut window);
+    wait(&mut window);
     assert!(window.query_by_label("La donner à PC-201").is_none());
     undo(&mut window);
     assert_eq!(port(&window).as_deref(), Some("10.0.10.101/24"));
@@ -539,6 +536,14 @@ fn le_reseau_donne_la_prochaine_libre() {
 
 /// PC-201, avec un second port qui a son adresse, et l'onglet Réseau ouvert.
 fn two_ports() -> Window {
+    let mut window = two_ports_closed();
+    tab(&mut window, "Réseau");
+    wait(&mut window);
+    window
+}
+
+/// Le même, avant que l'onglet ne s'ouvre.
+fn two_ports_closed() -> Window {
     let document = planche();
     let mut devices = document.devices().to_vec();
     let mut second = Interface::new(object("eth1"), "eth1");
@@ -550,14 +555,106 @@ fn two_ports() -> Window {
     let document = Document::paged("Siège", pages, devices, links).unwrap();
     let mut window = sized([1280.0, 800.0], document.with_vlans(vlans).unwrap());
     show(&mut window, "PC-201");
-    tab(&mut window, "Réseau");
-    window.run_steps(30);
-    wait(&mut window);
-    window.run_steps(30);
     window
 }
 
+/// Les calculs qui partent maintenant attendent que l'essai les laisse finir.
+fn hold_back(window: &mut Window) -> Arc<(Mutex<bool>, Condvar)> {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let own = Arc::clone(&gate);
+    window.state_mut().set_addressing(Arc::new(move |document| {
+        let mut open = own.0.lock().unwrap();
+        while !*open {
+            open = own.1.wait(open).unwrap();
+        }
+        Addressing::new(document)
+    }));
+    gate
+}
+
+fn let_through(gate: &(Mutex<bool>, Condvar)) {
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+}
+
 const GIVE: &str = "La donner à PC-201";
+
+/// Le premier calcul peut être long : l'onglet s'ouvre sans rien proposer, et la proposition arrive avec lui.
+#[test]
+fn le_reseau_s_ouvre_avant_le_premier_calcul() {
+    let mut window = two_ports_closed();
+    let gate = hold_back(&mut window);
+    tab(&mut window, "Réseau");
+    for _ in 0..120 {
+        window.step();
+        assert!(window.query_by_label(GIVE).is_none());
+    }
+    let own = window.state();
+    assert!(
+        !own.addressing().is_settled(own.session()),
+        "le calcul est retenu"
+    );
+    let_through(&gate);
+    wait(&mut window);
+    assert!(window.query_by_label(GIVE).is_some());
+}
+
+/// Un champ s'écrit, et l'adressage se relit, aussi lentement qu'il veut : le bouton reste à chaque image, et il sert.
+#[test]
+fn le_bouton_tient_pendant_que_l_adressage_se_relit() {
+    let mut window = two_ports();
+    let gate = hold_back(&mut window);
+    super::properties::enter(&mut window, "Adresse du port eth1");
+    retype(&mut window, "10.0.10.60/24");
+    key(&mut window, Key::Tab);
+    for image in 0..120 {
+        window.step();
+        assert!(window.query_by_label(GIVE).is_some(), "image {image}");
+    }
+    let own = window.state();
+    assert!(
+        !own.addressing().is_settled(own.session()),
+        "le calcul est retenu"
+    );
+    press(&mut window, GIVE);
+    calm(&mut window);
+    let own = super::properties::device(&window, "PC-201");
+    let all = own.interfaces.iter().filter_map(|port| port.address.clone());
+    assert_eq!(all.collect::<Vec<_>>(), ["10.0.10.2/24", "10.0.10.60/24"]);
+    // Donnée, elle ne se propose plus, sans attendre.
+    assert!(window.query_by_label(GIVE).is_none());
+    let_through(&gate);
+    wait(&mut window);
+    assert!(window.query_by_label(GIVE).is_none());
+}
+
+/// La proposition d'un autre moment ne revient pas avec son équipement : il faut un calcul à jour.
+#[test]
+fn une_proposition_perimee_ne_revient_pas() {
+    let mut window = two_ports();
+    assert!(window.query_by_label(GIVE).is_some());
+    show(&mut window, "PC-101");
+    let command = kyf_app::Command::SetAddress {
+        device: id(&window, "PC-201"),
+        port: Some(
+            super::properties::device(&window, "PC-201").interfaces[0]
+                .id
+                .clone(),
+        ),
+        address: "10.0.10.70/24".to_owned(),
+    };
+    window.state_mut().session_mut().play(&command).unwrap();
+    let gate = hold_back(&mut window);
+    window.step();
+    click_on(&mut window, "PC-201");
+    for image in 0..60 {
+        assert!(window.query_by_label(GIVE).is_none(), "image {image}");
+        window.step();
+    }
+    let_through(&gate);
+    wait(&mut window);
+    assert!(window.query_by_label(GIVE).is_none());
+}
 
 /// Une adresse se tape dans un champ, puis « La donner » se clique : le clic garde la saisie et donne l'adresse, du premier coup.
 #[test]
@@ -591,8 +688,7 @@ fn une_adresse_prise_entre_temps_ne_se_donne_pas() {
     click(&mut window, place, Modifiers::NONE);
     let said = message(&window);
     assert!(said.contains("10.0.10.2 n'est plus libre."), "{said}");
-    window.run_steps(30);
-    calm(&mut window);
+    wait(&mut window);
     let own = super::properties::device(&window, "PC-201");
     let all = own.interfaces.iter().filter_map(|port| port.address.clone());
     assert_eq!(all.collect::<Vec<_>>(), ["10.0.10.101/24", "10.0.10.2/24"]);
@@ -602,6 +698,100 @@ fn une_adresse_prise_entre_temps_ne_se_donne_pas() {
     calm(&mut window);
     let own = super::properties::device(&window, "PC-201");
     assert_eq!(own.interfaces[0].address.as_deref(), Some("10.0.10.3/24"));
+}
+
+/// Le schéma change pendant que l'adressage se relit, et le bouton d'avant se clique : ce que dit alors le message, et l'adresse du port.
+fn changed_then_given(name: &str, command: impl FnOnce(&Window) -> kyf_app::Command) -> (String, String) {
+    let mut window = two_ports();
+    show(&mut window, name);
+    wait(&mut window);
+    let give = format!("La donner à {name}");
+    assert!(window.query_by_label(&give).is_some());
+    let gate = hold_back(&mut window);
+    let command = command(&window);
+    window.state_mut().session_mut().play(&command).unwrap();
+    window.step();
+    let version = window.state().session().version();
+    press(&mut window, &give);
+    let said = message(&window);
+    assert_eq!(window.state().session().version(), version, "{said}");
+    let_through(&gate);
+    wait(&mut window);
+    assert!(window.query_by_label(&give).is_none());
+    let own = super::properties::device(&window, name);
+    (said, own.interfaces[0].address.clone().unwrap())
+}
+
+/// L'adresse du premier port de cet équipement, tapée à la main.
+fn by_hand(window: &Window, name: &str, address: &str) -> kyf_app::Command {
+    let own = super::properties::device(window, name);
+    kyf_app::Command::SetAddress {
+        device: own.id.clone(),
+        port: Some(own.interfaces[0].id.clone()),
+        address: address.to_owned(),
+    }
+}
+
+/// Le port passe au VLAN 20 : son adresse y est à sa place, et la proposition du VLAN 10 ne vaut plus.
+#[test]
+fn une_adresse_devenue_juste_ne_se_remplace_pas() {
+    let (said, kept) = changed_then_given("PC-104", |window| {
+        let own = super::properties::device(window, "PC-104");
+        kyf_app::Command::SetPorts {
+            device: own.id.clone(),
+            ports: vec![own.interfaces[0].id.clone()],
+            setting: kyf_app::PortSetting::Vlans(kyf_app::VlanSetting::Access(VlanId::new(20))),
+        }
+    });
+    assert!(
+        said.contains("10.0.10.2 ne convient plus : elle n'est pas donnée à PC-104."),
+        "{said}"
+    );
+    assert_eq!(kept, "10.0.20.77/24");
+}
+
+/// Le doublon se corrige à la main : l'adresse tapée reste.
+#[test]
+fn un_doublon_corrige_a_la_main_ne_se_remplace_pas() {
+    let (said, kept) = changed_then_given("PC-201", |window| by_hand(window, "PC-201", "10.0.10.70/24"));
+    assert!(
+        said.contains("10.0.10.2 ne convient plus : elle n'est pas donnée à PC-201."),
+        "{said}"
+    );
+    assert_eq!(kept, "10.0.10.70/24");
+}
+
+/// Tapée à la main, l'adresse est déjà là : le clic le dit.
+#[test]
+fn une_adresse_deja_tapee_se_dit() {
+    for address in ["10.0.10.2/24", "10.0.10.2"] {
+        let (said, kept) = changed_then_given("PC-201", |window| by_hand(window, "PC-201", address));
+        assert!(said.contains("10.0.10.2 est déjà à PC-201."), "{said}");
+        assert_eq!(kept, address);
+    }
+}
+
+/// Les mêmes, tapées dans le champ du port, que le clic quitte.
+#[test]
+fn corriger_le_champ_puis_donner_garde_la_correction() {
+    for (address, expected) in [
+        (
+            "10.0.10.70/24",
+            "10.0.10.2 ne convient plus : elle n'est pas donnée à PC-201.",
+        ),
+        ("10.0.10.2/24", "10.0.10.2 est déjà à PC-201."),
+    ] {
+        let mut window = two_ports();
+        super::properties::enter(&mut window, "Adresse du port Ethernet");
+        retype(&mut window, address);
+        let place = window.get_by_label(GIVE).rect().center();
+        click(&mut window, place, Modifiers::NONE);
+        let said = message(&window);
+        assert!(said.contains(expected), "{said}");
+        calm(&mut window);
+        let own = super::properties::device(&window, "PC-201");
+        assert_eq!(own.interfaces[0].address.as_deref(), Some(address));
+    }
 }
 
 /// Mal écrite sur un équipement, ou dans une note, une adresse ne se propose plus et la recherche ne la dit pas libre.
@@ -700,9 +890,7 @@ fn en_lecture_seule_rien_ne_se_donne() {
     window.state_mut().session_mut().freeze(true);
     show(&mut window, "PC-201");
     tab(&mut window, "Réseau");
-    window.run_steps(30);
     wait(&mut window);
-    window.run_steps(30);
     assert!(read(&window).contains("Prochaine libre dans Bureaux"));
     assert!(window.query_by_label("La donner à PC-201").is_none());
     enter(&mut window);

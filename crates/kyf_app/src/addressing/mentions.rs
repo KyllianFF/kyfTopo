@@ -43,6 +43,8 @@ pub(super) struct Mentions {
     all: Vec<(Key, Key, Mentioned)>,
     /// Les blocs, et le premier endroit où chacun est écrit.
     blocks: BTreeMap<Subnet, Mentioned>,
+    /// Les longues suites, avec la plage de leurs deux bouts. Elles ne retiennent rien dans les plages plus petites qu'elle contient.
+    far: BTreeMap<Subnet, Vec<(Key, Key, Mentioned)>>,
 }
 
 /// Les mêmes, triées, et chaque adresse une seule fois. À égalité, la première lue.
@@ -63,22 +65,18 @@ fn apart(mut all: Vec<(Key, Key, Mentioned)>) -> Vec<(Key, Key, Mentioned)> {
 }
 
 impl Mentions {
-    /// `is_in_one` : vrai si la plage de l'une de ces deux adresses a aussi l'autre.
-    pub fn new(document: &Document, is_in_one: impl Fn(Key, Key) -> bool) -> Self {
+    /// `shared` : la plus petite plage de ces deux adresses, si c'est la même.
+    pub fn new(document: &Document, shared: impl Fn(Key, Key) -> Option<Subnet>) -> Self {
         let (mut all, mut blocks) = (Vec::new(), BTreeMap::new());
+        let mut far: BTreeMap<Subnet, Vec<(Key, Key, Mentioned)>> = BTreeMap::new();
         let mut add = |text: &str, place: Mentioned| {
             let found = spans::read_all(text);
-            let far = found
-                .far
-                .into_iter()
-                .filter(|(first, last)| is_in_one(*first, *last));
-            all.extend(
-                found
-                    .all
-                    .into_iter()
-                    .chain(far)
-                    .map(|(first, last)| (first, last, place)),
-            );
+            all.extend(found.all.into_iter().map(|(first, last)| (first, last, place)));
+            for (first, last) in found.far {
+                if let Some(range) = shared(first, last) {
+                    far.entry(range).or_default().push((first, last, place));
+                }
+            }
             for block in found.blocks {
                 blocks.entry(block).or_insert(place);
             }
@@ -96,6 +94,7 @@ impl Mentions {
         Self {
             all: apart(all),
             blocks,
+            far,
         }
     }
 
@@ -109,10 +108,15 @@ impl Mentions {
             });
             all.max_by_key(|(own, _)| own.prefix()).map(|(_, place)| *place)
         };
-        own.or_else(in_block)
+        let in_far = || {
+            let all = self.far.get(&range?)?;
+            let own = all.iter().find(|(first, last, _)| (*first..=*last).contains(&at));
+            own.map(|(_, _, place)| *place)
+        };
+        own.or_else(in_far).or_else(in_block)
     }
 
-    /// Celles de cette plage, avec les blocs plus petits qu'elle.
+    /// Celles de cette plage, avec ses longues suites et les blocs plus petits qu'elle.
     fn of(&self, range: Subnet) -> Vec<(Key, Key, Mentioned)> {
         let (first, last) = range.ends();
         let mut all: Vec<_> = self.within(first, last).collect();
@@ -120,6 +124,7 @@ impl Mentions {
         let after = self.blocks.range(range..).skip_while(|(own, _)| **own == range);
         let inside = after.take_while(|(own, _)| range.holds(**own));
         all.extend(inside.map(|(own, place)| (own.ends().0, own.ends().1, *place)));
+        all.extend(self.far.get(&range).into_iter().flatten());
         if all.len() > count { apart(all) } else { all }
     }
 

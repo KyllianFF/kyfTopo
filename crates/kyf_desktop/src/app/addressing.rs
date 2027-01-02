@@ -1,21 +1,25 @@
 //! « Adressage » dans la fenêtre : l'ouvrir, aller à une adresse, la copier, en donner une, le fermer.
 
 use super::App;
-use crate::addressing::{Ask, Panel};
+use crate::addressing::{Ask, Compute, Panel};
 use crate::bar::Bars;
 use crate::review::Travel;
 use crate::theme::Palette;
 use eframe::egui::{Context, Id, Ui};
 use kyf_app::Command;
-use kyf_app::addressing::{Addressing, texts};
+use kyf_app::addressing::{Addressing, Offer, Standing, texts};
 use kyf_app::model::ObjectId;
-use std::net::IpAddr;
 use std::sync::Arc;
 
 impl App {
     /// Le panneau, en lecture.
     pub fn addressing(&self) -> &Panel {
         &self.addressing
+    }
+
+    /// Calcule l'adressage autrement, pour les essais.
+    pub fn set_addressing(&mut self, compute: Compute) {
+        self.addressing.set_compute(compute);
     }
 
     /// « Adressage… », du menu des vues ou de l'onglet « Réseau ». Le tiroir garde son état : il revient avec sa place.
@@ -108,11 +112,18 @@ impl App {
     }
 
     /// « La donner à… » : l'adresse libre remplace celle de l'équipement, ou de ce port. Un seul pas, que « Annuler » défait. Ce qui se tapait
-    /// s'écrit d'abord : si cela prend l'adresse, elle ne se donne pas.
-    pub(super) fn give_address(&mut self, port: Option<ObjectId>, address: IpAddr, ctx: &Context) {
+    /// s'écrit d'abord, puis la proposition se refait : si elle ne tient plus, rien ne change, et cela se dit.
+    pub(super) fn give_address(
+        &mut self,
+        device: &ObjectId,
+        port: Option<ObjectId>,
+        offer: &Offer,
+        ctx: &Context,
+    ) {
+        let address = offer.address;
         self.keep_typing(ctx);
-        let Some(device) = self.session().selected() else {
-            return;
+        let Some(device) = self.session().document().device(device) else {
+            return self.say(texts::no_longer_offered(address, None));
         };
         let (id, name) = (device.id.clone(), device.name.clone());
         let before = match &port {
@@ -126,22 +137,23 @@ impl App {
         let session = self.open.session();
         let known = self.addressing.known(session).cloned();
         let known = known.unwrap_or_else(|| Arc::new(Addressing::new(session.shared())));
-        if !known.gives(address, &id, port.as_ref()) {
-            return self.say(texts::no_longer_free(address));
+        match known.standing(offer, &id, port.as_ref()) {
+            Standing::Holds => {}
+            Standing::Taken => return self.say(texts::no_longer_free(address)),
+            Standing::Here => return self.say(texts::already_there(address, &name)),
+            Standing::Gone => return self.say(texts::no_longer_offered(address, Some(&name))),
         }
-        let range = known.range_of(address).and_then(|rank| known.ranges.get(rank));
-        let prefix = range.map(|range| range.subnet.prefix());
         let command = Command::SetAddress {
             device: id,
             port,
-            address: texts::written(address, prefix, before.as_deref()),
+            address: texts::written(address, Some(offer.subnet.prefix()), before.as_deref()),
         };
         match self.session_mut().play(&command) {
             Ok(Some(_)) => {
                 let now = self.session().version();
                 self.say(texts::given(address, &name, before.as_deref(), now));
             }
-            Ok(None) => {}
+            Ok(None) => self.say(texts::already_there(address, &name)),
             Err(refused) => self.refuse(&refused, ctx),
         }
     }

@@ -236,7 +236,8 @@ impl App {
         self.properties
             .set_swap(self.tools.swaps().map(|(link, side)| (link.clone(), side)));
         let known = self.addressing.known(self.open.session()).cloned();
-        self.properties.set_addressing(known);
+        let is_late = self.addressing.is_late(self.open.session());
+        self.properties.set_addressing(known, is_late);
         let asks = self.properties.show(ui, &see);
         for ask in asks {
             ui.ctx().request_repaint();
@@ -260,7 +261,7 @@ impl App {
                 Ask::Deed(deed) => self.do_deed(ui, deed, bars),
                 Ask::Vlans => self.open_vlans(ui),
                 Ask::Addressing => self.open_addressing(ui),
-                Ask::Give(port, address) => self.give_address(port, address, ui.ctx()),
+                Ask::Give(device, port, offer) => self.give_address(&device, port, &offer, ui.ctx()),
                 Ask::Relate(command) => self.relate(&command, ui.ctx()),
                 Ask::Choose { relation, by_key } => self.choose_relation(ui, relation, by_key, bars),
                 Ask::Review { by_key } => self.back_to_review(ui, by_key),

@@ -10,12 +10,11 @@ use crate::widgets::{Button, Look, SMALL_HEIGHT, clip_node};
 use eframe::egui::{
     Id, Rect, Sense, TextFormat, Ui, WidgetInfo, accesskit::Role, pos2, text::LayoutJob, vec2,
 };
-use kyf_app::addressing::{Addressing, texts};
+use kyf_app::addressing::{Addressing, Offer, texts};
 use kyf_app::files::Work;
 use kyf_app::model::ObjectId;
 use kyf_scene::font::Face;
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::Arc;
 
 /// Lettres du nom d'un équipement dans le bouton, au plus.
@@ -26,20 +25,29 @@ const NAME: usize = 24;
 struct Spare {
     /// « Prochaine libre dans Bureaux : ».
     text: String,
-    address: IpAddr,
+    offer: Offer,
 }
 
 /// Ce que l'onglet sait de l'adressage.
 #[derive(Default)]
 pub(super) struct Spares {
     known: Option<Arc<Addressing>>,
-    /// Ce qui se montrait à l'image d'avant : rien n'y change tant qu'un bouton est enfoncé, ni à l'image où il se relâche. Un appui garde
-    /// ce qui est tapé, l'adressage se relit, et le bouton visé partirait avant le clic.
-    laid: HashMap<(Work, ObjectId, Entry), Spare>,
+    /// Le schéma vient de changer, et l'adressage se relit.
+    is_late: bool,
+    /// Ce qui se montrait à l'image d'avant, et laquelle. Rien n'y change tant que l'adressage se relit, qu'un bouton est enfoncé, ni à
+    /// l'image où il se relâche : le bouton visé partirait avant le clic, pour revenir aussitôt. La proposition se refait au
+    /// clic : voir `App::give_address`.
+    laid: HashMap<(Work, ObjectId, Entry), (Spare, u64)>,
 }
 
 fn link_id() -> Id {
     Id::unique("Adressage, de l'onglet Réseau")
+}
+
+/// À qui va une proposition.
+fn key(work: Work, device: &ObjectId, port: Option<&ObjectId>) -> (Work, ObjectId, Entry) {
+    let field = port.map_or(Entry::Address, |port| Entry::PortAddress(port.clone()));
+    (work, device.clone(), field)
 }
 
 impl Properties {
@@ -49,9 +57,9 @@ impl Properties {
         self.room.is_some() && self.tab == Tab::Network && only.is_some()
     }
 
-    /// Ce que l'on sait des adresses de ce schéma, s'il est à jour.
-    pub fn set_addressing(&mut self, known: Option<Arc<Addressing>>) {
-        self.spares.known = known;
+    /// Ce que l'on sait des adresses de ce schéma, s'il est à jour. `is_late` : le calcul va venir.
+    pub fn set_addressing(&mut self, known: Option<Arc<Addressing>>, is_late: bool) {
+        (self.spares.known, self.spares.is_late) = (known, is_late);
     }
 
     /// Le clavier revient au lien, si le tiroir qui revient le montre. Faux sinon.
@@ -91,23 +99,28 @@ impl Properties {
         work: Work,
         (device, port): (&ObjectId, Option<&ObjectId>),
     ) -> Option<Spare> {
-        let field = port.map_or(Entry::Address, |port| Entry::PortAddress(port.clone()));
-        let key = (work, device.clone(), field);
+        let key = key(work, device, port);
         // La liste des ports tient à son bouton : il ne bouge pas tant qu'elle est ouverte.
         let is_held = ui.input(|input| input.pointer.any_down() || input.pointer.any_released());
-        if self.network.has_list() || is_held {
-            return self.spares.laid.get(&key).cloned();
+        let pass = ui.ctx().cumulative_pass_nr();
+        // Ce qui ne se montrait plus est d'un autre moment.
+        self.spares.laid.retain(|_, (_, last)| *last + 1 >= pass);
+        if self.network.has_list() || is_held || self.spares.is_late {
+            let (spare, last) = self.spares.laid.get_mut(&key)?;
+            *last = pass;
+            return Some(spare.clone());
         }
         let known = self.spares.known.as_ref();
         let spare = known.and_then(|own| {
             let (range, address) = own.spare(device, port)?;
+            let range = own.ranges.get(range)?;
             Some(Spare {
-                text: texts::next_in(own.ranges.get(range)?),
-                address,
+                text: texts::next_in(range),
+                offer: Offer::new(range, address),
             })
         });
         match &spare {
-            Some(spare) => _ = self.spares.laid.insert(key, spare.clone()),
+            Some(spare) => _ = self.spares.laid.insert(key, (spare.clone(), pass)),
             None => _ = self.spares.laid.remove(&key),
         }
         spare
@@ -126,7 +139,7 @@ impl Properties {
         };
         let palette = see.palette;
         ui.add_space(6.0);
-        let address = spare.address.to_string();
+        let address = spare.offer.address.to_string();
         let mut job = LayoutJob::default();
         job.wrap.max_width = ui.available_width();
         let plain = TextFormat::simple(regular(SMALL), palette.ink);
@@ -161,7 +174,9 @@ impl Properties {
         clip_node(ui, &button);
         self.own.push(button.id);
         if button.clicked() {
-            asks.push(Ask::Give(port.cloned(), spare.address));
+            asks.push(Ask::Give(device.clone(), port.cloned(), spare.offer));
+            // Donnée, elle ne se propose plus, même si l'adressage met du temps à le savoir.
+            self.spares.laid.remove(&key(see.work, device, port));
         }
     }
 }

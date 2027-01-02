@@ -15,6 +15,9 @@ fn main() {
 }
 
 #[cfg(windows)]
+#[path = "vrai_installateur/coupures.rs"]
+mod coupures;
+#[cfg(windows)]
 #[path = "../../kyf_install/tests/vrai_poste/releve.rs"]
 mod releve;
 #[cfg(windows)]
@@ -23,6 +26,7 @@ mod suite;
 
 #[cfg(windows)]
 mod poste {
+    use super::coupures::Cuts;
     use super::releve::{
         ALLOWED, IS_BUILT_THERE, assert_same, comes, is_allowed, is_disposable, photo, places, reg, start,
     };
@@ -468,6 +472,24 @@ mod poste {
         }
     }
 
+    /// Lance ce programme et l'arrête net à ce moment. Rend sa durée s'il a fini avant.
+    #[track_caller]
+    fn cut_at(program: &Path, words: &[&str], at: Duration) -> Option<Duration> {
+        let clock = Instant::now();
+        let mut cut = start(program, words);
+        let mut end = None;
+        while end.is_none() && clock.elapsed() < at {
+            std::thread::sleep(Duration::from_millis(1).min(at.saturating_sub(clock.elapsed())));
+            end = cut.try_wait().unwrap();
+        }
+        let whole = clock.elapsed();
+        if let Some(end) = end {
+            assert!(end.success(), "fini seul en {whole:?}, mais en échec : {end}");
+        }
+        let _ = cut.kill();
+        cut.wait().unwrap().success().then_some(whole)
+    }
+
     /// kyfTopo sur cette machine, entre deux parties : absent, ou installé par l'installateur livré.
     struct Bench<'a> {
         installer: &'a Path,
@@ -867,30 +889,39 @@ mod poste {
                             && entry.metadata().is_ok_and(|now| now.len() == new.len() as u64)
                     })
                 };
-                // Douze arrêts sur toute la durée, puis douze juste après le remplacement : il ne reste alors qu'un instant.
                 let (mut olds, mut news) = (0, 0);
-                for at in 0..24u32 {
-                    set_back();
-                    let mut cut = start(installer, &["--silencieux"]);
-                    if at < 12 {
-                        std::thread::sleep(whole * at / 12);
-                    } else {
-                        while !is_new() && cut.try_wait().unwrap().is_none() {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                        std::thread::sleep(Duration::from_millis(4) * (at - 12));
-                    }
-                    let _ = cut.kill();
-                    // Fini avant l'arrêt, il ne prouve rien.
-                    let is_cut = !cut.wait().unwrap().success();
+                // Fini avant l'arrêt, il ne prouve rien.
+                let mut look = |is_cut: bool, when: &str| {
                     let found = std::fs::read(program).unwrap();
-                    assert!(found == old || found == new, "au {at}e arrêt, ni l'un ni l'autre");
+                    assert!(found == old || found == new, "{when}, ni l'un ni l'autre");
                     olds += usize::from(is_cut && found == old);
                     news += usize::from(is_cut && found == new);
-                    assert!(comes(|| bench.install() == 0), "au {at}e arrêt");
+                    assert!(comes(|| bench.install() == 0), "{when}");
                     bench.is_installed();
+                };
+                // Douze arrêts sur toute la durée, puis douze juste après le remplacement : il ne reste alors qu'un instant.
+                let mut cuts = Cuts::new(whole, 12);
+                while let Some(at) = cuts.next_moment() {
+                    set_back();
+                    let ended = cut_at(installer, &["--silencieux"], at);
+                    cuts.note(at, ended);
+                    look(ended.is_none(), &format!("arrêtée à {at:?}"));
                 }
-                println!("en {whole:?} ; arrêtée sur l'ancien {olds} fois, sur le nouveau {news} fois");
+                for late in 0..12u32 {
+                    set_back();
+                    let mut cut = start(installer, &["--silencieux"]);
+                    while !is_new() && cut.try_wait().unwrap().is_none() {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    let late = Duration::from_millis(4) * late;
+                    std::thread::sleep(late);
+                    let _ = cut.kill();
+                    let is_cut = !cut.wait().unwrap().success();
+                    look(is_cut, &format!("arrêtée {late:?} après le remplacement"));
+                }
+                let (tries, shortest) = (cuts.tries(), cuts.shortest());
+                println!("en {whole:?}, puis {shortest:?} ; {tries} essais répartis sur cette durée");
+                println!("arrêtée sur l'ancien {olds} fois, sur le nouveau {news} fois");
                 assert!(olds > 2 && news > 2, "{olds}, {news}");
             },
         );
@@ -900,23 +931,26 @@ mod poste {
             "interrompre une installation, puis réparer ou retirer",
             || {
                 let is_gone = || assert_same(&photo(), &bench.before.borrow());
-                let mut cuts = 0;
-                for at in 0..16u32 {
+                let mut cuts = Cuts::new(bench.whole.get(), 16);
+                while let Some(at) = cuts.next_moment() {
                     leave(folder);
                     is_gone();
-                    let mut cut = start(installer, &["--silencieux", "--bureau"]);
-                    std::thread::sleep(bench.whole.get() * at / 16);
-                    let _ = cut.kill();
-                    cuts += usize::from(!cut.wait().unwrap().success());
+                    let ended = cut_at(installer, &["--silencieux", "--bureau"], at);
+                    cuts.note(at, ended);
                     // Le désinstallateur n'est peut-être pas encore là.
-                    if at % 2 == 1 && folder.join("desinstaller.exe").exists() && inventory.exists() {
+                    if cuts.moments() % 2 == 0
+                        && folder.join("desinstaller.exe").exists()
+                        && inventory.exists()
+                    {
                         remove(folder);
                         is_gone();
                     }
-                    assert!(comes(|| bench.install() == 0), "au {at}e arrêt");
+                    assert!(comes(|| bench.install() == 0), "arrêtée à {at:?}");
                     bench.is_installed();
                 }
-                println!("{cuts} installations arrêtées net sur 16");
+                let (first, shortest) = (bench.whole.get(), cuts.shortest());
+                let (cuts, tries) = (cuts.moments(), cuts.tries());
+                println!("{cuts} installations arrêtées net sur {tries} ; en {first:?}, puis {shortest:?}");
                 assert!(cuts > 5, "{cuts}");
             },
         );

@@ -10,6 +10,10 @@ const ERASE: &str = "Supprimer pour de bon";
 /// Le bouton de la question d'un fichier déjà parti.
 const EMPTY: &str = "Effacer";
 
+/// Le temps entre deux images. kyfTopo n'attend le disque que cinq secondes avant de renoncer : plus court, l'heure de l'essai irait plus
+/// vite que la vraie, et un poste chargé passerait pour un disque muet.
+const PACE: Duration = Duration::from_millis(17);
+
 /// Ces fichiers ont été ouverts, puis fermés. L'accueil les liste, le dernier en tête.
 fn listed(all: &[&str]) -> (Bench, Vec<PathBuf>) {
     listed_in(Bench::new(), all)
@@ -50,14 +54,14 @@ impl Bench {
     /// Attend cette phrase.
     #[track_caller]
     fn says(&mut self, text: &str) {
-        self.until(text, |window| message(window).contains(text));
+        self.until_at(PACE, text, |window| message(window).contains(text));
         self.window.run();
     }
 
     /// Attend la question, et rend son titre.
     #[track_caller]
     fn question(&mut self) -> String {
-        self.until("la question", |window| asked_title(window).is_some());
+        self.until_at(PACE, "la question", |window| asked_title(window).is_some());
         self.window.run();
         asked_title(&self.window).unwrap()
     }
@@ -103,13 +107,11 @@ fn a_la_corbeille_puis_annuler() {
 #[test]
 fn annuler_apres_la_corbeille_reste_dix_secondes() {
     let (mut bench, _) = listed(&["Un", "Deux"]);
-    let pace = Duration::from_millis(17);
     for undoes in [false, true] {
         let name = if undoes { "Deux" } else { "Un" };
         bench.choose(name, TRASH);
         bench.window.hover_at(pos2(1.0, 1.0));
-        // L'heure de l'essai ne va pas plus vite que le disque.
-        bench.until_at(pace, "la Corbeille", |window| {
+        bench.until_at(PACE, "la Corbeille", |window| {
             message(window).contains("mis à la Corbeille de Windows.")
         });
         bench.window.run_steps(60 * 9);
@@ -294,7 +296,7 @@ fn a_la_corbeille_les_autres_lignes_ne_bougent_pas() {
     bench.window.event(Event::PointerMoved(places[1].center()));
     bench.window.step();
     bench.choose("Trois", TRASH);
-    bench.until("elle part", |window| names(window) == ["Deux", "Un"]);
+    bench.until_at(PACE, "elle part", |window| names(window) == ["Deux", "Un"]);
     bench.window.run();
     assert_eq!(
         [row(&bench.window, "Deux"), row(&bench.window, "Un")],

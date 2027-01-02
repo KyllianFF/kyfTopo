@@ -28,6 +28,7 @@ use crate::drawings::Drawings;
 use crate::widgets::catch_up_in;
 use eframe::egui::{Context, Event, Id, Key, Pos2, Rect, Ui, Vec2, vec2};
 use kyf_app::Command;
+use kyf_app::addressing::Offer;
 use kyf_app::details::{ACCESS_FOR, Field as Entry, TRUNK_FOR};
 use kyf_app::files::Work;
 use kyf_app::model::{DeviceSize, ObjectId, one_line};
@@ -202,8 +203,8 @@ pub enum Ask {
     Vlans,
     /// Ouvrir « Adressage ».
     Addressing,
-    /// Donner cette adresse à l'équipement, ou à ce port.
-    Give(Option<ObjectId>, std::net::IpAddr),
+    /// Donner cette adresse à cet équipement, ou à ce port, si elle se propose encore.
+    Give(ObjectId, Option<ObjectId>, Offer),
     /// Noter cette relation, ajoutée depuis l'équipement.
     Relate(Command),
     /// Ne choisir que cette relation. `by_key` : le clavier va à elle dans le tiroir.

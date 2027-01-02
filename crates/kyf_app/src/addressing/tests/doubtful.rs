@@ -256,11 +256,13 @@ fn une_longue_suite_dans_une_plage_la_prend() {
         Vec::new(),
     );
     assert_eq!(range(&guessed, "10.20.0.0/20").content.free, 52);
-    // Un de ses bouts est dans une plage plus petite : la grande les a quand même tous les deux.
-    let nested = [site[0].clone(), vlan(21, "Bureaux", &["10.20.0.0/24"])];
+    // Une plage plus petite, entre les deux, garde les siennes.
+    let nested = [site[0].clone(), vlan(21, "Bureaux", &["10.20.7.0/24"])];
     for own in both_ways(["10.20.0.50", "10.20.15.250"], &nested) {
         is_never_free(&own, "10.20.0.51");
-        is_never_free(&own, "10.20.7.7");
+        is_never_free(&own, "10.20.8.1");
+        assert_eq!(range(&own, "10.20.7.0/24").content.free, 254);
+        assert!(is_free(&own, "10.20.7.7"));
     }
 }
 
@@ -278,6 +280,25 @@ fn un_lien_entre_deux_plages_reste_un_lien_sous_une_grande() {
         is_never_free(&own, "10.0.20.1");
         assert_eq!(range(&own, "10.0.15.0/24").content.free, 254);
         assert!(is_free(&own, "10.0.10.2") && is_free(&own, "10.0.20.2"));
+    }
+    // Un seul bout est dans une petite plage ; l'autre n'est que dans la grande.
+    for own in both_ways(["10.0.10.1", "10.200.0.1"], &vlans) {
+        is_never_free(&own, "10.200.0.1");
+        for (subnet, free) in [
+            ("10.0.10.0/24", 253),
+            ("10.0.15.0/24", 254),
+            ("10.0.20.0/24", 254),
+        ] {
+            assert_eq!(range(&own, subnet).content.free, free, "{subnet}");
+        }
+        assert!(is_free(&own, "10.50.0.1"));
+    }
+    let six = [
+        vlan(10, "Un", &["2001:db8:10::/64"]),
+        vlan(1, "Tout", &["2001:db8::/32"]),
+    ];
+    for own in both_ways(["2001:db8:10::1", "2001:db8:200::1"], &six) {
+        assert!(is_free(&own, "2001:db8:10::2") && is_free(&own, "2001:db8:50::1"));
     }
 }
 
@@ -464,6 +485,8 @@ fn ce_qui_ne_se_comprend_pas_ne_fait_pas_une_suite() {
         "10.0.10.1 à 20 %",
         "10.0.10.1, 20 m",
         "10.0.10.1 - 250Go",
+        "10.0.10.1 - 250 GHz",
+        "10.0.10.1 - 20 ms",
         "10.0.10.1 - 2 To SSD",
         "10.0.10.1 - 2 To",
         "10.0.10.1 à 100 Mbit/s",

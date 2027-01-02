@@ -15,8 +15,8 @@
 **Une suite, une liste, un bloc.** Ils se lisent dans tous les textes, sur une même ligne.
 
 - « 10.0.10.1 - 10.0.10.10 », avec « – », « à », « au », « to », « .. » ou « … », espaces ou non, et « 10.0.10.1 - 10 » : rien de toute la suite ne se propose. Dans un champ d'adresse, ses deux bouts sont pris, et le milieu est « À vérifier ». Sur plusieurs plages, « 10.0.10.200 - 10.0.11.50 », elle se borne à chacune.
-- Une suite compte quelle que soit sa longueur si la plus petite plage d'un de ses bouts a aussi l'autre : « 10.20.0.50 - 10.20.15.250 » dans un /20. Sinon, elle a 1 024 adresses au plus, et reste dans un seul réseau privé (10/8, 172.16/12 ou 192.168/16), ou toute publique ; en IPv6, dans un même /64. Sinon, « VPN 10.0.10.1 - 192.168.1.1 » ou « 10.0.10.1 - 10.0.20.1 » sont les deux bouts d'un lien : ils sont retenus, et rien entre. Une plage plus grande, 10.0.0.0/8, n'y change rien si chaque bout est dans sa propre petite plage.
-- « 10.0.10.5 - 250 Go » : un nombre suivi d'une unité n'est pas une fin d'adresse. La liste des unités est fermée (Go, Mo, To, Ko, Gbit/s, Mbit/s, W, kW, V, A, %, m, cm, km, °C, €, et leurs formes anglaises). Tout autre mot laisse la suite : « 10.0.10.100 à 150 réservées ». Dans le doute, c'est une suite.
+- Une suite compte quelle que soit sa longueur si ses deux bouts ont la même plus petite plage : « 10.20.0.50 - 10.20.15.250 » dans un /20. Elle ne retient rien dans les plages plus petites que celle-ci contient. Sinon, elle a 1 024 adresses au plus, et reste dans un seul réseau privé (10/8, 172.16/12 ou 192.168/16), ou toute publique ; en IPv6, dans un même /64. Sinon, « VPN 10.0.10.1 - 192.168.1.1 » ou « 10.0.10.1 - 10.0.20.1 » sont les deux bouts d'un lien : ils sont retenus, et rien entre. Une plage plus grande, 10.0.0.0/8, n'y change rien si l'un des bouts est dans une plage plus petite. Limite : une longue réserve DHCP à cheval sur deux plages ne retient que ses bouts.
+- « 10.0.10.5 - 250 Go » : un nombre suivi d'une unité n'est pas une fin d'adresse. La liste des unités est fermée (Go, Mo, To, Ko, Gbit/s, Mbit/s, W, kW, V, A, %, m, cm, km, GHz, ms, dBm, °C, €, et leurs formes anglaises). Tout autre mot laisse la suite : « 10.0.10.100 à 150 réservées ». Dans le doute, c'est une suite.
 - « 10.0.10.1/10.0.10.2 », « 10.0.10.1, .2 », « 10.0.10.1,2 », « 10.0.10.[1-5] » : chacune compte.
 - « DHCP 10.0.10.128/25 » : le bloc ne se propose pas dans une plage plus grande, et il n'est pas pris. « LAN 10.0.10.0/24 » n'est que le nom de la plage : elle reste libre. Deux blocs joints, « 10.0.10.0/24 - 10.0.20.0/24 », sont un lien, pas une suite.
 
@@ -30,7 +30,7 @@
 
 **Ce qui ne compte pas se dit.** DHCP, une adresse sans masque que rien ne situe, une adresse de réseau ou de diffusion sont listées à part, avec leur raison. La réserve « D'après ce schéma… » reste toujours en vue : une adresse libre ici peut être prise sur le vrai réseau.
 
-**Le calcul se garde** tant que le schéma n'a pas changé. Il se fait sur un autre fil, après un court repos, et le tableau d'avant reste affiché en attendant. Les listes ne dessinent que ce qui se voit.
+**Le calcul se garde** tant que le schéma n'a pas changé. Il se fait sur un autre fil, après un court repos, et le tableau d'avant reste affiché en attendant. Le bouton « La donner à… » aussi : il ne part pas pour revenir, et la proposition se refait au clic. Si elle ne tient plus (adresse prise, doublon corrigé, port passé à un autre VLAN), rien ne change, et un message le dit. Les listes ne dessinent que ce qui se voit.
 
 **Donner une adresse** est une commande ordinaire, que Ctrl+Z reprend. Elle garde le masque de la plage, et le message dit l'adresse qu'elle remplace. Elle est de la même famille : une IPv6 hors de sa plage n'est pas remplacée par une IPv4. Ce qui se tapait s'écrit d'abord ; si l'adresse n'est alors plus libre, elle ne se donne pas. En lecture seule, tout se lit et rien ne se donne.
 

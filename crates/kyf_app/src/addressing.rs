@@ -27,6 +27,7 @@ mod copy;
 mod expected;
 mod lines;
 mod mentions;
+mod offer;
 mod search;
 mod spans;
 mod subnet;
@@ -37,6 +38,7 @@ use expected::Expected;
 pub use lines::{Kind, Line, Opened, Spot, Told};
 use mentions::Mentions;
 pub use mentions::{Doubt, Mentioned};
+pub use offer::{Offer, Standing};
 pub use subnet::Subnet;
 
 /// Qui a une adresse : un équipement, ou l'une de ses interfaces. Ce sont des rangs dans le document.
@@ -392,11 +394,11 @@ impl Tree {
         self.smallest(key).filter(|rank| self.all[*rank].gives(key))
     }
 
-    /// Vrai si la plus petite plage de l'une a aussi l'autre. Chacune dans la sienne, elles sont les deux bouts d'un lien, même si une
-    /// grande plage, 10.0.0.0/8, les contient toutes les deux.
-    fn has_both(&self, one: Key, other: Key) -> bool {
-        let reaches = |from: Key, to: Key| self.smallest(from).is_some_and(|rank| self.all[rank].has_key(to));
-        reaches(one, other) || reaches(other, one)
+    /// La plus petite plage de ces deux adresses, si c'est la même. Sinon, elles sont les deux bouts d'un lien, même si une grande plage,
+    /// 10.0.0.0/8, les contient toutes les deux.
+    fn shared(&self, one: Key, other: Key) -> Option<Subnet> {
+        let own = self.smallest(one)?;
+        (self.smallest(other) == Some(own)).then(|| self.all[own])
     }
 
     /// Celles qui contiennent cette plage, de la plus petite à la plus grande.
@@ -593,7 +595,7 @@ impl Addressing {
                 nested[*parent].push(tree.all[rank]);
             }
         }
-        let mentions = Mentions::new(document, |first, last| tree.has_both(first, last));
+        let mentions = Mentions::new(document, |first, last| tree.shared(first, last));
         let contents: Vec<Arc<Content>> = nested
             .into_iter()
             .enumerate()
@@ -695,7 +697,7 @@ impl Addressing {
 
     /// Vrai si cette adresse peut aller à cet équipement, ou à ce port : elle est libre, ou déjà à lui. L'adresse de gestion est souvent celle
     /// d'un port ; deux ports, eux, n'ont pas la même.
-    pub fn gives(&self, address: IpAddr, device: &ObjectId, port: Option<&ObjectId>) -> bool {
+    fn gives(&self, address: IpAddr, device: &ObjectId, port: Option<&ObjectId>) -> bool {
         let Some(rank) = self.document.rank(device) else {
             return false;
         };

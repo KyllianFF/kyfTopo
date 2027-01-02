@@ -410,3 +410,44 @@ fn un_schema_vide_n_a_rien_a_montrer() {
     assert!(!own(vec![pc("PC-1", "DHCP")], Vec::new()).is_empty());
     assert!(!own(Vec::new(), vec![vlan(10, "Bureaux", &["10.0.10.0/24"])]).is_empty());
 }
+
+/// Une proposition ne tient que si elle se referait à l'identique.
+#[test]
+fn une_proposition_se_refait_avant_de_se_donner() {
+    let at = |address: &str, vlan_of: u16, others: &[&str]| {
+        let port = with_port(pc("PC-1", ""), "eth0", PortNature::Physical, address);
+        let switch = with_port(device("switch", "SW", ""), "Gi1", PortNature::Physical, "");
+        let mut devices = vec![port, within(switch, vlan_of)];
+        devices.extend(others.iter().map(|address| pc(&format!("PC-{address}"), address)));
+        Addressing::new(&document(
+            devices,
+            vec![cable("PC-1:eth0", "SW:Gi1")],
+            vec![
+                vlan(10, "Bureaux", &["10.0.10.0/24"]),
+                vlan(20, "Serveurs", &["10.0.20.0/24"]),
+            ],
+        ))
+    };
+    let (device, port) = (id("PC-1"), id("eth0"));
+    let first = at("10.0.20.77/24", 10, &["10.0.10.1"]);
+    let (rank, address) = first.spare(&device, Some(&port)).unwrap();
+    assert_eq!(address, ip("10.0.10.2"));
+    let offer = Offer::new(&first.ranges[rank], address);
+    let standing = |own: &Addressing| own.standing(&offer, &device, Some(&port));
+    assert_eq!(standing(&first), Standing::Holds);
+    // Passé au VLAN 20, ou corrigé : il n'en a plus besoin.
+    assert_eq!(standing(&at("10.0.20.77/24", 20, &["10.0.10.1"])), Standing::Gone);
+    assert_eq!(standing(&at("10.0.10.9/24", 10, &["10.0.10.1"])), Standing::Gone);
+    // Une autre se propose, ou celle-là est prise.
+    assert_eq!(standing(&at("10.0.20.77/24", 10, &[])), Standing::Gone);
+    let taken = at("10.0.20.77/24", 10, &["10.0.10.1", "10.0.10.2"]);
+    assert_eq!(standing(&taken), Standing::Taken);
+    let here = at("10.0.10.2/24", 10, &["10.0.10.1"]);
+    assert_eq!(standing(&here), Standing::Here);
+    // Ni l'équipement ni le port d'un autre.
+    assert_eq!(first.standing(&offer, &id("PC-9"), None), Standing::Taken);
+    assert_ne!(
+        first.standing(&offer, &device, Some(&id("eth9"))),
+        Standing::Holds
+    );
+}
