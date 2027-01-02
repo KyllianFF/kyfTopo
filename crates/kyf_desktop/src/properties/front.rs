@@ -388,11 +388,13 @@ impl Properties {
                 let keys = ui.input(|input| input.modifiers);
                 let before = self.ports.cell.replace(line.id.clone());
                 if changes && !checks && keys.shift {
-                    // De la dernière case touchée à celle-ci, dans l'ordre des numéros.
+                    // De la dernière case touchée à celle-ci, dans l'ordre des numéros. Ce que le filtre cache n'est pas pris sans le voir.
                     let own = |id: &ObjectId| line_of_id(&cells, lines, id);
                     let first = before.as_ref().and_then(own).unwrap_or(rank);
                     let suite = first.min(rank)..=first.max(rank);
-                    let suite = suite.filter_map(line_of).map(|(line, _)| line.id.clone());
+                    let suite = suite.filter_map(line_of).map(|(line, _)| line);
+                    let suite: Vec<_> = suite.filter(|line| self.ports.passes(line)).collect();
+                    let suite = suite.into_iter().map(|line| line.id.clone());
                     self.ports.checked.extend(suite);
                 } else if changes && (checks || keys.command) {
                     self.ports.turn(&line.id);

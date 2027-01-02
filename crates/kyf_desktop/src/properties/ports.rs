@@ -8,7 +8,7 @@ use super::cable::section;
 use super::panel::{See, body_pad};
 use super::pieces::{Note, Tone, choice};
 use super::port_fields::Form;
-use super::port_row::{self, PAD, RANK, mono};
+use super::port_row::{self, PAD, RANK, Room, mono};
 use super::{Active, Ask, Enter, Entry, Properties};
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use crate::widgets::{
@@ -53,8 +53,10 @@ const CHEVRON: f32 = 16.0;
 const PART: f32 = 8.0;
 /// Entre deux morceaux d'une ligne.
 pub(super) const BETWEEN: f32 = 8.0;
-/// La colonne des noms, au moins et au plus. Plus long, un nom perd son milieu.
+/// La colonne des noms, au moins et au plus. Quand la place ne manque pas, elle grandit tant qu'il reste `LEAST` à ce qui la suit. Un nom plus
+/// long a son propre rang.
 const NAME: (f32, f32) = (32.0, 106.0);
+const LEAST: f32 = 171.0;
 /// Ce que la bande des ports choisis laisse autour d'elle, la hauteur de ses boutons, et l'écart entre ses deux rangs.
 const BAND: Vec2 = vec2(8.0, 7.5);
 pub(super) const BAND_BUTTON: f32 = 26.0;
@@ -138,13 +140,15 @@ struct Seen {
     list: PortList,
     /// `None` : trop de ports.
     front: Option<Front>,
-    /// La largeur du nom le plus long.
-    widest: f32,
+    /// La largeur de chaque nom de `list`.
+    names: Vec<f32>,
     /// Le filtre qui a donné `found`, et le port déplié alors : il se montre toujours.
     text: String,
     shown: Shown,
     open: Option<ObjectId>,
     found: Vec<usize>,
+    /// Le rang, dans `found`, du port qui ne se montre que parce qu'il est déplié.
+    extra: Option<usize>,
     /// La hauteur de chaque ligne de `list`, et pour quelle largeur de texte, à quelle échelle.
     heights: Vec<f32>,
     fits: (f32, f32),
@@ -157,8 +161,22 @@ impl Seen {
         self.found.iter().filter_map(|rank| self.list.lines.get(*rank))
     }
 
+    /// Celles que le filtre laisse passer.
+    fn passing(&self) -> impl Iterator<Item = &PortLine> {
+        let lines = self.lines().enumerate();
+        lines
+            .filter(|(rank, _)| Some(*rank) != self.extra)
+            .map(|(_, line)| line)
+    }
+
     fn line(&self, rank: usize) -> Option<&PortLine> {
         self.list.lines.get(*self.found.get(rank)?)
+    }
+
+    /// La largeur du nom du port de ce rang.
+    fn name(&self, rank: usize) -> f32 {
+        let own = self.found.get(rank).and_then(|rank| self.names.get(*rank));
+        own.copied().unwrap_or_default()
     }
 
     /// Où commence la ligne de ce rang, depuis le haut de la liste. Après la dernière : la hauteur de toutes.
@@ -168,10 +186,11 @@ impl Seen {
     }
 
     /// Mesure les lignes pour cette largeur, puis les range l'une sous l'autre.
-    fn stack(&mut self, ui: &Ui, width: f32) {
-        let fits = (width, ui.ctx().pixels_per_point());
+    fn stack(&mut self, ui: &Ui, columns: Columns) {
+        let fits = (columns.rest, ui.ctx().pixels_per_point());
         if self.fits != fits {
-            self.heights = port_row::heights(ui, &self.list, width);
+            let rooms = self.names.iter().map(|name| columns.room(*name));
+            self.heights = port_row::heights(ui, &self.list, rooms);
             self.fits = fits;
         } else if !self.tops.is_empty() {
             return;
@@ -205,13 +224,32 @@ struct Columns {
 }
 
 impl Columns {
-    fn of(width: f32, widest: f32, changes: bool) -> Self {
+    fn of(width: f32, names: &[f32], changes: bool) -> Self {
         let check = if changes { CHECK } else { 0.0 };
-        let name = widest.clamp(NAME.0, NAME.1);
+        let free = width - check - BETWEEN - CHEVRON - 4.0;
+        let most = (free - LEAST).max(NAME.1);
+        // Un nom trop long pour elle n'élargit pas la colonne des autres.
+        let fits = names.iter().copied().filter(|name| *name <= most);
+        let name = fits.fold(NAME.0, f32::max);
         Self {
             check,
             name,
-            rest: width - check - name - BETWEEN - CHEVRON - 4.0,
+            rest: free - name,
+        }
+    }
+
+    /// La place de ce qui suit un nom de cette largeur : la colonne d'à côté, ou toute la ligne si le nom a son propre rang.
+    fn room(self, name: f32) -> Room {
+        if name <= self.name {
+            Room {
+                width: self.rest,
+                after: None,
+            }
+        } else {
+            Room {
+                width: self.name + BETWEEN + self.rest,
+                after: Some(name + BETWEEN),
+            }
         }
     }
 }
@@ -308,6 +346,11 @@ impl Ports {
         lines.filter(|line| self.checked.contains(&line.id)).collect()
     }
 
+    /// Vrai si le filtre laisse passer ce port : un choix de plusieurs à la fois ne prend que ceux-là.
+    pub(super) fn passes(&self, line: &PortLine) -> bool {
+        self.shown.takes(line) && line.matches(&self.filter)
+    }
+
     pub(super) fn turn(&mut self, port: &ObjectId) {
         if !self.checked.remove(port) {
             self.checked.insert(port.clone());
@@ -329,9 +372,6 @@ impl Ports {
             for place in [&mut self.open, &mut self.row, &mut self.cell] {
                 place.take_if(|port| !known.contains(port));
             }
-            // En chasse fixe, le plus long en signes est le plus large.
-            let longest = list.lines.iter().max_by_key(|line| line.name.chars().count());
-            let widest = longest.map_or(0.0, |line| breadth(ui, &line.name, mono(TEXT)));
             // Renommé, le port déplié change de place dans la liste : on le suit.
             let rank = |list: &PortList| {
                 let open = self.open.as_ref()?;
@@ -340,7 +380,7 @@ impl Ports {
             let before = self.seen.as_ref().and_then(|seen| rank(&seen.list));
             self.reveals |= before.is_some() && before != rank(&list);
             self.seen = Some(Arc::new(Seen {
-                widest,
+                names: port_row::names(ui, &list),
                 version,
                 // Sans aucune prise, la liste vient seule.
                 front: (1..=MOST_CELLS)
@@ -350,6 +390,7 @@ impl Ports {
                 shown: Shown::All,
                 open: None,
                 found: Vec::new(),
+                extra: None,
                 heights: Vec::new(),
                 fits: (0.0, 0.0),
                 tops: Vec::new(),
@@ -366,10 +407,17 @@ impl Ports {
         }
         let is_same = seen.text == self.filter && seen.shown == self.shown && seen.open == self.open;
         if seen.found.is_empty() || !is_same {
-            let takes = |line: &PortLine| self.shown.takes(line) && line.matches(&self.filter);
-            let lines = seen.list.lines.iter().enumerate();
-            let found = lines.filter(|(_, line)| Some(&line.id) == self.open.as_ref() || takes(line));
-            seen.found = found.map(|(rank, _)| rank).collect();
+            let (mut found, mut extra) = (Vec::new(), None);
+            for (rank, line) in seen.list.lines.iter().enumerate() {
+                let takes = self.shown.takes(line) && line.matches(&self.filter);
+                if !takes && Some(&line.id) == self.open.as_ref() {
+                    extra = Some(found.len());
+                }
+                if takes || extra == Some(found.len()) {
+                    found.push(rank);
+                }
+            }
+            (seen.found, seen.extra) = (found, extra);
             (seen.text, seen.shown, seen.open) = (self.filter.clone(), self.shown, self.open.clone());
             seen.tops.clear();
         }
@@ -378,8 +426,8 @@ impl Ports {
     /// Mesure les lignes si leur largeur a changé, même bouton enfoncé : la fenêtre s'élargit peut-être.
     fn stack(&mut self, ui: &Ui, changes: bool) {
         if let Some(seen) = self.seen.as_mut().and_then(Arc::get_mut) {
-            let columns = Columns::of(ui.available_width(), seen.widest, changes);
-            seen.stack(ui, columns.rest);
+            let columns = Columns::of(ui.available_width(), &seen.names, changes);
+            seen.stack(ui, columns);
         }
     }
 }
@@ -628,7 +676,7 @@ impl Properties {
         response
     }
 
-    /// La case qui choisit tout ce que la liste montre, ce que l'on y cherche, et quels ports.
+    /// La case qui choisit tout ce que le filtre laisse passer, ce que l'on y cherche, et quels ports.
     fn sorts(&mut self, ui: &mut Ui, see: &See<'_>, key: &(Work, ObjectId), seen: &Seen) {
         let palette = see.palette;
         let (_, mut rect) = ui.allocate_space(vec2(ui.available_width(), SMALL_HEIGHT));
@@ -659,12 +707,15 @@ impl Properties {
 
     /// La case devant le filtre. Un trait : une partie seulement est choisie.
     fn all_ports(&mut self, ui: &Ui, palette: &Palette, rect: Rect, seen: &Seen) {
-        let on = seen.lines().filter(|line| self.ports.checked.contains(&line.id));
-        let on = on.count();
+        let (mut count, mut on) = (0, 0);
+        for line in seen.passing() {
+            count += 1;
+            on += usize::from(self.ports.checked.contains(&line.id));
+        }
         let place = rect.with_max_x(rect.left() + CHECK);
         let response = ui.interact(place, Id::unique(details::ALL_PORTS), Sense::click());
         self.own.push(response.id);
-        let is_all = on > 0 && on == seen.found.len();
+        let is_all = on > 0 && on == count;
         response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, is_all, details::ALL_PORTS));
         if on > 0 && !is_all {
             ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -676,7 +727,7 @@ impl Properties {
         let square = check(ui, palette, place, (is_all, on > 0), looks);
         focus_ring(ui, &response, square, palette);
         if response.clicked() {
-            for line in seen.lines() {
+            for line in seen.passing() {
                 if is_all {
                     self.ports.checked.remove(&line.id);
                 } else {
@@ -706,6 +757,8 @@ impl Properties {
             if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowDown)) {
                 self.ports.row = None;
                 self.enters = Some(Enter::First);
+                // Tout de suite : le premier champ d'un port déplié le prendrait.
+                self.first(key);
             }
         }
     }
@@ -721,7 +774,7 @@ impl Properties {
         let unites = !(is_low && has_more);
         Measure {
             chosen,
-            hidden: chosen.saturating_sub(seen.lines().filter(is_on).count()),
+            hidden: chosen.saturating_sub(seen.passing().filter(is_on).count()),
             unites,
             height: tall(if unites { 2.0 } else { 1.0 }),
         }
@@ -737,7 +790,8 @@ impl Properties {
             unites,
             height,
         } = self.measure(ui, seen);
-        let text = details::checked(count, hidden);
+        let wired = chosen.iter().filter(|line| line.is_wired).count();
+        let text = details::checked(count, wired, hidden);
         announce(ui, "ports choisis", ui.cursor().min, &text);
 
         let all_off = chosen.iter().all(|line| line.is_disabled);
@@ -799,8 +853,10 @@ impl Properties {
         if breadth(ui, &text, font.clone()) <= room.x {
             written(ui, &text, font, color, inner.min, room);
         } else {
-            let short = details::checked_short(count, hidden);
-            written(ui, &short, font, color, inner.min, room);
+            let short = details::checked_short(count, wired, hidden);
+            let fits = |text: &&String| breadth(ui, text, font.clone()) <= room.x;
+            let short = short.iter().find(fits).or(short.last()).unwrap_or(&text);
+            written(ui, short, font, color, inner.min, room);
             let place = Rect::from_min_size(inner.min, room);
             let node = ui.interact(place, ui.scope_id().with("combien"), Sense::hover());
             node.on_hover_text(&text);
@@ -864,7 +920,7 @@ impl Properties {
             self.nothing(ui, see, asks);
             return;
         }
-        let columns = Columns::of(ui.available_width(), seen.widest, see.session.changes());
+        let columns = Columns::of(ui.available_width(), &seen.names, see.session.changes());
         let builder = UiBuilder::new()
             .scope_id(Id::unique("Liste des ports"))
             .accessibility_role(Role::ListBox)
@@ -878,9 +934,12 @@ impl Properties {
             let count = seen.found.len();
             let end = open.as_ref().map_or(count, |(rank, _)| rank + 1);
             let top = ui.cursor().top();
-            self.lines(ui, see, key, (seen, columns), 0..end, asks);
-            if let Some((_, port)) = open {
+            let mut goes = self.lines(ui, see, key, (seen, columns), 0..end, asks);
+            // Ce que prennent les réglages du port déplié, entre sa ligne et la suivante.
+            let mut apart = 0.0;
+            if let Some((rank, port)) = open {
                 self.unfolded(ui, see, key, &port, asks);
+                apart = ui.cursor().top() - top - seen.top(end);
                 if std::mem::take(&mut self.ports.reveals) {
                     let head = top + seen.top(end - 1);
                     let head = head - self.covered();
@@ -889,7 +948,25 @@ impl Properties {
                     let room = ui.clip_rect().height();
                     ui.scroll_to_rect(whole.with_max_y(whole.bottom().min(whole.top() + room)), None);
                 }
-                self.lines(ui, see, key, (seen, columns), end..count, asks);
+                goes = goes.or(self.lines(ui, see, key, (seen, columns), end..count, asks));
+                if self.ports.open.is_none() && seen.extra == Some(rank) {
+                    // Repliée, cette ligne s'en va : le clavier passe à la suivante, qui prend sa place, sinon à celle d'avant.
+                    apart = seen.top(rank) - seen.top(end);
+                    goes = (rank + 1 < count).then_some(rank + 1).or(rank.checked_sub(1));
+                    if goes.is_none() {
+                        self.enters = Some(Enter::At(filter_id(key)));
+                    }
+                }
+            }
+            if let Some((rank, line)) = goes.and_then(|rank| Some((rank, seen.line(rank)?))) {
+                self.ports.row = Some(line.id.clone());
+                self.enters = Some(Enter::At(row_id(key, &line.id)));
+                // Elle n'est peut-être pas encore dessinée.
+                let from = top + if rank < end { 0.0 } else { apart };
+                let rows = from + seen.top(rank)..=from + seen.top(rank + 1);
+                let place = Rect::from_x_y_ranges(ui.max_rect().x_range(), rows).expand2(vec2(0.0, 4.0));
+                ui.scroll_to_rect(place.with_min_y(place.top() - self.covered()), None);
+                ui.ctx().request_repaint();
             }
             bound_to(ui, ui.min_rect().intersect(ui.clip_rect()));
             ui.ctx()
@@ -926,7 +1003,7 @@ impl Properties {
         }
     }
 
-    /// Des lignes qui se suivent. Seules celles que l'on voit se dessinent, et celle qui a le clavier.
+    /// Des lignes qui se suivent. Seules celles que l'on voit se dessinent, et celle qui a le clavier. Rend le rang où une touche l'envoie.
     fn lines(
         &mut self,
         ui: &mut Ui,
@@ -935,9 +1012,9 @@ impl Properties {
         (seen, columns): (&Seen, Columns),
         range: Range<usize>,
         asks: &mut Vec<Ask>,
-    ) {
+    ) -> Option<usize> {
         if range.is_empty() {
-            return;
+            return None;
         }
         let tall = seen.top(range.end) - seen.top(range.start);
         let (_, whole) = ui.allocate_space(vec2(ui.available_width(), tall));
@@ -973,19 +1050,12 @@ impl Properties {
                 ui,
                 see,
                 (rect, id),
-                (line, &seen.list, columns),
+                (line, seen.name(rank), &seen.list, columns),
                 (rank, seen.found.len(), stop),
                 asks,
             );
         }
-        if let Some(line) = goes.and_then(|rank| seen.line(rank)) {
-            self.ports.row = Some(line.id.clone());
-            self.enters = Some(Enter::At(row_id(key, &line.id)));
-            // Elle n'est peut-être pas encore dessinée.
-            let place = place(goes.unwrap_or_default()).expand2(vec2(0.0, 4.0));
-            ui.scroll_to_rect(place.with_min_y(place.top() - self.covered()), None);
-            ui.ctx().request_repaint();
-        }
+        goes
     }
 
     fn line(
@@ -993,7 +1063,7 @@ impl Properties {
         ui: &mut Ui,
         see: &See<'_>,
         (rect, id): (Rect, Id),
-        (line, list, columns): (&PortLine, &PortList, Columns),
+        (line, name, list, columns): (&PortLine, f32, &PortList, Columns),
         (rank, count, stop): (usize, usize, usize),
         asks: &mut Vec<Ask>,
     ) {
@@ -1043,14 +1113,19 @@ impl Properties {
                 self.ports.turn(&line.id);
             }
         }
-        // La fin du nom dit quel port c'est : c'est le milieu qui s'en va.
-        let short = shortened(ui, &line.name, columns.name, &mono(TEXT));
-        let name = short.as_deref().unwrap_or(&line.name);
+        let room = columns.room(name);
+        let (beside, most) = match room.after {
+            None => (columns.name + BETWEEN, columns.name + 1.0),
+            Some(_) => (0.0, room.width),
+        };
+        // Plus long que toute la ligne, il perd son milieu : sa fin dit quel port c'est.
+        let short = shortened(ui, &line.name, most, &mono(TEXT));
+        let text = short.as_deref().unwrap_or(&line.name);
         let at = pos2(rect.left() + columns.check, rect.top());
-        written(ui, name, mono(TEXT), ink, at, vec2(columns.name, FIRST));
+        written(ui, text, mono(TEXT), ink, at, vec2(most, FIRST));
 
-        let corner = vec2(at.x + columns.name + BETWEEN, at.y);
-        let laid = port_row::lay(ui, line, list, columns.rest);
+        let corner = vec2(at.x + beside, at.y);
+        let laid = port_row::lay(ui, line, list, room);
         laid.paint(ui.painter(), palette, corner, [ink, second]);
         if let Some((link, end)) = laid.link.zip(line.towards.first()) {
             let place = link.translate(corner);

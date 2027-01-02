@@ -654,26 +654,44 @@ pub fn shade(color: Color) -> Token {
     tint(color)
 }
 
-/// « 2 ports choisis », et combien le filtre en cache.
-pub fn checked(chosen: usize, hidden: usize) -> String {
-    let text = match chosen {
+/// « 4 ports choisis, dont 1 relié », et combien le filtre en cache. Ceux qui sont reliés se disent : un réglage y coupe un câble en service.
+pub fn checked(chosen: usize, wired: usize, hidden: usize) -> String {
+    let mut text = match chosen {
         1 => "1 port choisi".to_owned(),
         _ => format!("{} ports choisis", count(chosen)),
     };
-    match hidden {
-        0 => text,
-        hidden => format!("{text}, {} hors du filtre", count(hidden)),
+    match (chosen, wired) {
+        (_, 0) => {}
+        (1, _) => text += ", relié",
+        _ => text += &format!(", dont {} relié{}", count(wired), plural(wired)),
     }
+    if hidden > 0 {
+        text += &format!(", {} hors du filtre", count(hidden));
+    }
+    text
 }
 
-/// La même chose quand la place manque : « 3 choisis, 1 caché ».
-pub fn checked_short(chosen: usize, hidden: usize) -> String {
-    let plural = |count: usize| if count > 1 { "s" } else { "" };
-    let text = format!("{} choisi{}", count(chosen), plural(chosen));
-    match hidden {
-        0 => text,
-        hidden => format!("{text}, {} caché{}", count(hidden), plural(hidden)),
+/// La même chose quand la place manque, du plus long au plus court : « 4 choisis, 1 relié, 1 caché », « 1 relié sur 4, 1 caché », puis
+/// « 1 relié sur 4 ».
+pub fn checked_short(chosen: usize, wired: usize, hidden: usize) -> Vec<String> {
+    let all = format!("{} choisi{}", count(chosen), plural(chosen));
+    let hides = match hidden {
+        0 => String::new(),
+        _ => format!(", {} caché{}", count(hidden), plural(hidden)),
+    };
+    if wired == 0 {
+        return vec![format!("{all}{hides}"), all];
     }
+    let own = format!("{} relié{}", count(wired), plural(wired));
+    let of = match chosen {
+        1 => own.clone(),
+        _ => format!("{own} sur {}", count(chosen)),
+    };
+    vec![format!("{all}, {own}{hides}"), format!("{of}{hides}"), of]
+}
+
+fn plural(count: usize) -> &'static str {
+    if count > 1 { "s" } else { "" }
 }
 
 /// Après « Retirer le port », pour le lecteur d'écran.

@@ -1,5 +1,6 @@
 //! Une ligne de la liste des ports (planche 2T) : au premier rang, l'équipement d'en face et son port ; au second, le mode et les VLAN.
-//! Sans câble, tout tient sur un rang. Un texte trop long passe à la ligne : il ne se coupe pas.
+//! Sans câble, tout tient sur un rang. Un texte trop long passe à la ligne : il ne se coupe pas. Un nom de port trop long pour sa colonne a son
+//! propre rang, au-dessus des autres.
 //!
 //! La liste est virtuelle : elle demande la hauteur de ses milliers de lignes sans les composer. Une ligne dont les textes tiennent à coup
 //! sûr a une hauteur connue d'avance ; les autres se composent, une fois.
@@ -272,9 +273,20 @@ impl Flow<'_> {
     fn list(&mut self, text: &str) {
         let font = mono(SMALL);
         let each = breadth(self.ui, "0000000000", font.clone()) / 10.0;
+        let most = |left: f32| ((self.width - left) / each).floor().max(1.0) as usize;
         let left = if self.left > 0.0 { self.left + BETWEEN } else { 0.0 };
+        let first = text.split_inclusive(',').next().unwrap_or_default();
+        let fits = first.chars().count() <= most(left);
+        let (left, most) = if fits {
+            (left, most(left))
+        } else {
+            (0.0, most(0.0))
+        };
+        if !fits && self.left > 0.0 {
+            // Son début ne se plie pas : il va à la ligne en entier.
+            self.next_rank();
+        }
         self.left = left;
-        let most = ((self.width - left) / each).floor().max(1.0) as usize;
         let (text, is_cut) = after_commas(text, most, MOST_RANKS);
         self.laid.is_cut |= is_cut;
         let galley = self.galley(&text, &font, f32::INFINITY);
@@ -305,12 +317,16 @@ impl Flow<'_> {
     }
 }
 
-/// Plie une liste après ses virgules : `most` signes par rang, `ranks` rangs au plus. Vrai si la fin n'y est pas.
+/// Plie une liste après ses virgules, ou après le point qui suit le VLAN non tagué : `most` signes par rang, `ranks` rangs au plus. Vrai si la
+/// fin n'y est pas.
 fn after_commas(text: &str, most: usize, ranks: usize) -> (String, bool) {
     let mut out = String::new();
     let (mut rank, mut length) = (1, 0);
-    for part in text.split_inclusive(',') {
-        let own = part.chars().count();
+    let parts = text
+        .split_inclusive(',')
+        .flat_map(|part| part.split_inclusive("· "));
+    for part in parts {
+        let own = part.trim_end().chars().count();
         // Le dernier rang garde la place des points.
         let room = if rank == ranks {
             most.saturating_sub(1)
@@ -326,18 +342,49 @@ fn after_commas(text: &str, most: usize, ranks: usize) -> (String, bool) {
             (rank, length) = (rank + 1, 0);
         }
         out.push_str(part);
-        length += own;
+        length += part.chars().count();
     }
     (out, false)
 }
 
-/// Compose la ligne de ce port dans cette largeur.
-pub fn lay(ui: &Ui, line: &PortLine, list: &PortList, width: f32) -> Laid {
+/// La place des textes qui suivent le nom du port.
+#[derive(Clone, Copy)]
+pub struct Room {
+    pub width: f32,
+    /// Le nom du port a son propre rang : où il finit. « Libre » tient encore derrière lui ; un équipement d'en face va dessous.
+    pub after: Option<f32>,
+}
+
+/// La somme des signes d'un texte. `None` : un signe absent des polices s'y compte pour rien, alors qu'un carré se dessine.
+fn summed(fonts: &mut FontsView<'_>, text: &str, font: &FontId) -> Option<f32> {
+    let signs = text.chars().map(|sign| Some(fonts.glyph_width(font, sign)));
+    signs.map(|wide| wide.filter(|wide| *wide > 0.0)).sum()
+}
+
+/// La largeur du nom de chaque port, au pixel du dessus. En chasse fixe, c'est la somme de ses signes.
+pub fn names(ui: &Ui, list: &PortList) -> Vec<f32> {
+    let font = mono(TEXT);
+    let quick: Vec<Option<f32>> = ui.fonts_mut(|fonts| {
+        let lines = list.lines.iter();
+        lines.map(|line| summed(fonts, &line.name, &font)).collect()
+    });
+    let lines = list.lines.iter().zip(quick);
+    lines
+        .map(|(line, quick)| quick.map_or_else(|| breadth(ui, &line.name, font.clone()), f32::ceil))
+        .collect()
+}
+
+/// Compose la ligne de ce port dans cette place.
+pub fn lay(ui: &Ui, line: &PortLine, list: &PortList, room: Room) -> Laid {
+    let (left, rank) = match room.after {
+        Some(_) if line.is_wired => (0.0, 1),
+        after => (after.unwrap_or_default(), 0),
+    };
     let mut flow = Flow {
         ui,
-        width,
-        left: 0.0,
-        rank: 0,
+        width: room.width,
+        left,
+        rank,
         laid: Laid::default(),
     };
     let setting = Setting::of(line);
@@ -357,72 +404,74 @@ pub fn lay(ui: &Ui, line: &PortLine, list: &PortList, width: f32) -> Laid {
             flow.text(&text, &regular(TEXT), Ink::Second, 0.0);
         }
     }
-    if line.is_wired && !setting.is_empty() {
+    if (line.is_wired || room.after.is_some()) && !setting.is_empty() {
         flow.next_rank();
     }
     flow.setting(&setting, list);
     flow.laid
 }
 
-/// La hauteur de chaque ligne dans cette largeur. Seules celles qui pourraient se plier se composent.
-pub fn heights(ui: &Ui, list: &PortList, width: f32) -> Vec<f32> {
+/// La hauteur de chaque ligne dans sa place. Seules celles qui pourraient se plier se composent.
+pub fn heights(ui: &Ui, list: &PortList, rooms: impl Iterator<Item = Room> + Clone) -> Vec<f32> {
     let quick: Vec<Option<f32>> = ui.fonts_mut(|fonts| {
-        let lines = list.lines.iter();
-        lines
-            .map(|line| known(fonts, line, list, width - DOUBT))
-            .collect()
+        let lines = list.lines.iter().zip(rooms.clone());
+        lines.map(|(line, room)| known(fonts, line, list, room)).collect()
     });
-    let lines = list.lines.iter().zip(quick);
+    let lines = list.lines.iter().zip(rooms).zip(quick);
     lines
-        .map(|(line, quick)| quick.unwrap_or_else(|| lay(ui, line, list, width).height()))
+        .map(|((line, room), quick)| quick.unwrap_or_else(|| lay(ui, line, list, room).height()))
         .collect()
 }
 
 /// Sa hauteur, si ses textes tiennent sans se plier.
-fn known(fonts: &mut FontsView<'_>, line: &PortLine, list: &PortList, width: f32) -> Option<f32> {
-    let mut wide = |text: &str, font: &FontId, gap: f32| -> f32 {
-        let signs = text.chars().map(|sign| fonts.glyph_width(font, sign));
-        signs.sum::<f32>() + gap
-    };
+fn known(fonts: &mut FontsView<'_>, line: &PortLine, list: &PortList, room: Room) -> Option<f32> {
+    let width = room.width - DOUBT;
+    let mut wide = |text: &str, font: &FontId, gap: f32| summed(fonts, text, font).map(|own| own + gap);
     let (text, small) = (mono(TEXT), mono(SMALL));
-    let first = match line.towards.first() {
+    let mut first = match line.towards.first() {
         Some(end) => {
-            let more = others(line).map_or(0.0, |more| wide(&more, &regular(SMALL), BETWEEN));
-            wide(&end.name, &strong(TEXT), 0.0) + wide(&end.port, &text, CLOSE) + more
+            let more = match others(line) {
+                Some(more) => wide(&more, &regular(SMALL), BETWEEN)?,
+                None => 0.0,
+            };
+            wide(&end.name, &strong(TEXT), 0.0)? + wide(&end.port, &text, CLOSE)? + more
         }
-        None if line.is_spare => wide(details::LEGEND[2], &regular(TEXT), 0.0),
-        None => wide(&line.without_cable(), &regular(TEXT), 0.0),
+        None if line.is_spare => wide(details::LEGEND[2], &regular(TEXT), 0.0)?,
+        None => wide(&line.without_cable(), &regular(TEXT), 0.0)?,
     };
     let own = Setting::of(line);
     let around = BETWEEN + 2.0 * INSIDE + 1.0;
     let mut second = if own.mode.is_empty() {
         0.0
     } else {
-        wide(own.mode, &strong(SMALL), around)
+        wide(own.mode, &strong(SMALL), around)?
     };
     for (rank, number) in own.access.into_iter().enumerate() {
         let Some(number) = number else { continue };
-        second += wide(&number.to_string(), &small, around);
+        second += wide(&number.to_string(), &small, around)?;
         second += match list.vlans.get(&number) {
-            _ if rank == 1 => wide(WITH_VOICE, &regular(SMALL), BETWEEN),
-            Some((name, _)) => wide(name, &regular(SMALL), BETWEEN),
+            _ if rank == 1 => wide(WITH_VOICE, &regular(SMALL), BETWEEN)?,
+            Some((name, _)) => wide(name, &regular(SMALL), BETWEEN)?,
             None => 0.0,
         };
     }
     // Une liste de VLAN est en chasse fixe : tous ses signes ont la même largeur, sauf peut-être le point du milieu.
-    second += wide(own.list, &small, BETWEEN);
+    second += wide(own.list, &small, BETWEEN)?;
     if let Some(bundle) = &own.bundle {
-        second += wide(bundle, &regular(SMALL), BETWEEN);
+        second += wide(bundle, &regular(SMALL), BETWEEN)?;
     }
     if own.is_off {
-        second += wide(&off(), &regular(SMALL), BETWEEN);
+        second += wide(&off(), &regular(SMALL), BETWEEN)?;
     }
-    let ranks = if !line.is_wired {
-        (first + second <= width).then_some(1)
-    } else if first > width || second > width {
-        None
+    let named = usize::from(room.after.is_some() && line.is_wired);
+    if !line.is_wired {
+        first += room.after.unwrap_or_default();
+    }
+    let ranks = if line.is_wired || room.after.is_some() {
+        let own = if own.is_empty() { 1 } else { 2 };
+        (first <= width && second <= width).then_some(named + own)
     } else {
-        Some(if own.is_empty() { 1 } else { 2 })
+        (first + second <= width).then_some(1)
     };
     ranks.map(height)
 }
@@ -440,5 +489,8 @@ mod tests {
         assert_eq!(fold("10,20,30,40", 6, 2), ("10,20,\n30,40".to_owned(), false));
         assert_eq!(fold("10,20,30,40,50", 6, 2), ("10,20,\n30,…".to_owned(), true));
         assert_eq!(fold("1000-2000", 4, 3), ("1000-2000".to_owned(), false));
+        let long = "U 4094 · T 1000-2000,3";
+        assert_eq!(fold(long, 21, 3), ("U 4094 · T 1000-2000,\n3".to_owned(), false));
+        assert_eq!(fold(long, 15, 3), ("U 4094 · \nT 1000-2000,3".to_owned(), false));
     }
 }
