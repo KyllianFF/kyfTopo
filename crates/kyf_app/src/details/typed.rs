@@ -64,6 +64,20 @@ pub enum Field {
 }
 
 impl Field {
+    /// Le port déplié où est ce champ.
+    pub fn port(&self) -> Option<&ObjectId> {
+        match self {
+            Self::PortName(port)
+            | Self::PortSpeed(port)
+            | Self::PortDescription(port)
+            | Self::PortUntagged(port)
+            | Self::PortTagged(port)
+            | Self::PortVoice(port)
+            | Self::PortAddress(port) => Some(port),
+            _ => None,
+        }
+    }
+
     /// Le libellé. Pour un port, celui du lecteur d'écran : la rangée montre le nom du port.
     pub fn label(&self) -> &'static str {
         match self {

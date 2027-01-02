@@ -81,7 +81,7 @@ fn chip(window: &Window) -> String {
 }
 
 /// Les ports de la liste, sans la façade.
-fn rows(window: &Window) -> Vec<String> {
+pub(crate) fn rows(window: &Window) -> Vec<String> {
     let Some(list) = window.query_by_role_and_label(Role::ListBox, "Ports") else {
         return Vec::new();
     };
@@ -92,7 +92,7 @@ fn rows(window: &Window) -> Vec<String> {
 }
 
 /// Combien la liste en a, même sous le bord du tiroir.
-fn count(window: &Window) -> usize {
+pub(crate) fn count(window: &Window) -> usize {
     let list = window.query_by_role_and_label(Role::ListBox, "Ports");
     let first = list.and_then(|list| list.query_all_by_role(Role::ListBoxOption).next());
     first

@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// Un VLAN : sa hauteur, autour de son numéro, puis entre lui et le bord, et entre deux.
-const CHIP: f32 = 26.0;
+pub(super) const CHIP: f32 = 26.0;
 const NUMBER_PAD: f32 = 4.0;
 const PAD: f32 = 4.0;
 const AFTER: f32 = 7.0;
@@ -452,14 +452,16 @@ fn weigh(see: &See<'_>, device: &Device, form: &Form) -> (Option<Grant>, (String
 }
 
 /// Un VLAN, mis en page.
-struct Chip {
+pub(super) struct Chip {
     number: Arc<egui::Galley>,
     name: Arc<egui::Galley>,
+    /// Jusqu'où va ce qui est écrit, et toute la pastille.
+    pub(super) written: f32,
     width: f32,
 }
 
 impl Chip {
-    fn new(ui: &Ui, palette: &Palette, one: &PortVlan, most: f32) -> Self {
+    pub(super) fn new(ui: &Ui, palette: &Palette, one: &PortVlan, most: f32) -> Self {
         let number = one.number.to_string();
         let font = letters(Face::Mono, SMALL);
         let number = ui.painter().layout_no_wrap(number, font, palette.ink);
@@ -468,19 +470,25 @@ impl Chip {
         job.wrap = TextWrapping::truncate_at_width(most - before - 2.0 * AFTER);
         let name = ui.painter().layout_job(job);
         let has_name = !one.shown_name().is_empty();
-        let after = if has_name {
-            AFTER + name.size().x + AFTER
+        let (after, end) = if has_name {
+            (AFTER + name.size().x, AFTER)
         } else {
-            PAD
+            (0.0, PAD)
         };
         Self {
-            width: (before + after).ceil(),
+            written: before + after,
+            width: (before + after + end).ceil(),
             number,
             name,
         }
     }
 
-    fn paint(self, ui: &Ui, palette: &Palette, rect: Rect, one: &PortVlan, is_lit: bool) {
+    /// Vrai si le nom n'a pas sa place.
+    pub(super) fn is_cut(&self) -> bool {
+        self.name.elided
+    }
+
+    pub(super) fn paint(self, ui: &Ui, palette: &Palette, rect: Rect, one: &PortVlan, is_lit: bool) {
         if is_lit {
             palette.hover(ui.painter(), rect);
         }

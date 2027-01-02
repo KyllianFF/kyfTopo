@@ -1,16 +1,16 @@
 //! Les ports d'un seul VLAN (planche 2T, onglet Réseau) : un clic sur lui ne montre plus qu'eux, jusqu'à ce qu'on l'enlève ici.
 
+use super::grant::{CHIP, Chip};
 use super::ports::{Holder, Ports};
 use super::{Enter, Properties};
-use crate::theme::{Palette, RADIUS_TOUCH, SMALL, strong};
-use crate::widgets::{Glyph, SMALL_HEIGHT, announce, clip_node, focus_ring, written};
-use eframe::egui::{CursorIcon, Id, Rect, Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, vec2};
+use crate::theme::{Palette, RADIUS_TOUCH};
+use crate::widgets::{Glyph, announce, clip_node, focus_ring};
+use eframe::egui::{CursorIcon, Id, Rect, Sense, Ui, WidgetInfo, accesskit::Role, vec2};
 use kyf_app::details::{self, PortList, Shown};
 use kyf_app::files::Work;
 use kyf_app::model::{ObjectId, VlanId};
 
-/// Avant le texte, et la place de la croix après lui.
-const PAD: f32 = 8.0;
+/// La place de la croix, après le VLAN.
 const CROSS: f32 = 24.0;
 
 fn drop_id(key: &(Work, ObjectId)) -> Id {
@@ -26,7 +26,8 @@ impl Ports {
         }
         self.filter.clear();
         (self.shown, self.vlan) = (Shown::All, Some(vlan));
-        (self.open, self.row) = (None, None);
+        self.open.fold_all();
+        self.row = None;
     }
 
     /// Un autre équipement vient : le VLAN montré était pour celui d'avant.
@@ -61,11 +62,13 @@ impl Properties {
         key: &(Work, ObjectId),
         (list, vlan, count): (&PortList, VlanId, usize),
     ) {
-        let (_, line) = ui.allocate_space(vec2(ui.available_width(), SMALL_HEIGHT));
+        let (_, line) = ui.allocate_space(vec2(ui.available_width(), CHIP));
         let text = list.vlan_named(vlan);
         announce(ui, "VLAN montré", line.min, &details::vlan_shown(&text, count));
-        let needs = PAD + super::ports::breadth(ui, &text, strong(SMALL)) + 1.0 + CROSS;
-        let rect = Rect::from_min_size(line.min, vec2(needs.min(line.width()), line.height()));
+        let own = list.vlan(vlan, count);
+        let chip = Chip::new(ui, palette, &own, line.width() - CROSS);
+        let wide = (chip.written + CROSS).ceil().min(line.width());
+        let rect = Rect::from_min_size(line.min, vec2(wide, line.height()));
         let id = drop_id(key);
         let response = ui.interact(rect, id, Sense::click());
         self.own.push(id);
@@ -73,17 +76,12 @@ impl Properties {
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
         clip_node(ui, &response);
 
-        let ink = palette.on_active;
-        ui.painter().rect_filled(rect, RADIUS_TOUCH, palette.active);
-        if response.hovered() {
-            let edge = Stroke::new(1.0, ink);
-            ui.painter()
-                .rect_stroke(rect, RADIUS_TOUCH, edge, StrokeKind::Inside);
-        }
-        let room = vec2(rect.width() - PAD - CROSS, rect.height());
-        written(ui, &text, strong(SMALL), ink, rect.min + vec2(PAD, 0.0), room);
+        // La même que dans l'onglet « Réseau », avec sa croix.
+        ui.painter().rect_filled(rect, RADIUS_TOUCH, palette.field);
+        let is_cut = chip.is_cut();
+        chip.paint(ui, palette, rect, &own, response.hovered());
         let cross = rect.right_center() - vec2(CROSS / 2.0, 0.0);
-        Glyph::Close.paint(ui.painter(), cross, ink);
+        Glyph::Close.paint(ui.painter(), cross, palette.ink);
         focus_ring(ui, &response, rect, palette);
 
         if response.has_focus() {
@@ -95,7 +93,6 @@ impl Properties {
             self.ports.is_quiet = super::ports::is_pointed(ui);
             ui.ctx().request_repaint();
         }
-        let is_cut = needs > line.width();
         let more = if is_cut {
             format!("{spoken} ({text})")
         } else {

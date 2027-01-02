@@ -170,6 +170,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - « Réseau » montre aussi les VLAN des ports. « Ajouter » en donne un à une suite de ports, en accès ou tagué : ce que cela change se lit avant, et un seul Ctrl+Z le reprend. Un clic sur un VLAN ne montre que ses ports, dans « Ports ».
 - « Inventaire » commence par l'emplacement et finit par des notes techniques. Passerelle, serveurs DNS et notes se masquent à l'export, ou se signalent.
 - L'onglet « Ports » se lit en lignes : le nom d'en face en entier, puis le mode et les VLAN. « Tous », « Reliés » et « Libres » s'ajoutent au filtre. Sur la façade, un trunk a un trait et une légende dit les quatre états ; un clic ouvre le port, Ctrl+clic et Maj+clic choisissent. Un port a aussi une description.
+- Dans la liste des ports, en déplier un ne replie plus les autres, et la ligne cliquée reste sous la souris. Depuis la façade, un clic ne montre que ce port ; elle grise et souligne ceux qui sont ouverts. Le VLAN dont on regarde les ports garde sa couleur.
 
 ### Retiré
 

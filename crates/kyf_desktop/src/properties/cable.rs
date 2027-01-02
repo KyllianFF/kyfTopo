@@ -128,8 +128,8 @@ impl Chosen<'_> {
     }
 }
 
-fn vlans_id() -> Id {
-    Id::unique("Aller aux VLAN du schéma")
+fn vlans_id(port: Option<&ObjectId>) -> Id {
+    Id::unique(("Aller aux VLAN du schéma", port))
 }
 
 /// Un filet sur toute la largeur du tiroir, entre deux rubriques.
@@ -196,7 +196,15 @@ impl Properties {
     }
 
     /// « VLAN du schéma… », au bout de la ligne qui commence à cette hauteur.
-    pub(super) fn vlans_link(&mut self, ui: &Ui, palette: &Palette, top: f32, asks: &mut Vec<Ask>) {
+    /// `port` : celui dont il est dans les réglages, s'il y en a plusieurs de dépliés.
+    pub(super) fn vlans_link(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        top: f32,
+        port: Option<&ObjectId>,
+        asks: &mut Vec<Ask>,
+    ) {
         let galley = ui
             .painter()
             .layout_no_wrap(details::OPEN_VLANS.to_owned(), strong(TEXT), palette.ink);
@@ -204,7 +212,7 @@ impl Properties {
         let corner = pos2(right - galley.size().x.ceil(), top - 2.0);
         let rect = Rect::from_min_size(corner, vec2(right - corner.x, 20.0));
         let name = details::OPEN_VLANS;
-        let response = link(ui, palette, rect, (vlans_id(), name, name));
+        let response = link(ui, palette, rect, (vlans_id(port), name, name));
         self.own.push(response.id);
         if self.enters == Some(Enter::At(response.id)) && !ui.is_sizing_pass() {
             self.enters = None;
@@ -212,6 +220,7 @@ impl Properties {
             ui.scroll_to_rect(rect, None);
         }
         if response.clicked() {
+            self.ports.opener = port.cloned();
             asks.push(Ask::Vlans);
         }
     }
@@ -219,14 +228,17 @@ impl Properties {
     /// Le clavier revient à « VLAN du schéma… », si le tiroir qui revient le montre. Faux sinon.
     pub fn back_to_vlans(&mut self) -> bool {
         let only = self.target.as_ref().filter(|_| self.is_open);
-        let has_link = only.is_some_and(|target| match &*target.links {
-            [_] => target.devices.is_empty(),
-            _ => self.tab == super::Tab::Ports && target.only().is_some() && self.ports.is_unfolded(),
+        let shown = only.and_then(|target| match &*target.links {
+            [_] => target.devices.is_empty().then(|| vlans_id(None)),
+            _ => {
+                let port = self.ports.came_from();
+                let port = port.filter(|_| self.tab == super::Tab::Ports && target.only().is_some());
+                port.map(|port| vlans_id(Some(port)))
+            }
         });
-        if has_link {
-            self.enters = Some(Enter::At(vlans_id()));
-        }
-        has_link
+        let Some(link) = shown else { return false };
+        self.enters = Some(Enter::At(link));
+        true
     }
 
     /// Le ou les câbles à montrer. `None` s'il y a autre chose.
@@ -260,7 +272,7 @@ impl Properties {
         section(ui, palette);
         let line = ui.cursor().top();
         heading(ui, palette, details::VLANS);
-        self.vlans_link(ui, palette, line, asks);
+        self.vlans_link(ui, palette, line, None, asks);
         ui.add_space(6.0);
         match &own.vlans {
             None => _ = Note::new(Tone::Plain, details::NO_PORT.to_owned()).show(ui, palette),
