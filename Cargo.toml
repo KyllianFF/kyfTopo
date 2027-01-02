@@ -70,6 +70,11 @@ dbg_macro = "deny"
 
 # Jamais `panic = "abort"` : `catch_unwind` retient une panique dans l'écouteur de la barre de titre et dans les fils du disque, et compte sur
 # `unwind`, la valeur de départ.
+# Les essais calculent beaucoup : un peu d'optimisation les rend dix fois plus courts. Les vérifications du code (débordements,
+# « debug_assert ») restent actives.
+[profile.dev]
+opt-level = 1
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
