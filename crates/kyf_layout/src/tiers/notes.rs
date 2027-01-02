@@ -12,6 +12,7 @@ use crate::{area_frame, note_frame};
 use kyf_model::{Area, Document, MAX_COORDINATE, MAX_SIDE, Position};
 use kyf_scene::path::Pen;
 use kyf_scene::{Point, Rect, Scene, Shape};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
@@ -85,12 +86,11 @@ pub fn notes(
             waits.push(slip);
         }
     }
-    // Celles qui ont une seule bonne place d'abord.
+    // D'abord celles de la zone la plus intérieure : posée avant, une note de la grande zone empêcherait la petite de s'agrandir. Puis
+    // celles qui ont un équipement, et donc une seule bonne place.
     waits.sort_by_key(|slip| {
-        (
-            page.slips[*slip].host.is_none(),
-            page.slips[*slip].homes.is_empty(),
-        )
+        let own = &page.slips[*slip];
+        (Reverse(own.homes.len()), own.host.is_none())
     });
     let around = if waits.is_empty() { Vec::new() } else { around() };
     for slip in waits {
@@ -601,19 +601,21 @@ impl<'a> Page<'a> {
         let near = self.rooms.near(place, NEAR * self.wide + AIR);
         let is_close = |(rank, own): &(usize, f64)| *own <= NEAR * self.sides[*rank];
         let Some(host) = slip.host else {
-            // Ceux qui n'ont pas bougé par rapport à elle étaient déjà là.
+            // Elle ne suivait personne. Il suffit d'un nom qui change de côté, ou d'un voisin qui s'en va, pour qu'un seul reste près d'elle.
+            if self.rooms.host(place, &self.sides, self.wide).is_some() {
+                return Seems::Other;
+            }
+            // Ceux qui n'ont ni bougé par rapport à elle, ni un nom venu plus près, étaient déjà là.
             let by = (place.min.x - slip.was.min.x, place.min.y - slip.was.min.y);
-            let is_new = |rank: usize| {
-                let own = &self.bodies[rank];
+            let is_new = |(rank, now): &(usize, f64)| {
+                let own = &self.bodies[*rank];
                 let (x, y) = (own.is.x - own.was.x - by.0, own.is.y - own.was.y - by.1);
-                x.hypot(y) > HAIR
+                x.hypot(y) > HAIR || *now < gap(&self.old.all[*rank], &slip.was) - HAIR
             };
-            return if !near.iter().any(|own| is_close(own) && is_new(own.0)) {
-                Seems::Nobody
-            } else if self.rooms.host(place, &self.sides, self.wide).is_some_and(is_new) {
-                Seems::Other
-            } else {
+            return if near.iter().any(|own| is_close(own) && is_new(own)) {
                 Seems::Unsure
+            } else {
+                Seems::Nobody
             };
         };
         let own = gap(&self.rooms.all[host], place);
