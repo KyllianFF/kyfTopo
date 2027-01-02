@@ -12,6 +12,7 @@
 use super::{Unmade, going};
 pub use details::{addresses, has_unseen_address};
 use drawn::Drawn;
+use hints::Hints;
 use inside::Inside;
 use kyf_exchange::to_drawio::Place;
 use kyf_model::{
@@ -32,6 +33,7 @@ mod broken;
 mod cards;
 mod details;
 mod drawn;
+mod hints;
 mod inside;
 mod lists;
 mod serials;
@@ -171,6 +173,58 @@ impl Stand {
             Self::Device(rank) => format!("Équipement {rank}"),
             Self::Address(rank) => format!("Adresse {rank}"),
             Self::Number(rank) => format!("Numéro {rank}"),
+        }
+    }
+}
+
+/// Une valeur à masquer.
+enum Value {
+    Known(Stand),
+    Address(IpAddr),
+}
+
+/// Un texte prêt à lire.
+struct Sight {
+    /// Ses signes, retours à la ligne compris.
+    signs: Vec<char>,
+    /// Les mêmes, sur une seule ligne.
+    flat: Vec<char>,
+    /// Les mêmes, sans les retours à la ligne qui coupent une adresse IP, et la place de chacun dans `signs`.
+    glued: Vec<char>,
+    places: Vec<usize>,
+    hints: Hints,
+    /// Ses suites de nombres ordinaires.
+    lists: Vec<Range<usize>>,
+}
+
+impl Sight {
+    fn new(signs: Vec<char>) -> Self {
+        let hints = Hints::read(&signs);
+        let lists = lists(&signs, &hints);
+        Self {
+            hints,
+            lists,
+            ..Self::bare(signs)
+        }
+    }
+
+    /// Une valeur seule, que rien n'entoure.
+    fn bare(signs: Vec<char>) -> Self {
+        let flat = signs.iter().map(|sign| if *sign == '\n' { ' ' } else { *sign });
+        let is_joint = |at: Option<usize>| {
+            let sign = at.and_then(|at| signs.get(at));
+            sign.is_some_and(|sign| matches!(sign, '.' | ':' | '/' | '-'))
+        };
+        let is_kept =
+            |at: &usize| signs[*at] != '\n' || !is_joint(at.checked_sub(1)) && !is_joint(Some(at + 1));
+        let places: Vec<usize> = (0..signs.len()).filter(is_kept).collect();
+        Self {
+            flat: flat.collect(),
+            glued: places.iter().map(|at| signs[*at]).collect(),
+            places,
+            signs,
+            hints: Hints::read(&[]),
+            lists: Vec::new(),
         }
     }
 }
@@ -381,98 +435,140 @@ impl Mask {
         self.ranks
     }
 
-    /// Ce texte, sans ce qui est masqué.
+    /// Ce texte, sans ce qui est masqué. Il garde ses lignes.
     pub fn text(&mut self, text: &str) -> String {
         if !self.works() {
             return text.to_owned();
         }
-        let out = self.line(text, &[]);
-        if self.veils { self.veiled(out) } else { out }
-    }
-
-    /// La même chose, sans effacer ce qui ressemble à une adresse. `around` : les suites ordinaires que seul le reste du texte annonce.
-    fn line(&mut self, text: &str, around: &[Range<usize>]) -> String {
-        let line = one_line(text);
+        let raw: Vec<&str> = text.split('\n').collect();
+        let clean: Vec<String> = raw.iter().map(|line| one_line(line)).collect();
+        let line = clean.join("\n");
         let (folded, places) = folded(&line);
-        let mut out = String::with_capacity(line.len());
-        // Le début de ce qui se garde, et les bouts gardés, pour y chercher ce qui reste. Vrai si un nom vient d'y être remplacé.
+        let sight = Sight::new(folded);
+        // Ce qui se remplace, et les bouts gardés, pour y chercher ce qui reste. Vrai si un nom vient d'y être remplacé.
         let (mut from, mut at, mut is_after_name) = (0, 0, false);
         let mut kept: Vec<(Range<usize>, bool)> = Vec::new();
-        let mut lists = lists(&folded);
-        lists.extend_from_slice(around);
-        while at < folded.len() {
-            let Some((stand, end, is_name)) = self.found_at(&folded, &lists, at) else {
+        let mut gone: Vec<(Range<usize>, String)> = Vec::new();
+        while at < sight.signs.len() {
+            let Some((stand, end, is_name)) = self.found_at(&sight, at) else {
                 at += 1;
                 continue;
             };
-            out.push_str(&line[places[from]..places[at]]);
-            out.push_str(&self.written(stand));
+            gone.push((at..end, self.written(stand)));
             kept.push((from..at, is_after_name));
             is_after_name = is_name;
             (from, at) = (end, end);
         }
-        out.push_str(&line[places[from]..]);
-        kept.push((from..folded.len(), is_after_name));
+        kept.push((from..sight.signs.len(), is_after_name));
         let mut seen: HashMap<(Sort, String), Range<usize>> = HashMap::new();
         let humps = humps(&line, &places);
         // Un indice peut être dans une autre partie.
         let pieces = if self.hidden.addresses {
-            broken::pieces(&folded, &lists)
+            broken::pieces(&sight.signs, &sight.hints, &sight.lists)
         } else {
             Vec::new()
         };
+        let mut veils: Vec<Range<usize>> = Vec::new();
         for (range, is_after_name) in &kept {
             let pieces = pieces
                 .iter()
                 .filter(|own| range.start <= own.start && own.end <= range.end);
-            for own in pieces {
-                let word: String = folded[own.clone()].iter().collect();
-                seen.entry((Sort::Address, word)).or_insert(own.clone());
-            }
-            let numbers = self.serials.as_ref().map(|own| own.rests(&folded, range));
-            let rests = self.rests((&folded, &humps), &lists, range, *is_after_name);
-            for (sort, own) in rests.into_iter().chain(numbers.into_iter().flatten()) {
-                let word: String = folded[own.clone()].iter().collect();
+            let pieces = pieces.map(|own| (Sort::Address, own.clone()));
+            let numbers = self.serials.as_ref().map(|own| own.rests(&sight.flat, range));
+            let rests = self.rests((&sight.flat, &humps), &sight.lists, range, *is_after_name);
+            let rests = pieces.chain(rests).chain(numbers.into_iter().flatten());
+            for (sort, own) in rests {
+                if self.veils && sort == Sort::Address {
+                    veils.push(own.clone());
+                }
+                let word: String = sight.flat[own.clone()].iter().collect();
                 seen.entry((sort, word)).or_insert(own);
             }
         }
+        // Deux morceaux qui se chevauchent n'en font qu'un.
+        veils.sort_by_key(|own| own.start);
+        for own in veils {
+            match gone.last_mut() {
+                Some((last, text))
+                    if text == veil::VEIL && last.start <= own.start && own.start < last.end =>
+                {
+                    last.end = last.end.max(own.end);
+                }
+                _ => gone.push((own, veil::VEIL.to_owned())),
+            }
+        }
+        gone.sort_by_key(|(own, _)| own.start);
+        // À quelle ligne est chaque signe.
+        let mut count = 0;
+        let ranks = sight.signs.iter().map(|sign| {
+            count += usize::from(*sign == '\n');
+            count
+        });
+        let mut ranks: Vec<usize> = ranks.collect();
+        ranks.push(count);
+        let (mut out, mut from) = (String::with_capacity(line.len()), 0);
+        let mut changed: HashSet<usize> = HashSet::new();
+        for (own, text) in &gone {
+            out.push_str(&line[places[from]..places[own.start]]);
+            out.push_str(text);
+            // Une valeur coupée laisse ses retours à la ligne.
+            let (first, last) = (ranks[own.start], ranks[own.end - 1]);
+            out.extend(std::iter::repeat_n('\n', last - first));
+            changed.extend(first..=last);
+            from = own.end;
+        }
+        out.push_str(&line[places[from]..]);
+        // Une ligne où rien n'a été remplacé ne change pas, espaces compris.
+        let lines = out.split('\n').zip(raw).enumerate();
+        let lines = lines.map(|(rank, (own, raw))| if changed.contains(&rank) { own } else { raw });
+        let lines: Vec<&str> = lines.collect();
         for (key, own) in seen {
             let sort = key.0;
             let left = self.left.entry(key).or_insert_with(|| Left {
-                text: line[places[own.start]..places[own.end]].to_owned(),
+                text: one_line(&line[places[own.start]..places[own.end]]),
                 sort,
                 count: 0,
-                example: out.clone(),
+                example: one_line(lines.get(ranks[own.start]).unwrap_or(&"")),
             });
             left.count += 1;
         }
-        // Rien n'a été remplacé : le texte ne change pas, espaces compris.
-        if kept.len() == 1 { text.to_owned() } else { out }
+        lines.join("\n")
     }
 
-    /// La valeur masquée qui commence à ce signe, et où elle finit. Vrai si c'est un nom, même venu d'un champ d'adresse. `lists` : les
-    /// suites de nombres ordinaires de ce texte.
-    fn found_at(&mut self, text: &[char], lists: &[Range<usize>], at: usize) -> Option<(Stand, usize, bool)> {
-        let found = self.value_at(text, lists, at);
+    /// La valeur masquée qui commence à ce signe, et où elle finit. Vrai si c'est un nom, même venu d'un champ d'adresse.
+    fn found_at(&mut self, own: &Sight, at: usize) -> Option<(Stand, usize, bool)> {
+        let found = self.value_at(own, at);
         // « 10-20-30-40-50-60 » contient de quoi lire une adresse IP : la plus longue passe, sans quoi la fin resterait.
-        if let Some(end) = self.card_end(text, lists, at)
-            && found.is_none_or(|(_, last, _)| last < end)
+        if let Some(end) = self.card_end(own, at)
+            && found.as_ref().is_none_or(|(_, last, _)| *last < end)
         {
-            return Some((self.card_stand(&text[at..end]), end, false));
+            return Some((self.card_stand(&own.signs[at..end]), end, false));
         }
-        let (stand, end, is_name) = found?;
+        let (value, end, is_name) = found?;
+        let stand = self.stand(value);
         // « SW-02-00-5e-10-00-01 » où « SW-02 » est un nom, « 10.0.0.1-02-00-5e-… » : ce qui suit ne serait plus une adresse entière.
-        let is_next = |at: usize| self.card_end(text, lists, at).is_some();
-        let cut = (at + 1..end).find(|at| self.card_end(text, lists, *at).is_some_and(|last| last > end));
+        let is_next = |at: usize| self.card_end(own, at).is_some();
+        let cut = (at + 1..end).find(|at| self.card_end(own, *at).is_some_and(|last| last > end));
         let cut = cut.filter(|_| !is_next(end) && !is_next(end + 1));
         let end = cut.map_or(end, |cut| {
-            let gap = text[at..cut]
-                .iter()
-                .rev()
-                .take_while(|sign| !sign.is_alphanumeric());
+            let gap = own.signs[at..cut].iter().rev();
+            let gap = gap.take_while(|sign| !sign.is_alphanumeric());
             (cut - gap.count()).max(at + 1)
         });
         Some((stand, end, is_name))
+    }
+
+    /// Le remplaçant de cette valeur : une adresse que l'on n'a pas encore vue en reçoit un.
+    fn stand(&mut self, value: Value) -> Stand {
+        match value {
+            Value::Known(stand) => stand,
+            Value::Address(address) => {
+                let known = self.addresses.get(&address).copied();
+                let rank = known.unwrap_or_else(|| self.next_address());
+                self.addresses.insert(address, rank);
+                Stand::Address(rank)
+            }
+        }
     }
 
     /// Le remplaçant de cette adresse matérielle.
@@ -485,17 +581,69 @@ impl Mask {
     }
 
     /// La fin de l'adresse matérielle à masquer qui commence là. Une suite de VLAN ou de ports n'en est pas une, sauf si le schéma l'a.
-    fn card_end(&self, text: &[char], lists: &[Range<usize>], at: usize) -> Option<usize> {
+    fn card_end(&self, own: &Sight, at: usize) -> Option<usize> {
         if !self.hidden.addresses {
             return None;
         }
         let is_known = |card: &[char]| self.cards.contains_key(&cards::key(card));
-        let end = cards::card_end(text, at, &is_known)?;
-        (!is_listed(lists, &(at..end)) || is_known(&text[at..end])).then_some(end)
+        let end = cards::card_end(&own.signs, at, &own.hints, &is_known)?;
+        (!is_listed(&own.lists, &(at..end)) || is_known(&own.signs[at..end])).then_some(end)
     }
 
-    /// La même chose, sans les adresses matérielles.
-    fn value_at(&mut self, text: &[char], lists: &[Range<usize>], at: usize) -> Option<(Stand, usize, bool)> {
+    /// La même chose, sans les adresses matérielles. Sur une seule ligne d'abord ; sur deux, seulement si la seconde ne commence pas une
+    /// autre valeur.
+    fn value_at(&self, own: &Sight, at: usize) -> Option<(Value, usize, bool)> {
+        let line = |at: usize| {
+            let rest = own.signs.get(at..).unwrap_or_default().iter();
+            at + rest.take_while(|sign| **sign != '\n').count()
+        };
+        let here = |at: usize| self.value_in(&own.flat[..line(at)], &own.lists, at);
+        let (found, end) = (here(at), line(at));
+        if end == own.flat.len() {
+            return found;
+        }
+        let whole = || self.value_in(&own.flat, &own.lists, at);
+        let longer = match &found {
+            None => self.address_over(own, at).or_else(whole),
+            // Son préfixe, ou sa suite, est sur l'autre ligne.
+            Some((Value::Address(address), last, _)) => self.address_over(own, at).filter(|(value, _, _)| {
+                *last == end || matches!(value, Value::Address(other) if other == address)
+            }),
+            Some(_) => None,
+        };
+        // « 2001:db8: » commence une adresse, même si la fin en est une à elle seule. « 12:30: » et « Port 443: », non.
+        let half: String = own.flat[at..end].iter().collect();
+        let mut groups = half.split(':').filter(|own| !own.is_empty());
+        let is_half = found.is_none()
+            && half.matches(':').count() > 1
+            && half.chars().all(|sign| sign == ':' || sign.is_ascii_hexdigit())
+            && groups.any(|own| own.len() > 2 || own.contains(|sign: char| sign.is_ascii_alphabetic()));
+        let is_free = |last: usize| {
+            let mut next = end + 1..last;
+            last > end && (is_half || next.all(|at| here(at).is_none() && self.card_end(own, at).is_none()))
+        };
+        longer.filter(|(_, last, _)| is_free(*last)).or(found)
+    }
+
+    /// L'adresse IP qui commence là, et qu'un retour à la ligne coupe.
+    fn address_over(&self, own: &Sight, at: usize) -> Option<(Value, usize, bool)> {
+        if !self.hidden.addresses {
+            return None;
+        }
+        let start = own.places.binary_search(&at).ok()?;
+        let found = address_at(&own.glued, start)?;
+        let is_listed = is_listed(&own.lists, &(at..at + 1));
+        let is_sure = found.is_sure && !is_listed || self.addresses.contains_key(&found.address);
+        is_sure.then(|| {
+            (
+                Value::Address(found.address),
+                own.places[found.end - 1] + 1,
+                false,
+            )
+        })
+    }
+
+    fn value_in(&self, text: &[char], lists: &[Range<usize>], at: usize) -> Option<(Value, usize, bool)> {
         let word = is_limit(text, at).then(|| self.word_at(text, at)).flatten();
         let is_listed = is_listed(lists, &(at..at + 1));
         if self.hidden.addresses
@@ -503,17 +651,14 @@ impl Mask {
             && (found.is_sure && !is_listed || self.addresses.contains_key(&found.address))
             && word.is_none_or(|(_, last)| last <= found.end)
         {
-            let known = self.addresses.get(&found.address).copied();
-            let rank = known.unwrap_or_else(|| self.next_address());
-            self.addresses.insert(found.address, rank);
-            return Some((Stand::Address(rank), found.end, false));
+            return Some((Value::Address(found.address), found.end, false));
         }
         let number = self.serials.as_ref().and_then(|own| own.word_at(text, at));
         match (word, number) {
             (word, Some((stand, end))) if word.is_none_or(|(_, last)| last < end) => {
-                Some((stand, end, false))
+                Some((Value::Known(stand), end, false))
             }
-            (word, _) => word.map(|(stand, end)| (stand, end, true)),
+            (word, _) => word.map(|(stand, end)| (Value::Known(stand), end, true)),
         }
     }
 

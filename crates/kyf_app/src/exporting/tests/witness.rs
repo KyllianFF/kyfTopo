@@ -572,3 +572,47 @@ fn une_perte_ne_se_dit_qu_une_fois() {
         }
     }
 }
+
+/// Coupée par un retour à la ligne, une adresse ne sort dans aucun format.
+#[test]
+fn une_adresse_coupee_par_une_ligne_ne_sort_nulle_part() {
+    let cut = [
+        ("2001:db8:\n77::9", "77::9"),
+        ("10.77.\n14.9", "14.9"),
+        ("10.77.20.\n0/24", "10.77.20"),
+        ("2001:db8:77::/\n48", "db8:77"),
+        ("MAC 3c:5a:b4:\n9f:e1:7d", "9f:e1:7d"),
+    ];
+    for (text, secret) in cut {
+        let note = Note::new(
+            id("n"),
+            NoteKind::Text,
+            text.to_owned(),
+            Position { x: 0.0, y: 300.0 },
+        );
+        let device = Device::new(id("a"), "switch", "SW-1", Position::default());
+        let area = Area {
+            name: text.to_owned(),
+            ..Area::new(
+                id("z"),
+                Position { x: 0.0, y: 0.0 },
+                Extent {
+                    width: 400.0,
+                    height: 300.0,
+                },
+            )
+        };
+        let own = Document::new("Plan", vec![device], vec![]).unwrap();
+        let own = own
+            .with_notes(vec![note])
+            .and_then(|own| own.with_areas(vec![area]))
+            .unwrap();
+        for format in Format::ALL {
+            let made = made(own.clone(), format, ADDRESSES);
+            assert!(!holds(&made.bytes, secret), "{format:?} : {text:?}");
+            let drawn = made.session.document();
+            assert!(!drawn.notes()[0].text.contains(secret), "{format:?} : {text:?}");
+            assert!(!drawn.areas()[0].name.contains(secret), "{format:?} : {text:?}");
+        }
+    }
+}

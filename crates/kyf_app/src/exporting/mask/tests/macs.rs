@@ -166,20 +166,20 @@ fn note(text: &str) -> (String, usize) {
     (out, mask.left().len())
 }
 
-/// Un retour à la ligne la coupe comme une adresse IP : elle se masque, et les autres lignes demeurent.
+/// Un retour à la ligne la coupe comme une adresse IP : elle se masque, et les retours à la ligne demeurent.
 #[test]
 fn une_adresse_coupee_par_une_ligne_se_masque() {
     for (text, wanted) in [
-        ("Carte\n3c:5a:b4:\n9f:e1:7d\nfin", "Carte\nAdresse 1\nfin"),
-        ("3c:5a:b4\n9f:e1:7d", "Adresse 1"),
-        ("3c:5a:b4\n:9f:e1:7d", "Adresse 1"),
-        ("3C-5A-\n  B4-9F-E1-7D.", "Adresse 1."),
-        ("3c 5a b4\n9f e1 7d", "Adresse 1"),
-        ("3c5a.b49f.\ne17d", "Adresse 1"),
-        ("3c5ab4-\n9fe17d", "Adresse 1"),
-        ("3c5ab4\n9fe17d", "Adresse 1"),
-        ("10-20-30-40-\n5a-6b", "Adresse 1"),
-        ("50:06:01:60:3b:a0:\n12:34", "Adresse 1"),
+        ("Carte\n3c:5a:b4:\n9f:e1:7d\nfin", "Carte\nAdresse 1\n\nfin"),
+        ("3c:5a:b4\n9f:e1:7d", "Adresse 1\n"),
+        ("3c:5a:b4\n:9f:e1:7d", "Adresse 1\n"),
+        ("3C-5A-\n  B4-9F-E1-7D.", "Adresse 1\n."),
+        ("3c 5a b4\n9f e1 7d", "Adresse 1\n"),
+        ("3c5a.b49f.\ne17d", "Adresse 1\n"),
+        ("3c5ab4-\n9fe17d", "Adresse 1\n"),
+        ("3c5ab4\n9fe17d", "Adresse 1\n"),
+        ("10-20-30-40-\n5a-6b", "Adresse 1\n"),
+        ("50:06:01:60:3b:a0:\n12:34", "Adresse 1\n"),
         (
             "VLAN 12\n02:00:5e:10:00:01\n10 ports",
             "VLAN 12\nAdresse 1\n10 ports",
@@ -197,6 +197,54 @@ fn une_adresse_coupee_par_une_ligne_se_masque() {
     }
 }
 
+/// Pareil pour une adresse IP, son préfixe ou son masque.
+#[test]
+fn une_adresse_ip_coupee_par_une_ligne_se_masque() {
+    for (text, wanted) in [
+        ("2001:db8:\n77::1", "Adresse 1\n"),
+        ("2001:db8\n:77::1", "Adresse 1\n"),
+        ("2001:db8:77::\n1", "Adresse 1\n"),
+        ("vers 2001:db8:1:2:\n3:4:5:6/64, puis", "vers Adresse 1\n, puis"),
+        ("2001:db8:77::1/\n64", "Adresse 1\n"),
+        ("10.0.\n20.1", "Adresse 1\n"),
+        ("10.0.20\n.1", "Adresse 1\n"),
+        ("10.0.20.\n0/24", "Adresse 1\n"),
+        ("10.0.20.0/\n24", "Adresse 1\n"),
+        ("10.0.20.0\n/24", "Adresse 1\n"),
+        ("10.0.20.0/255.255.\n255.0", "Adresse 1\n"),
+        ("10.0.20.1-\n20", "Adresse 1\n"),
+        // Son début se lit comme une date.
+        ("10.12.19.0/24", "Adresse 1"),
+        ("10.12.19.0/\n24", "Adresse 1\n"),
+        ("10.12.\n19.7", "Adresse 1\n"),
+        ("le 10.12.19.7", "le Adresse 1"),
+        // Une carte juste avant : elle ne prend pas son premier nombre.
+        ("3c 5a b4 9f e1 7d 10.77.14.9/24", "Adresse 1 Adresse 2"),
+        ("3c 5a b4 9f e1 7d\n10.77.14.9/24", "Adresse 1\nAdresse 2"),
+        ("3c:5a:b4 9f:e1:7d 10.77.14.9", "Adresse 1 Adresse 2"),
+        ("3c5a b49f e17d 2001:db8::1", "Adresse 1 Adresse 2"),
+        // Deux lignes, deux adresses.
+        ("10.0.0.1\n10.0.0.2", "Adresse 1\nAdresse 2"),
+        ("vlan 30.\n10.0.0.1", "vlan 30.\nAdresse 1"),
+        ("Interface:\n2001:db8::1", "Interface:\nAdresse 1"),
+        ("2001:db8:\n77::1:5", "Adresse 1\n"),
+        ("Port 443:\n2001:db8::1", "Port 443:\nAdresse 1"),
+        ("à 12:30:\n2001:db8::1", "à 12:30:\nAdresse 1"),
+        ("10.0.0.1\n24 ports", "Adresse 1\n24 ports"),
+        ("2001:db8::1:\n10 ports", "Adresse 1:\n10 ports"),
+    ] {
+        assert_eq!(note(text), (wanted.to_owned(), 0), "{text}");
+        let mut mask = Mask::new(&plan("", &[]), ADDRESSES);
+        mask.veils = true;
+        let shown = mask.lines(text, 10_000);
+        assert_eq!(
+            shown,
+            wanted.replace("Adresse 1", VEIL).replace("Adresse 2", VEIL),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn des_separateurs_meles_ne_cachent_pas_une_adresse() {
     for card in [
@@ -207,6 +255,7 @@ fn des_separateurs_meles_ne_cachent_pas_une_adresse() {
         "3c.5a.b4-9f_e1 7d",
         "3c5a.b49f-e17d",
         "3c5a b49f:e17d",
+        "3c,5a,b4,9f,e1,7d",
         "00-50-56 12:34:56",
     ] {
         for (before, after) in [("", ""), ("carte ", "."), ("SW-", ", eth0"), ("(", ")")] {
@@ -215,6 +264,7 @@ fn des_separateurs_meles_ne_cachent_pas_une_adresse() {
             assert_eq!(bare(&text), format!("{before}Adresse 1{after}"), "{text}");
         }
     }
+    assert_eq!(note("Port 3 11 64:\n34 61 1d 29").0, "Port 3 Adresse 1\n");
     // Rien que des chiffres : un export l'annonce, une présentation l'efface.
     for (before, card) in [
         ("code ", "45-12-88 31-07-90"),
@@ -254,6 +304,47 @@ fn douze_chiffres_se_masquent_pres_d_un_indice() {
     // L'indice est celui d'une autre adresse.
     let text = "Client 450122880012, MAC 3c:5a:b4:9f:e1:7d";
     assert_eq!(bare(text), "Client 450122880012, MAC Adresse 1");
+}
+
+/// Un indice ne désigne qu'une adresse, sur sa ligne : il ne dit rien de la ligne d'avant.
+#[test]
+fn un_indice_ne_sert_qu_une_fois() {
+    let card = "3c:5a:b4:9f:e1:7d";
+    for own in [
+        "VLAN 10 20 30 40 50 60",
+        "Ports 01-02-03-04-05-06",
+        "Client 450122880012",
+        "le 01-02-27 10:20:30",
+        "Baies A1 A2 A3 B1 B2 B3",
+    ] {
+        for hint in ["MAC ", "MAC : ", "Adresse MAC ", "MAC du port ", "mac="] {
+            for (text, wanted) in [
+                (
+                    format!("{own}\n{hint}{card}\nfin"),
+                    format!("{own}\n{hint}Adresse 1\nfin"),
+                ),
+                (format!("{hint}{card}\n{own}"), format!("{hint}Adresse 1\n{own}")),
+                (format!("{own}, {hint}{card}"), format!("{own}, {hint}Adresse 1")),
+                (format!("{hint}{card}, {own}"), format!("{hint}Adresse 1, {own}")),
+                (
+                    format!("{own}\n{hint}3c:5a:b4:\n9f:e1:7d\n{own}"),
+                    format!("{own}\n{hint}Adresse 1\n\n{own}"),
+                ),
+                (format!("{own}\nMAC inconnue"), format!("{own}\nMAC inconnue")),
+            ] {
+                assert_eq!(note(&text), (wanted.clone(), 0), "{text}");
+                let mut mask = Mask::new(&plan("", &[]), ADDRESSES);
+                mask.veils = true;
+                assert_eq!(
+                    mask.lines(&text, 10_000),
+                    wanted.replace("Adresse 1", VEIL),
+                    "{text}"
+                );
+            }
+        }
+    }
+    // Une ligne qui finit par l'indice annonce la suivante.
+    assert_eq!(note("MAC :\n345678901234").0, "MAC :\nAdresse 1");
 }
 
 /// Ce qui reste d'une adresse s'annonce dans un export, et s'efface d'une présentation.
@@ -499,7 +590,7 @@ fn au_hasard_aucune_adresse_coupee_ou_melee_ne_sort() {
             "MAC ",
             "MAC de la carte : ",
             "adresse MAC du port 3 : ",
-            "BSSID relevé hier\n",
+            "BSSID relevé hier : ",
             "mac=",
         ];
         let after = [" (MAC)", " est la MAC du port", ", adresse MAC"];
@@ -526,10 +617,16 @@ fn au_hasard_aucune_adresse_coupee_ou_melee_ne_sort() {
             let is_out = halves.iter().any(|part| out.contains(part));
             let is_told = !veils && !is_hinted && is_number && !mask.left().is_empty();
             // Sans lettre ni indice, une suite qui se lit comme des dates, ou que « VLAN » annonce, reste.
-            let groups = broken::Groups::read(&folded(&one_line(&card)).0, 0, 2);
-            let signs = folded(&one_line(&card)).0;
-            let is_list = before.starts_with("VLAN") && (groups.go_up(&signs) || groups.are_lists(&signs));
-            let is_date = is_number && !is_hinted && (groups.are_dates(&signs) || is_list);
+            let groups = broken::Groups::read(&folded(&card).0, 0, 2);
+            let signs = folded(&card).0;
+            let has_list = || {
+                let lines = groups.lines();
+                lines.iter().any(|own| own.len() > 2 && own.go_up(&signs))
+            };
+            let is_list = before.starts_with("VLAN")
+                && (groups.go_up(&signs) || groups.are_lists(&signs) || has_list());
+            let has_date = groups.are_dates(&signs) || groups.lines().iter().any(|own| own.are_dates(&signs));
+            let is_date = is_number && !is_hinted && (has_date || is_list);
             assert!(
                 !is_out || is_told || is_date,
                 "{turn} : {text:?} devient {shown:?}"
@@ -614,6 +711,107 @@ fn au_hasard_aucune_suite_coupee_ni_aucune_date_ne_s_efface() {
         let mut mask = Mask::new(&plan("", &[]), ADDRESSES);
         mask.veils = true;
         assert_eq!(mask.lines(&text, 10_000), text, "{turn}");
+    }
+}
+
+/// Une note entière, dans les deux sens : ce qui est ordinaire reste au signe près, aucune adresse ne sort, et chaque ligne garde sa place.
+#[test]
+fn au_hasard_une_note_melee_ne_perd_que_ses_adresses() {
+    let mut dice = Dice(0x5eed_0006);
+    for turn in 0..10_000 {
+        // Chaque ligne, et ce qui ne doit pas en sortir. Rien : elle ne change pas.
+        let mut lines: Vec<(String, Vec<String>)> = Vec::new();
+        for _ in 0..2 + dice.below(4) {
+            let mark = dice.one_of(&[" ", "-", ", "]);
+            let mut at = 1 + dice.below(20);
+            let list: Vec<String> = (0..6 + dice.below(4))
+                .map(|_| {
+                    at += 1 + dice.below(7);
+                    format!("{at:02}")
+                })
+                .collect();
+            let list = list.join(mark);
+            let digits: String = (0..12).map(|_| char::from(b'1' + dice.below(9) as u8)).collect();
+            let (day, hour) = (1 + dice.below(28), dice.below(24));
+            match dice.below(12) {
+                0 => lines.push((format!("VLAN {list}"), vec![])),
+                1 => lines.push((format!("Ports {list} du switch"), vec![])),
+                2 => lines.push((format!("Client {digits}"), vec![])),
+                3 => lines.push((format!("Relevé le {day:02}-01-27 {hour:02}:20:30"), vec![])),
+                4 => lines.push((
+                    dice.one_of(&["Baies A1 A2 B1 B2 C1 C2", "", "RAS", "24 ports"])
+                        .to_owned(),
+                    vec![],
+                )),
+                5 => {
+                    let (one, two) = (1 + dice.below(200), 1 + dice.below(200));
+                    let (own, cut) = match dice.below(3) {
+                        0 => (format!("10.{one}."), format!("{two}.7/24")),
+                        1 => (format!("10.{one}.{two}.0/"), "24".to_owned()),
+                        _ => (format!("2001:db8:{one}:"), format!("{two}::7")),
+                    };
+                    let (first, last) = (own.trim_end_matches(['.', ':', '/']).to_owned(), cut.clone());
+                    lines.push((own, vec![first]));
+                    lines.push((cut, vec![last]));
+                }
+                _ => {
+                    let is_number = dice.below(4) == 0;
+                    let signs: &[u8] = if is_number {
+                        b"123456789"
+                    } else {
+                        b"0123456789abcdef"
+                    };
+                    let pair = |dice: &mut Dice| {
+                        let own = [(); 2].map(|()| char::from(signs[dice.below(signs.len())]));
+                        String::from_iter(own)
+                    };
+                    let mut pairs: Vec<String> = (0..6).map(|_| pair(&mut dice)).collect();
+                    if !is_number {
+                        pairs[dice.below(3)] = "c7".to_owned();
+                        pairs[3 + dice.below(3)] = "5e".to_owned();
+                    }
+                    let mark = dice.one_of(&[":", "-", " ", "."]);
+                    let hint = ["MAC ", "Adresse MAC : ", "BSSID=", "MAC de la carte "];
+                    let hint = if is_number || dice.below(2) == 0 {
+                        dice.one_of(&hint)
+                    } else {
+                        ""
+                    };
+                    let (first, last) = (pairs[..3].join(mark), pairs[3..].join(mark));
+                    let secrets = (vec![first.clone()], vec![last.clone()]);
+                    match dice.below(4) {
+                        0 => {
+                            lines.push((format!("{hint}{first}{mark}").trim_end().to_owned(), secrets.0));
+                            lines.push((last, secrets.1));
+                        }
+                        1 if !hint.is_empty() => {
+                            lines.push((hint.trim_end().to_owned(), vec![]));
+                            lines.push((format!("{first}{mark}{last}"), vec![first, last]));
+                        }
+                        2 if !hint.is_empty() => {
+                            lines.push((format!("{first}{mark}{last} (MAC)"), vec![first, last]));
+                        }
+                        _ => lines.push((format!("{hint}{first}{mark}{last}"), vec![first, last])),
+                    }
+                }
+            }
+        }
+        let text: Vec<&str> = lines.iter().map(|(line, _)| &**line).collect();
+        let text = text.join("\n");
+        for veils in [false, true] {
+            let mut mask = Mask::new(&plan("", &[]), ADDRESSES);
+            mask.veils = veils;
+            let shown = mask.lines(&text, 10_000);
+            let told = format!("{turn} : {text:?} devient {shown:?}");
+            assert_eq!(shown.split('\n').count(), lines.len(), "{told}");
+            for ((line, secrets), own) in lines.iter().zip(shown.split('\n')) {
+                if secrets.is_empty() {
+                    assert_eq!(line, own, "{told}");
+                }
+                assert!(!secrets.iter().any(|secret| own.contains(&**secret)), "{told}");
+            }
+            assert!(mask.left().is_empty(), "{told}");
+        }
     }
 }
 

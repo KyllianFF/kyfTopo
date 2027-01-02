@@ -2,9 +2,6 @@
 //! s'efface aussi, même si cela peut être autre chose. Un fichier exporté, lui, le signale et laisse choisir. Les adresses matérielles, elles,
 //! se masquent de la même façon dans les deux : voir `cards`.
 
-use super::drawn::flat;
-use super::lists::lists;
-use super::written::{folded, like_addresses};
 use super::{Hidden, Mask, Stand};
 use crate::exporting::Unmade;
 use kyf_model::Document;
@@ -36,25 +33,6 @@ impl Mask {
             Stand::Address(_) if self.veils => VEIL.to_owned(),
             _ => stand.text(),
         }
-    }
-
-    /// Ce texte, dont les adresses connues sont déjà parties, sans ce qui ressemble encore à une adresse.
-    pub(super) fn veiled(&self, text: String) -> String {
-        let (signs, places) = folded(&text);
-        // « VLAN 10 20 30 » et la ligne suivante se lisent ensemble.
-        let signs = flat(&signs);
-        let all = like_addresses(&signs, &lists(&signs), &self.starts);
-        if all.is_empty() {
-            return text;
-        }
-        let (mut out, mut from) = (String::with_capacity(text.len()), 0);
-        for own in all {
-            out.push_str(&text[places[from]..places[own.start]]);
-            out.push_str(VEIL);
-            from = own.end;
-        }
-        out.push_str(&text[places[from]..]);
-        out
     }
 }
 

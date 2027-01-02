@@ -9,7 +9,8 @@
 
 use super::written::Plain;
 use super::{
-    CODE, LONG, Mask, SHORT, Sort, Stand, Words, is_digit, is_limit, joined, joined_signs, plain, signs,
+    CODE, LONG, Mask, SHORT, Sight, Sort, Stand, Words, is_digit, is_limit, joined, joined_signs, plain,
+    signs,
 };
 use kyf_model::{Document, one_line};
 use std::collections::HashMap;
@@ -210,8 +211,9 @@ impl Mask {
             return Some(Stand::Address(*rank));
         }
         let signs = Plain::new(&one_line(own)).signs;
-        let (stand, end, _) = self.found_at(&signs, &[], 0)?;
-        (end == signs.len()).then_some(stand)
+        let count = signs.len();
+        let (stand, end, _) = self.found_at(&Sight::bare(signs), 0)?;
+        (end == count).then_some(stand)
     }
 }
 

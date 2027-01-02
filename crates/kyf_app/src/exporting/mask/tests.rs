@@ -156,7 +156,7 @@ fn les_zones_les_notes_et_les_relations_se_masquent() {
         "Accès par Adresse 1\n\nvoir Équipement 2\n  et rien d'autre"
     );
     // Coupé par une fin de ligne, un nom se reconnaît quand même.
-    assert_eq!(masked.notes()[1].text, "Équipement 1");
+    assert_eq!(masked.notes()[1].text, "Équipement 1\n");
     assert_eq!(masked.areas()[0].name, "Baie de Équipement 1");
     assert_eq!(masked.relations()[0].name, "Quokka héberge Équipement 2");
     // « Quokka » seul se voit encore : c'est dit.

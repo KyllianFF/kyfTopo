@@ -3,14 +3,20 @@
 //!
 //! Une lettre mêlée aux chiffres suffit à les reconnaître. Rien que des chiffres, ce peut être une suite, une date ou deux numéros de
 //! téléphone : un export l'annonce, une présentation l'efface. Une date, une heure et une suite annoncée, elles, restent : voir `lists`.
+//!
+//! Ce qui la touche n'en est pas : parmi sept groupes, l'adresse est les six qu'un retour à la ligne borne, ou à défaut une espace.
 
-use super::cards::{Start, WORDS, hex, is_card, run};
-use super::lists::{is_hinted, is_listed};
+use super::cards::{Start, WORDS, is_card, run};
+use super::hints::Hints;
+use super::lists::{is_listed, is_told};
+use super::written::four_at;
 use std::ops::Range;
 
 /// Une adresse a six paires, une baie de stockage huit.
 const PAIRS: usize = 6;
 const LONG_PAIRS: usize = 8;
+/// Jusqu'où une adresse peut commencer devant une suite, en signes.
+const REACH: usize = 120;
 /// Le mot « de », et ceux qui n'ont comme lui que deux lettres de « a » à « f ».
 pub(super) const SMALL: [&str; 4] = ["ca", "ce", "da", "de"];
 
@@ -19,7 +25,14 @@ pub(super) const SMALL: [&str; 4] = ["ca", "ce", "da", "de"];
 pub(super) struct Gap {
     pub(super) mark: char,
     /// Une espace ou un retour à la ligne s'y ajoute.
-    is_wide: bool,
+    pub(super) is_wide: bool,
+}
+
+impl Gap {
+    /// Vrai si ce n'est qu'un retour à la ligne.
+    fn is_break(self) -> bool {
+        self.mark == ' ' && self.is_wide
+    }
 }
 
 /// Ce qui sépare deux groupes, et où commence le second : un signe, des espaces autour, ou des espaces seules.
@@ -40,9 +53,17 @@ fn gap(text: &[char], at: usize) -> Option<(Gap, usize)> {
         };
         return Some((gap, next));
     }
+    // « 10, 20 » est une phrase.
+    if text.get(at) == Some(&',') && text.get(at + 1).is_some_and(|sign| sign.is_alphanumeric()) {
+        let gap = Gap {
+            mark: ',',
+            is_wide: false,
+        };
+        return Some((gap, at + 1));
+    }
     let gap = Gap {
         mark: ' ',
-        is_wide: false,
+        is_wide: text.get(at..from).is_some_and(|own| own.contains(&'\n')),
     };
     (from > at).then_some((gap, from))
 }
@@ -52,6 +73,10 @@ pub(super) struct Groups {
     pub(super) all: Vec<Range<usize>>,
     /// Ce qui suit chacun, sauf le dernier.
     pub(super) gaps: Vec<Gap>,
+    /// Combien en a une adresse : six paires, trois groupes de quatre, deux moitiés.
+    need: usize,
+    /// Vrai si un nombre continue le dernier : « .0 » après « 10.69.63 ».
+    pub(super) is_open: bool,
 }
 
 impl Groups {
@@ -59,9 +84,19 @@ impl Groups {
     pub(super) fn read(text: &[char], start: usize, size: usize) -> Self {
         let is_short = |at: usize, mark: char| size == 2 && mark == ':' && run(text, at) == 1;
         let (mut all, mut gaps) = (Vec::new(), Vec::new());
+        let need = match size {
+            2 => PAIRS,
+            4 => 3,
+            _ => 2,
+        };
         let first = gap(text, start + 1).is_some_and(|(gap, _)| is_short(start, gap.mark));
         if run(text, start) != size && !first {
-            return Self { all, gaps };
+            return Self {
+                all,
+                gaps,
+                need,
+                is_open: false,
+            };
         }
         let mut end = start + run(text, start);
         all.push(start..end);
@@ -69,7 +104,9 @@ impl Groups {
             let own = run(text, next);
             // « 7deth0 » finit une adresse.
             let is_cut = size == 2 && own > 2 && gap.mark != ' ' && text[next + 2].is_alphabetic();
-            if own != size && !is_cut && !is_short(next, gap.mark) {
+            // Après une espace, un mot : « 60 Adresse ».
+            let is_word = gap.mark == ' ' && text.get(next + own).is_some_and(|sign| sign.is_alphanumeric());
+            if is_word || own != size && !is_cut && !is_short(next, gap.mark) {
                 break;
             }
             end = next + own.min(size);
@@ -79,18 +116,107 @@ impl Groups {
                 break;
             }
         }
-        Self { all, gaps }
+        // Une adresse IP qui suit n'en est pas : « 3c 5a b4 9f e1 7d 10.0.0.1 ».
+        let first = gaps
+            .iter()
+            .rposition(|gap: &Gap| gap.mark != '.')
+            .map(|at| at + 1);
+        if let Some(first) = first.filter(|at| four_at(text, all[*at].start).is_some()) {
+            all.truncate(first);
+            gaps.truncate(first - 1);
+            return Self {
+                all,
+                gaps,
+                need,
+                is_open: false,
+            };
+        }
+        let is_open = gap(text, end).is_some_and(|(gap, next)| {
+            let goes_on = text.get(next).is_some_and(|sign| sign.is_ascii_digit());
+            let is_same = gaps.last().is_none_or(|last: &Gap| last.mark == gap.mark);
+            gap.mark != ' ' && !gap.is_wide && is_same && goes_on
+        });
+        Self {
+            all,
+            gaps,
+            need,
+            is_open,
+        }
     }
 
-    /// Jusqu'à une adresse entière, écrite d'un seul trait : elle se reconnaît d'elle-même. « VLAN 12 02:00:5e:10:00:01 ».
-    fn until_whole(mut self, size: usize) -> Self {
-        let count = if size == 4 { 3 } else { PAIRS };
-        let is_even = |own: &[Gap]| own.iter().all(|gap| *gap == own[0] && !gap.is_wide);
-        if let Some(first) = self.gaps.windows(count - 1).position(is_even) {
-            self.all.truncate(first);
-            self.gaps.truncate(first.saturating_sub(1));
+    /// Une partie de ces groupes.
+    fn part(&self, own: Range<usize>) -> Self {
+        Self {
+            all: self.all[own.clone()].to_vec(),
+            gaps: self.gaps[own.start..own.end.max(own.start + 1) - 1].to_vec(),
+            need: self.need,
+            is_open: self.is_open && own.end == self.len(),
         }
-        self
+    }
+
+    /// Ceux qu'aucun retour à la ligne ne sépare du premier.
+    pub(super) fn line(&self) -> Self {
+        let count = self.gaps.iter().take_while(|gap| !gap.is_break()).count() + 1;
+        self.part(0..count.min(self.len()))
+    }
+
+    /// Les mêmes, ligne par ligne.
+    pub(super) fn lines(&self) -> Vec<Self> {
+        let (mut all, mut at) = (Vec::new(), 0);
+        while at < self.len() {
+            let own = self.part(at..self.len()).line();
+            at += own.len();
+            all.push(own);
+        }
+        all
+    }
+
+    /// Lesquels font une adresse, à leur seule forme. Vrai si elle est écrite d'un seul trait.
+    pub(super) fn card(&self) -> Option<(Range<usize>, bool)> {
+        let is_even = |own: &[Gap]| own.iter().all(|gap| *gap == own[0] && !gap.is_wide);
+        let same = self
+            .gaps
+            .iter()
+            .take_while(|gap| **gap == self.gaps[0] && !gap.is_wide);
+        let same = same.count() + 1;
+        if same >= self.need {
+            return Some((0..same, true));
+        }
+        // Celle qui est écrite d'un seul trait se reconnaît d'elle-même : « VLAN 12 02:00:5e:10:00:01 ».
+        let first = self.gaps.windows(self.need - 1).position(is_even);
+        let count = first.unwrap_or(self.len());
+        if count <= self.need {
+            return (count == self.need).then_some((0..count, false));
+        }
+        // `is_one` : les mêmes signes d'un bout à l'autre, comme l'écrit une seule main.
+        let only = |is_edge: fn(Gap) -> bool, is_one: bool| {
+            let fits = |at: &usize| {
+                let end = at + self.need;
+                let mut marks = self.gaps[*at..end - 1].iter().filter(|gap| !gap.is_break());
+                let first = marks.next();
+                let is_even = marks.all(|gap| first.is_some_and(|first| first.mark == gap.mark));
+                let is_last = end == count && !(self.is_open && end == self.len());
+                (*at == 0 || is_edge(self.gaps[at - 1]))
+                    && (is_last || end < count && is_edge(self.gaps[end - 1]))
+                    && (is_even || !is_one)
+            };
+            // Deux qui se suivent sont deux adresses. Deux qui se chevauchent ne disent pas laquelle est la bonne : les deux partent.
+            let all: Vec<usize> = (0..=count - self.need).filter(fits).collect();
+            let is_sure = all.windows(2).all(|own| own[1] - own[0] >= self.need);
+            let (first, last) = (*all.first()?, *all.last()?);
+            Some(first..if is_sure { first } else { last } + self.need)
+        };
+        let own = only(Gap::is_break, true)
+            .or_else(|| only(Gap::is_break, false))
+            .or_else(|| only(|gap| gap.mark == ' ', true))
+            .or_else(|| only(|gap| gap.mark == ' ', false));
+        // Sans bord net, tout part : il pourrait en rester un bout.
+        Some((own.unwrap_or(0..count), false))
+    }
+
+    /// Une partie de ces groupes, comme ceux d'une adresse.
+    fn of(&self, own: &Range<usize>) -> Self {
+        self.part(own.clone())
     }
 
     pub(super) fn end(&self) -> usize {
@@ -148,16 +274,11 @@ impl Groups {
     /// Vrai si tout se découpe en suites qui montent, en dates et en heures : « 10-20-30 11-12-13 ».
     pub(super) fn are_lists(&self, text: &[char]) -> bool {
         let mut at = 0;
-        while at < self.all.len() {
+        while at < self.len() {
             let gap = self.gaps.get(at);
-            let same = self.gaps[at.min(self.gaps.len())..]
-                .iter()
-                .take_while(|own| Some(*own) == gap);
-            let last = at + same.count();
-            let own = Self {
-                all: self.all[at..=last].to_vec(),
-                gaps: self.gaps[at..last].to_vec(),
-            };
+            let same = self.gaps[at.min(self.gaps.len())..].iter();
+            let last = at + same.take_while(|own| Some(*own) == gap).count();
+            let own = self.part(at..last + 1);
             let is_list =
                 own.len() > 2 && own.go_up(text) && gap.is_some_and(|gap| !matches!(gap.mark, ':' | '.'));
             if !is_list && !own.are_dates(text) {
@@ -166,6 +287,30 @@ impl Groups {
             at = last + 1;
         }
         true
+    }
+
+    /// Vrai si ces nombres pourraient être une adresse, sans que rien ne le dise. Sur deux lignes, aucune n'est une suite ou une date.
+    /// `is_exact` : seulement s'il y en a juste assez.
+    fn is_doubt(&self, text: &[char], is_exact: bool) -> bool {
+        let lines = self.lines();
+        let is_fit = matches!(self.len(), PAIRS | LONG_PAIRS);
+        let is_mixed = self.gaps.iter().any(|gap| *gap != self.gaps[0]);
+        let is_number = self.is_plain(text) && !self.gaps.iter().any(|gap| gap.mark == ',');
+        if self.len() < PAIRS || !is_mixed || !is_number || self.are_dates(text) {
+            return false;
+        }
+        if is_exact && (!is_fit || self.values(text).is_none() || self.go_up(text) || self.are_lists(text)) {
+            return false;
+        }
+        let is_up = |own: &Self| {
+            let is_one = own
+                .gaps
+                .iter()
+                .all(|gap| *gap == own.gaps[0] && !matches!(gap.mark, ':' | '.'));
+            own.len() > 2 && is_one && own.go_up(text) && is_told(text, own.all[0].start)
+        };
+        let is_list = |own: &Self| own.are_dates(text) || is_up(own);
+        lines.len() == 1 || is_fit && !lines.iter().any(is_list)
     }
 
     /// Vrai si tout se lit comme des dates et des heures : « 01-02-27 10:20:30 », « 10:20-11:30 ».
@@ -203,41 +348,67 @@ impl Groups {
 }
 
 /// La fin de l'adresse qui commence à ce signe, si elle n'est pas écrite d'un seul trait.
-pub(super) fn end(text: &[char], start: usize, is_known: &dyn Fn(&[char]) -> bool) -> Option<usize> {
-    let own = Start::of(text, start);
+pub(super) fn end(
+    text: &[char],
+    start: usize,
+    hints: &Hints,
+    is_known: &dyn Fn(&[char]) -> bool,
+) -> Option<usize> {
+    let own = Start::of(text, hints, start);
     let size = run(text, own.at);
     let groups = Groups::read(text, own.at, if size == 1 { 2 } else { size });
-    let groups = groups.until_whole(size);
-    let (count, end) = (groups.len(), groups.end());
     let first = *groups.gaps.first()?;
-    if own.is_inside() || first.mark == ':' && own.goes_on(text) {
+    if own.is_inside() || own.ends_word(text) || first.mark == ':' && own.goes_on(text) {
         return None;
     }
-    let is_sure = |end: usize| own.is_told || is_known(&text[own.at..end]);
-    match size {
+    // Si l'adresse commence plus loin, elle se trouvera là-bas.
+    let (range, is_plain) = groups.card()?;
+    if range.start > 0 || is_plain && first.mark != ',' {
+        return None;
+    }
+    let groups = groups.of(&range);
+    let (count, end) = (groups.len(), groups.end());
+    let is_card = match size {
         1 | 2 => {
-            if count < PAIRS || own.is_glued() && count != PAIRS && count != LONG_PAIRS {
-                return None;
-            }
+            let fits = !own.is_glued() || count == PAIRS || count == LONG_PAIRS;
             let is_apart = !own.is_glued() && !text.get(end).is_some_and(|sign| sign.is_alphanumeric());
             // Aucune date ne commence par « 00 », ni aucun mois n'a ce nombre.
             let is_maker = || {
                 let signs: String = groups.all.iter().flat_map(|own| &text[own.clone()]).collect();
                 (signs.starts_with("00") || signs.starts_with("525400")) && !groups.are_dates(text)
             };
-            let is_card = groups.has_letters(text)
-                || is_sure(end)
-                || is_apart && groups.is_plain(text) && (is_maker() || is_hinted(text, &(own.at..end)));
-            is_card.then_some(end)
+            let is_sure = || own.is_told || is_known(&text[own.at..end]);
+            fits && (groups.has_letters(text) || is_sure() || is_apart && groups.is_plain(text) && is_maker())
         }
         4 => {
             // Une adresse IPv6 a d'autres groupes après ceux-là.
             let goes_on = first.mark == ':' && text.get(end) == Some(&':');
-            (matches!(count, 3 | 4) && !goes_on && is_card(text, &own, end, is_known)).then_some(end)
+            matches!(count, 3 | 4) && !goes_on && is_card(text, &own, end, is_known)
         }
-        6 => (count == 2 && is_card(text, &own, end, is_known)).then_some(end),
-        _ => None,
+        6 => count == 2 && is_card(text, &own, end, is_known),
+        _ => false,
+    };
+    is_card.then_some(end)
+}
+
+/// Vrai si cette place touche une adresse qu'une lettre trahit, ou des chiffres qui pourraient en être une. Une suite n'en est alors pas une.
+pub(super) fn touches_card(text: &[char], own: &Range<usize>) -> bool {
+    let mut at = own.start.saturating_sub(REACH);
+    while at < own.end {
+        let is_start = text[at].is_ascii_hexdigit() && (at == 0 || !text[at - 1].is_alphanumeric());
+        let groups = Groups::read(text, if is_start { at } else { text.len() }, 2);
+        at = groups.end().max(at + 1);
+        let Some((range, _)) = groups.card() else {
+            continue;
+        };
+        let (start, groups) = (groups.all[range.start].start, groups.of(&range));
+        let is_near = start < own.end && own.start < groups.end();
+        let is_card = || groups.has_letters(text) && !groups.are_racks(text) || groups.is_doubt(text, true);
+        if is_near && is_card() {
+            return true;
+        }
     }
+    false
 }
 
 /// La fin d'une adresse de huit paires, dont les six premières finissent là et dont la suite vient après une coupure.
@@ -246,21 +417,22 @@ pub(super) fn longer(text: &[char], start: usize, end: usize) -> usize {
     let is_longer = groups.len() == LONG_PAIRS
         && groups.all[PAIRS - 1].end == end
         && groups.gaps[PAIRS - 1].is_wide
+        && groups.gaps[0].mark != ' '
         && groups.gaps.iter().all(|gap| gap.mark == groups.gaps[0].mark);
     if is_longer { groups.end() } else { end }
 }
 
 /// Ce qui reste d'une adresse, ou ce qui pourrait en être une, hors de ces suites ordinaires.
-pub(super) fn pieces(text: &[char], lists: &[Range<usize>]) -> Vec<Range<usize>> {
+pub(super) fn pieces(text: &[char], hints: &Hints, lists: &[Range<usize>]) -> Vec<Range<usize>> {
     let (mut all, mut at) = (Vec::new(), 0);
     while at < text.len() {
         let is_start = at == 0 || !text[at - 1].is_alphanumeric();
         let size = if is_start { run(text, at) } else { 0 };
         let found = match size {
             0 => None,
-            1 | 2 => pairs_like(text, at, lists),
-            4 => quads_like(text, at),
-            _ => alone_like(text, at, size),
+            1 | 2 => pairs_like(text, at, hints),
+            4 => quads(text, at).filter(|end| is_dotted(text, at, *end) || hints.has(&(at..*end))),
+            _ => alone(text, at, size).filter(|end| hints.has(&(at..*end))),
         };
         match found.filter(|end| !is_listed(lists, &(at..*end))) {
             Some(end) => {
@@ -273,52 +445,53 @@ pub(super) fn pieces(text: &[char], lists: &[Range<usize>]) -> Vec<Range<usize>>
     all
 }
 
-fn pairs_like(text: &[char], at: usize, lists: &[Range<usize>]) -> Option<usize> {
-    let groups = Groups::read(text, at, 2);
-    let (count, end) = (groups.len(), groups.end());
-    if count < 2 || text.get(end).is_some_and(|sign| sign.is_alphanumeric()) {
-        return None;
-    }
+fn pairs_like(text: &[char], at: usize, hints: &Hints) -> Option<usize> {
+    let whole = Groups::read(text, at, 2);
     // Ce qui précède ou suit en fait une date plus longue : « 2027-01-02 10:20:30.45 ».
     let is_number_before = at > 1 && !text[at - 1].is_whitespace() && text[at - 2].is_ascii_digit();
-    let marks = |mark: char| groups.gaps.iter().any(|gap| gap.mark == mark);
-    let is_colons = groups.gaps.iter().all(|gap| gap.mark == ':');
-    let told = |least: usize| count >= least && is_hinted(text, &(at..end));
+    let is_apart = |end: usize| !text.get(end).is_some_and(|sign| sign.is_alphanumeric());
+    if !is_number_before && whole.is_doubt(text, false) && is_apart(whole.end()) {
+        return Some(whole.end());
+    }
+    let groups = whole.line();
+    let (count, end) = (groups.len(), groups.end());
+    if count < 2 || !is_apart(end) {
+        return None;
+    }
+    let has_space = groups.gaps.iter().any(|gap| gap.mark == ' ');
+    let is_told = hints.has(&(at..end));
     let is_like = if groups.has_letters(text) {
-        let least = if is_colons {
-            3
-        } else if marks(' ') {
-            5
-        } else {
-            4
+        let least = match groups.gaps.iter().all(|gap| gap.mark == ':') {
+            true => 3,
+            false if has_space => 5,
+            false => 4,
         };
-        !groups.are_racks(text) && count >= least || told(if marks(' ') { 3 } else { 2 })
+        !groups.are_racks(text) && count >= least || is_told && count >= if has_space { 3 } else { 2 }
     } else {
-        let is_mixed = groups.gaps.iter().any(|gap| *gap != groups.gaps[0]);
-        let is_doubt = count >= PAIRS && is_mixed && groups.is_plain(text);
-        let is_free = !is_number_before && !groups.are_dates(text) && !is_listed(lists, &(at..end));
-        is_free && (is_doubt || !marks(' ') && groups.is_plain(text) && told(3))
+        let is_plain = groups.is_plain(text) && !is_number_before && !groups.are_dates(text);
+        is_plain && !has_space && is_told && count > 2
     };
     is_like.then_some(end)
 }
 
-/// Deux groupes de quatre : « 3c5a.b49f ».
-fn quads_like(text: &[char], at: usize) -> Option<usize> {
-    let groups = Groups::read(text, at, 4);
+/// La fin de deux groupes de quatre : « 3c5a.b49f ».
+pub(super) fn quads(text: &[char], at: usize) -> Option<usize> {
+    let groups = Groups::read(text, at, 4).line();
     let is_whole = !text.get(groups.end()).is_some_and(|sign| sign.is_alphanumeric());
-    let is_dots = groups.gaps.iter().all(|gap| gap.mark == '.' && !gap.is_wide);
-    let is_like = groups.len() == 2 && is_whole && groups.has_letters(text);
-    (is_like && (is_dots || is_hinted(text, &(at..groups.end())))).then(|| groups.end())
+    (groups.len() == 2 && is_whole && groups.has_letters(text)).then(|| groups.end())
 }
 
-/// Un morceau d'un seul tenant, que « MAC » annonce : « MAC en 3c5ab4 ».
-fn alone_like(text: &[char], at: usize, size: usize) -> Option<usize> {
+fn is_dotted(text: &[char], at: usize, end: usize) -> bool {
+    end == at + 9 && text[at + 4] == '.'
+}
+
+/// La fin d'un morceau d'un seul tenant : « 3c5ab4 » dans « MAC en 3c5ab4 ».
+pub(super) fn alone(text: &[char], at: usize, size: usize) -> Option<usize> {
     let own = text.get(at..at + size).filter(|_| (6..12).contains(&size))?;
-    let digits = hex(own.iter().filter(|sign| sign.is_ascii_digit()));
+    let digits = own.iter().filter(|sign| sign.is_ascii_digit()).count();
     let is_word = WORDS
         .iter()
         .any(|word| own.starts_with(&word.chars().collect::<Vec<_>>()));
     let is_whole = !text.get(at + size).is_some_and(|sign| sign.is_alphanumeric());
-    (is_whole && digits > 0 && digits < size && !is_word && is_hinted(text, &(at..at + size)))
-        .then_some(at + size)
+    (is_whole && digits > 0 && digits < size && !is_word).then_some(at + size)
 }

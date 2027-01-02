@@ -40,7 +40,8 @@ Les adresses se lisent en premier, puis les noms les plus rares ; « et 4 autres
 Ce qui reste en clair sans être annoncé :
 
 - une adresse IP écrite en un seul nombre, décimal ou hexadécimal ;
-- une adresse MAC de douze chiffres sans séparateur, ou en deux moitiés, sauf si le schéma l'a, si « MAC » ou un autre indice est proche, devant ou derrière, ou si elle commence comme celles d'un fabricant courant : c'est peut-être un numéro de client (décision 28) ; de même, un mot comme « façade » suivi de chiffres ;
+- une adresse MAC de douze chiffres sans séparateur, ou en deux moitiés, sauf si le schéma l'a, si « MAC » ou un autre indice la désigne (décision 28), ou si elle commence comme celles d'un fabricant courant : c'est peut-être un numéro de client ; de même, un mot comme « façade » suivi de chiffres ;
+- une adresse MAC aux séparateurs rares (« 3c/5a/b4/9f/e1/7d », « [3c][5a]… », « 3c, 5a, b4… »), ou coupée au milieu d'un groupe écrit d'un seul tenant ;
 - trois nombres comme « 1.2.3 » ou « 8.8.8 », pris pour une version, sauf s'ils commencent par 20 ou plus, par un réseau privé, ou comme une adresse du schéma ;
 - le milieu ou la fin d'une adresse (« 0.99 », « :db8:77 »), des nombres séparés par quatre signes ou plus, une IPv6 sans aucun séparateur ;
 - un mot de quatre lettres ou moins collé à un autre sans majuscule (« paie » pour « srvpaie »), ou suivi d'un « s » ;
