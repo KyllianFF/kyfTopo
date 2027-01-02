@@ -631,6 +631,7 @@ impl Vlans {
             ui.input_mut(|input| input.events.retain(|event| !is_step(event)));
         }
         let goes = has && !enters && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+        naming.join_lines(ui.ctx());
         let response = field.show(ui, see.palette, rect, &mut naming.text);
         clip_node(ui, &response);
         if response.changed() {

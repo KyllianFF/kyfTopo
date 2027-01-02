@@ -392,6 +392,13 @@ impl Tree {
         self.smallest(key).filter(|rank| self.all[*rank].gives(key))
     }
 
+    /// Vrai si la plus petite plage de l'une a aussi l'autre. Chacune dans la sienne, elles sont les deux bouts d'un lien, même si une
+    /// grande plage, 10.0.0.0/8, les contient toutes les deux.
+    fn has_both(&self, one: Key, other: Key) -> bool {
+        let reaches = |from: Key, to: Key| self.smallest(from).is_some_and(|rank| self.all[rank].has_key(to));
+        reaches(one, other) || reaches(other, one)
+    }
+
     /// Celles qui contiennent cette plage, de la plus petite à la plus grande.
     fn above(&self, rank: usize) -> impl Iterator<Item = usize> {
         std::iter::successors(self.parents[rank], |own| self.parents[*own])
@@ -586,7 +593,7 @@ impl Addressing {
                 nested[*parent].push(tree.all[rank]);
             }
         }
-        let mentions = Mentions::new(document);
+        let mentions = Mentions::new(document, |first, last| tree.has_both(first, last));
         let contents: Vec<Arc<Content>> = nested
             .into_iter()
             .enumerate()

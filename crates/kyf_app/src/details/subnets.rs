@@ -40,10 +40,66 @@ pub fn subnets(document: &Document, number: VlanId) -> SubnetField {
     }
 }
 
-/// Ce que ce texte écrit dans un VLAN. Les sous-réseaux y sont séparés par une virgule, ou un point-virgule.
+/// Ce que ce texte écrit dans un VLAN. Les sous-réseaux y sont séparés par une virgule, un point-virgule, ou un retour à la ligne. Entre
+/// parenthèses, « 10.0.20.0/24 (bureaux, wifi) », rien ne sépare.
 pub fn subnets_change(text: &str) -> VlanChange {
-    let all = text.split([',', ';']).map(one_line);
-    VlanChange::Subnets(all.filter(|one| !one.is_empty()).collect())
+    let (mut all, mut start, mut closes) = (Vec::new(), 0, 0);
+    for (at, sign) in text.char_indices().chain([(text.len(), ',')]) {
+        if at < closes {
+            continue;
+        }
+        if sign == '(' {
+            closes = closing(&text[at..]).map_or(closes, |size| at + size);
+        } else if matches!(sign, ',' | ';') || is_line_end(sign) {
+            all.push(one_line(&text[start..at]));
+            start = at + sign.len_utf8();
+        }
+    }
+    all.retain(|one| !one.is_empty());
+    VlanChange::Subnets(all)
+}
+
+/// Où se ferme la parenthèse qui commence ce texte. `None` si elle ne se ferme pas : elle n'entoure alors rien.
+fn closing(text: &str) -> Option<usize> {
+    let mut depth = 0_usize;
+    let mut signs = text.char_indices();
+    signs.find_map(|(at, sign)| {
+        match sign {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(at)
+    })
+}
+
+fn is_line_end(sign: char) -> bool {
+    matches!(
+        sign,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// Un texte à coller dans le champ. Il n'a qu'une ligne : chaque retour y devient une virgule.
+pub fn pasted_subnets(text: &str) -> String {
+    if !text.contains(is_line_end) {
+        return text.to_owned();
+    }
+    let mut own = String::new();
+    for (rank, line) in text.split(is_line_end).map(str::trim).enumerate() {
+        if rank > 0 {
+            let is_apart = own.trim_end().ends_with([',', ';']);
+            own.push_str(if !is_apart {
+                ", "
+            } else if own.ends_with(' ') {
+                ""
+            } else {
+                " "
+            });
+        }
+        own.push_str(line);
+    }
+    own
 }
 
 /// Le VLAN dont la fiche s'ouvre quand l'adressage est vide : celui où un sous-réseau est déjà écrit, et ne se lit pas ; sinon le

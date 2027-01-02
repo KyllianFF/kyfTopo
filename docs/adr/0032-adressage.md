@@ -4,7 +4,7 @@
 
 **Décision.** `kyf_app::addressing` lit les adresses de tout le schéma, toutes pages confondues, et rend des plages : ce qui y est pris, ce qui est libre, la prochaine libre, et ce qui est à vérifier. Rien ne s'écrit dans le fichier : le format ne change pas.
 
-**D'où vient une plage.** Des sous-réseaux notés sur les VLAN. Sinon, d'une adresse avec son masque qui n'est dans aucune d'elles : la plage est alors « pas déclarée ». Une adresse seule (/32, /128) n'en fait pas une.
+**D'où vient une plage.** Des sous-réseaux notés sur les VLAN. Dans leur champ, une virgule, un point-virgule ou un retour à la ligne collé les sépare ; entre parenthèses, « 10.0.20.0/24 (bureaux, wifi) », rien ne sépare. Sinon, d'une adresse avec son masque qui n'est dans aucune d'elles : la plage est alors « pas déclarée ». Une adresse seule (/32, /128) n'en fait pas une.
 
 **La plus petite l'emporte.** Une adresse compte dans la plus petite plage qui la contient. L'espace d'une petite plage est retiré des libres de la grande : sinon, la grande proposerait une adresse qui est déjà à quelqu'un d'autre. Deux plages déclarées qui se recouvrent s'annoncent.
 
@@ -15,8 +15,8 @@
 **Une suite, une liste, un bloc.** Ils se lisent dans tous les textes, sur une même ligne.
 
 - « 10.0.10.1 - 10.0.10.10 », avec « – », « à », « au », « to », « .. » ou « … », espaces ou non, et « 10.0.10.1 - 10 » : rien de toute la suite ne se propose. Dans un champ d'adresse, ses deux bouts sont pris, et le milieu est « À vérifier ». Sur plusieurs plages, « 10.0.10.200 - 10.0.11.50 », elle se borne à chacune.
-- Une suite a 1 024 adresses au plus, et reste dans un seul réseau privé (10/8, 172.16/12 ou 192.168/16), ou toute publique ; en IPv6, dans un même /64. Sinon, « VPN 10.0.10.1 - 192.168.1.1 » ou « 10.0.10.1 - 10.0.20.1 » sont les deux bouts d'un lien : ils sont retenus, et rien entre.
-- « 10.0.10.5 - 250 Go » : après une espace, un nombre suivi d'une unité ou d'un mot n'est pas une fin d'adresse. Collé, « 10.0.10.100-150 réservées », il en est une.
+- Une suite compte quelle que soit sa longueur si la plus petite plage d'un de ses bouts a aussi l'autre : « 10.20.0.50 - 10.20.15.250 » dans un /20. Sinon, elle a 1 024 adresses au plus, et reste dans un seul réseau privé (10/8, 172.16/12 ou 192.168/16), ou toute publique ; en IPv6, dans un même /64. Sinon, « VPN 10.0.10.1 - 192.168.1.1 » ou « 10.0.10.1 - 10.0.20.1 » sont les deux bouts d'un lien : ils sont retenus, et rien entre. Une plage plus grande, 10.0.0.0/8, n'y change rien si chaque bout est dans sa propre petite plage.
+- « 10.0.10.5 - 250 Go » : un nombre suivi d'une unité n'est pas une fin d'adresse. La liste des unités est fermée (Go, Mo, To, Ko, Gbit/s, Mbit/s, W, kW, V, A, %, m, cm, km, °C, €, et leurs formes anglaises). Tout autre mot laisse la suite : « 10.0.10.100 à 150 réservées ». Dans le doute, c'est une suite.
 - « 10.0.10.1/10.0.10.2 », « 10.0.10.1, .2 », « 10.0.10.1,2 », « 10.0.10.[1-5] » : chacune compte.
 - « DHCP 10.0.10.128/25 » : le bloc ne se propose pas dans une plage plus grande, et il n'est pas pris. « LAN 10.0.10.0/24 » n'est que le nom de la plage : elle reste libre. Deux blocs joints, « 10.0.10.0/24 - 10.0.20.0/24 », sont un lien, pas une suite.
 
