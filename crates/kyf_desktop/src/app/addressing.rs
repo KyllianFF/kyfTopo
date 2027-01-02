@@ -123,7 +123,7 @@ impl App {
         let address = offer.address;
         self.keep_typing(ctx);
         let Some(device) = self.session().document().device(device) else {
-            return self.say(texts::no_longer_offered(address));
+            return self.say(texts::no_longer_offered(address, None));
         };
         let (id, name) = (device.id.clone(), device.name.clone());
         let before = match &port {
@@ -141,7 +141,7 @@ impl App {
             Standing::Holds => {}
             Standing::Taken => return self.say(texts::no_longer_free(address)),
             Standing::Here => return self.say(texts::already_there(address, &name)),
-            Standing::Gone => return self.say(texts::no_longer_offered(address)),
+            Standing::Gone => return self.say(texts::no_longer_offered(address, Some(&name))),
         }
         let command = Command::SetAddress {
             device: id,

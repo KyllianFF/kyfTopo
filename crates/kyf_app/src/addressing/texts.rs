@@ -417,9 +417,16 @@ pub fn no_longer_free(address: IpAddr) -> Notice {
     said(address.to_string(), " n'est plus libre.".to_owned())
 }
 
-/// « 10.0.10.2 n'est plus proposée. » : le schéma a changé, et l'adresse en place reste.
-pub fn no_longer_offered(address: IpAddr) -> Notice {
-    said(address.to_string(), " n'est plus proposée.".to_owned())
+/// « 10.0.10.2 ne convient plus : elle n'est pas donnée à PC-201. » : le schéma a changé, et l'adresse en place reste. Sans nom si
+/// l'équipement n'est plus là.
+pub fn no_longer_offered(address: IpAddr, name: Option<&str>) -> Notice {
+    let to = name.map_or_else(String::new, |name| {
+        format!(" à {}", kyf_model::shorten(name, 40).0)
+    });
+    said(
+        address.to_string(),
+        format!(" ne convient plus : elle n'est pas donnée{to}."),
+    )
 }
 
 /// « 10.0.10.2 est déjà à PC-201. »

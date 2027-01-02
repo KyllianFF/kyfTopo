@@ -743,7 +743,10 @@ fn une_adresse_devenue_juste_ne_se_remplace_pas() {
             setting: kyf_app::PortSetting::Vlans(kyf_app::VlanSetting::Access(VlanId::new(20))),
         }
     });
-    assert!(said.contains("10.0.10.2 n'est plus proposée."), "{said}");
+    assert!(
+        said.contains("10.0.10.2 ne convient plus : elle n'est pas donnée à PC-104."),
+        "{said}"
+    );
     assert_eq!(kept, "10.0.20.77/24");
 }
 
@@ -751,7 +754,10 @@ fn une_adresse_devenue_juste_ne_se_remplace_pas() {
 #[test]
 fn un_doublon_corrige_a_la_main_ne_se_remplace_pas() {
     let (said, kept) = changed_then_given("PC-201", |window| by_hand(window, "PC-201", "10.0.10.70/24"));
-    assert!(said.contains("10.0.10.2 n'est plus proposée."), "{said}");
+    assert!(
+        said.contains("10.0.10.2 ne convient plus : elle n'est pas donnée à PC-201."),
+        "{said}"
+    );
     assert_eq!(kept, "10.0.10.70/24");
 }
 
@@ -769,7 +775,10 @@ fn une_adresse_deja_tapee_se_dit() {
 #[test]
 fn corriger_le_champ_puis_donner_garde_la_correction() {
     for (address, expected) in [
-        ("10.0.10.70/24", "10.0.10.2 n'est plus proposée."),
+        (
+            "10.0.10.70/24",
+            "10.0.10.2 ne convient plus : elle n'est pas donnée à PC-201.",
+        ),
         ("10.0.10.2/24", "10.0.10.2 est déjà à PC-201."),
     ] {
         let mut window = two_ports();
