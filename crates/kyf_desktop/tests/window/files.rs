@@ -1675,6 +1675,80 @@ fn une_alerte_fait_taire_l_etat_du_fichier() {
     }
 }
 
+/// L'en-tête dit « Pas encore de fichier » en entier, brouillon gardé ou non : sa place ne change pas.
+#[test]
+fn l_en_tete_dit_en_entier_qu_il_n_y_a_pas_de_fichier() {
+    let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Siege);
+    bench.change();
+    bench.until("le brouillon", |window| {
+        window.state().tabs().shown().unwrap().keeping().has_copy()
+    });
+    settle(&mut bench.window);
+    let bar = area(&bench.window, TITLE_BAR);
+    let shapes = bench.window.output().shapes.iter();
+    let mut texts = shapes.filter_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(text) if bar.contains(text.visual_bounding_rect().center()) => Some(text),
+        _ => None,
+    });
+    let text = texts
+        .find(|text| text.galley.text().starts_with("Pas encore"))
+        .unwrap();
+    assert_eq!(text.galley.text(), "Pas encore de fichier");
+    assert!(!text.galley.elided);
+}
+
+/// Le brouillon se garde, puis une écriture échoue : rien ne bouge dans l'en-tête sous la souris. Ailleurs, l'onglet montre son mot.
+#[test]
+fn l_etat_du_fichier_ne_deplace_rien_sous_la_souris() {
+    let places = |window: &Window| -> Vec<egui::Rect> {
+        let bar = area(window, TITLE_BAR);
+        let all = window.root().children_recursive();
+        let all = all.filter(|node| {
+            matches!(
+                node.accesskit_node().role(),
+                Role::Button | Role::Tab | Role::TextInput
+            )
+        });
+        let all = all.map(|node| node.rect());
+        all.filter(|place| bar.contains(place.center())).collect()
+    };
+    let mut moves = [0; 2];
+    for width in [
+        700.0, 820.0, 900.0, 1000.0, 1100.0, 1180.0, 1280.0, 1400.0, 1920.0,
+    ] {
+        for has_file in [false, true] {
+            let mut bench = Bench::with(builder(Theme::Light, [width, 800.0], 1.0), Sample::Siege);
+            if has_file {
+                let path = bench.file("A.kyftopo", Sample::Siege.document());
+                bench.open(&[&path]);
+                bench.stuck.store(true, Ordering::Relaxed);
+            }
+            settle(&mut bench.window);
+            let undo = bench.window.get_by_label("Annuler").rect().center();
+            bench.window.hover_at(undo);
+            bench.window.run();
+            let before = places(&bench.window);
+            bench.change();
+            bench.until("l'état", |window| {
+                let tab = window.state().tabs().shown().unwrap();
+                if has_file {
+                    matches!(state(window), State::Trouble(_))
+                } else {
+                    tab.keeping().has_copy()
+                }
+            });
+            bench.window.hover_at(undo);
+            settle(&mut bench.window);
+            assert_eq!(places(&bench.window), before, "{width} {has_file}");
+            bench.window.event(Event::PointerGone);
+            settle(&mut bench.window);
+            moves[usize::from(has_file)] += usize::from(places(&bench.window) != before);
+        }
+    }
+    // Sans fichier, rien ne change de place, même sans la souris.
+    assert!(moves[0] == 0 && moves[1] > 0, "{moves:?}");
+}
+
 /// Critère 30.
 #[test]
 fn en_lecture_seule_rien_ne_change_et_chaque_geste_repond() {

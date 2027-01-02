@@ -188,6 +188,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Exporter : revenir au format d'avant, pendant qu'un autre se prépare encore, le laisse prêt. Le bouton « Choisir le dossier… » pouvait se griser sous le clic, et le dossier déjà choisi ne servir à rien, sans un mot.
 - « Supprimer pour de bon » et « Effacer ce que ce poste garde… » ne disent plus qu'une copie reste alors que tout est effacé. Une copie tenue un instant par un antivirus s'efface aussi, au lieu d'attendre le lancement suivant.
 - « Annuler » pendant que l'on renomme un équipement ne défait que ce nom, même vidé. Si rien n'y a changé, le clic défait le pas d'avant, comme dans les propriétés. Coller un texte énorme dans une recherche ne fige plus la fenêtre.
+- Dans l'en-tête et le pied de page, rien ne change plus de place sous la souris quand un texte change tout seul : le nombre de la « Revue », l'état du fichier, la phrase d'un VLAN, le nom d'une page. Un second clic sur « Annuler » pouvait tomber sur « Rétablir ».
+- F6, pendant que l'on tape un nom, garde ce nom avant de changer de partie.
 - En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.
 - Quand la largeur de la fenêtre change la longueur de la barre du bas, celle-ci est au milieu dès la première image, et y reste.
 - Câbles en tirets : les ponts et les coins ne sont plus coupés, et deux câbles superposés ont les mêmes tirets.

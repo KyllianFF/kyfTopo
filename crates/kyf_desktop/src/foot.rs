@@ -6,6 +6,7 @@ use crate::band::{pill, pill_width};
 use crate::bar::{Ask, FOOTER, drop_down, entry, tool};
 use crate::display;
 use crate::pages::{Pages, Tab};
+use crate::steady::Steady;
 use crate::theme::{Palette, SMALL, regular};
 use crate::views;
 use crate::widgets::{Button, GLYPH, Glyph, Look, bound, bound_to, written};
@@ -103,8 +104,25 @@ enum Part {
     Fit,
 }
 
+/// Ses largeurs, tenues tant que la souris est dessus : un nom de page, un VLAN ou un nombre de câbles qui change n'y déplace rien.
+#[derive(Default)]
+pub struct Widths(Steady<Shape, Wanted>);
+
+/// Ce qui leur fait place à neuf.
+#[derive(PartialEq)]
+struct Shape {
+    pages: usize,
+    adds: bool,
+    follows: bool,
+    /// La largeur du pied, et la finesse de l'écran.
+    size: (f32, f32),
+}
+
 /// Les largeurs de chacun : avec ses mots, puis sans.
+#[derive(Clone)]
 struct Wanted {
+    /// La page que l'on regarde : son onglet a une flèche.
+    page: usize,
     /// Les onglets, tous.
     pages: Vec<f32>,
     /// Celui que l'on regarde, seul : sa largeur, et la plus petite.
@@ -112,8 +130,6 @@ struct Wanted {
     /// Une page de plus se demande.
     adds: bool,
     said: Option<f32>,
-    /// Celle de « Voisinage », qui passe devant. Elle ne plie rien : allumer ne déplace pas son bouton, et un second clic l'éteint.
-    near_said: Option<f32>,
     arrange: (f32, f32),
     /// Celle du bouton de la vue, et la plus petite.
     view: (f32, f32),
@@ -181,7 +197,10 @@ impl Wanted {
 
 /// Donne sa place à chacun, d'après les vraies largeurs. Trop de pages ne font pas perdre leurs mots aux autres : elles passent d'abord dans
 /// leur liste.
-fn lay(width: f32, wanted: &Wanted) -> Laid {
+///
+/// `near_said` : la largeur de la phrase de « Voisinage », qui passe devant. Elle ne plie rien : allumer ne déplace pas son bouton, et un
+/// second clic l'éteint.
+fn lay(width: f32, wanted: &Wanted, near_said: Option<f32>) -> Laid {
     let room = width - 2.0 * SIDE;
     let sum = |parts: &[Vec<(Part, f32)>; 2]| -> f32 { parts.iter().flatten().map(|(_, width)| width).sum() };
     let steps = [
@@ -219,7 +238,7 @@ fn lay(width: f32, wanted: &Wanted) -> Laid {
         }
     }
     let [mut left, right] = parts;
-    if let Some(said) = wanted.near_said {
+    if let Some(said) = near_said {
         left.retain(|(part, _)| *part != Part::Said);
         let said = said + 2.0 * AROUND;
         let free = room - left.iter().chain(&right).map(|(_, width)| width).sum::<f32>();
@@ -245,7 +264,7 @@ fn lay(width: f32, wanted: &Wanted) -> Laid {
 }
 
 /// Pose le pied en bas de la fenêtre. Rend ce qu'il demande.
-pub fn show(ui: &Ui, palette: &Palette, pages: &mut Pages, see: &See<'_>) -> Vec<Ask> {
+pub fn show(ui: &Ui, palette: &Palette, pages: &mut Pages, widths: &mut Widths, see: &See<'_>) -> Vec<Ask> {
     let session = see.session;
     let passing = session.following();
     // Sa largeur, même si « Voisinage » passe devant : rien ne bouge quand il s'allume.
@@ -270,11 +289,11 @@ pub fn show(ui: &Ui, palette: &Palette, pages: &mut Pages, see: &See<'_>) -> Vec
         )
     });
     let wanted = Wanted {
+        page: session.page(),
         pages: all.iter().map(|tab| tab.widths().0).collect(),
         alone: alone.widths(),
         adds: session.changes(),
         said: followed.as_ref().map(breadth),
-        near_said: near_said.as_ref().map(breadth),
         arrange: (whole.0, short.0),
         view: view.widths(),
         follows: passing.is_some(),
@@ -283,7 +302,18 @@ pub fn show(ui: &Ui, palette: &Palette, pages: &mut Pages, see: &See<'_>) -> Vec
         display: (whole.1, short.1),
     };
     let row = ui.max_rect().with_min_y(ui.max_rect().bottom() - FOOTER);
-    let laid = lay(row.width(), &wanted);
+    let shape = Shape {
+        pages: count,
+        adds: wanted.adds,
+        follows: wanted.follows,
+        size: (row.width(), ui.pixels_per_point()),
+    };
+    let own = widths.0.keep(ui.ctx(), row, shape, wanted.clone());
+    if own.page != wanted.page {
+        // Aller à une autre page ne change que les onglets.
+        (own.page, own.pages, own.alone) = (wanted.page, wanted.pages, wanted.alone);
+    }
+    let laid = lay(row.width(), own, near_said.as_ref().map(breadth));
     pages.adds = laid.fold == Fold::Most;
     let said = near_said.or(followed);
     let place = |own: &Range<f32>| {
@@ -339,7 +369,10 @@ pub fn show(ui: &Ui, palette: &Palette, pages: &mut Pages, see: &See<'_>) -> Vec
                             Glyph::Warning.paint_in(ui.painter(), middle, 14.0, palette.ink);
                             at.x += *sign;
                         }
-                        let room = vec2(place.right() - at.x, place.height());
+                        // Plus longue que sa place tenue, elle prend le vide qui la suit.
+                        let after = laid.parts.iter().find(|(part, _)| *part == Part::Arrange);
+                        let end = after.map_or(place.right(), |(_, own)| row.left() + own.start);
+                        let room = vec2(end - at.x, place.height());
                         written(ui, text, regular(SMALL), palette.second, at, room);
                     }
                     Part::Rule => {
@@ -632,13 +665,13 @@ fn put(ui: &mut Ui, place: Rect, button: Button<'_>, palette: &Palette) -> Respo
 mod tests {
     use super::*;
 
-    fn wanted(pages: usize, follows: bool, is_near: bool) -> Wanted {
+    fn wanted(pages: usize, follows: bool) -> Wanted {
         Wanted {
+            page: 0,
             pages: vec![110.0; pages],
             alone: (150.0, 105.0),
             adds: true,
             said: follows.then_some(70.0),
-            near_said: is_near.then_some(190.0),
             arrange: (132.0, 48.0),
             view: if follows { (210.0, 82.0) } else { (94.0, 94.0) },
             follows,
@@ -654,7 +687,7 @@ mod tests {
         for width in 470..=3440 {
             for pages in [1, 2, 4, 30] {
                 for (follows, is_near) in [(false, false), (false, true), (true, false), (true, true)] {
-                    let laid = lay(width as f32, &wanted(pages, follows, is_near));
+                    let laid = lay(width as f32, &wanted(pages, follows), is_near.then_some(190.0));
                     let what = format!("{width} px, {pages} pages, VLAN {follows} : {laid:?}");
                     let all = &laid.parts;
                     assert!(all.iter().all(|(_, own)| own.end - own.start >= RULE), "{what}");
@@ -663,8 +696,8 @@ mod tests {
                         "{what}"
                     );
                     // « Voisinage » ne bouge pas quand il s'allume.
-                    let near = |is_near| {
-                        let laid = lay(width as f32, &wanted(pages, follows, is_near));
+                    let near = |is_near: bool| {
+                        let laid = lay(width as f32, &wanted(pages, follows), is_near.then_some(190.0));
                         laid.parts.into_iter().find(|(part, _)| *part == Part::Near)
                     };
                     assert_eq!(near(false), near(true), "{what}");

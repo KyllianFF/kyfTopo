@@ -578,6 +578,176 @@ fn un_nombre_perime_ne_se_dit_pas_a_jour() {
     }
 }
 
+/// Des postes sans câble, et autant d'adresses en double.
+fn doubled(points: usize) -> kyf_app::model::Document {
+    use kyf_app::model::{Device, Document, Interface, ObjectId, Position};
+    let mut devices = Vec::new();
+    for rank in 0..(2 * points).max(1) {
+        let (column, row) = ((rank % 24) as f64, (rank / 24) as f64);
+        let at = Position {
+            x: column * 160.0 - 1200.0,
+            y: row * 160.0,
+        };
+        let mut device = Device::new(ObjectId::new(format!("d{rank}")), "pc", format!("PC-{rank}"), at);
+        let mut port = Interface::new(ObjectId::new(format!("p{rank}")), "eth0");
+        port.address = Some(format!("10.9.{}.1/24", rank / 2));
+        device.interfaces.push(port);
+        devices.push(device);
+    }
+    Document::new("Essai", devices, Vec::new()).unwrap()
+}
+
+/// Le nombre de la Revue arrive une seconde après un changement : « Annuler » reste sous la souris, et un second clic annule encore.
+#[test]
+fn deux_clics_sur_annuler_annulent_deux_fois() {
+    for width in [900.0, 1100.0, 1280.0, 1920.0] {
+        let mut window = ours([width, 800.0]);
+        put(&mut window, doubled(1));
+        let session = window.state_mut().session_mut();
+        let all = session.document().devices();
+        let [first, second] = [0, 1].map(|rank| vec![all[rank].id.clone()]);
+        let by = kyf_app::model::Position { x: 8.0, y: 0.0 };
+        session
+            .play(&kyf_app::Command::Move { objects: first, by })
+            .unwrap();
+        session
+            .play(&kyf_app::Command::Delete { objects: second })
+            .unwrap();
+        rest(&mut window);
+        let counted = |window: &Window| window.state().review().points().unwrap().count;
+        let here = window.get_by_label("Annuler").rect();
+        assert_eq!(counted(&window), 0, "{width}");
+        click(&mut window, here.center(), Modifiers::NONE);
+        rest(&mut window);
+        assert_eq!(counted(&window), 1, "{width}");
+        assert_eq!(window.get_by_label("Annuler").rect(), here, "{width}");
+        click(&mut window, here.center(), Modifiers::NONE);
+        window.run();
+        assert!(!window.state().session().can_undo(), "{width}");
+    }
+}
+
+/// Aucun point, un, ou plus de 99 : l'en-tête est le même, et le nombre se lit en entier dans son bouton.
+#[test]
+fn la_revue_garde_la_place_de_son_nombre() {
+    for size in SIZES {
+        let mut window = ours(size);
+        let mut before = None;
+        for (points, shown) in [(0, None), (1, Some("1")), (120, Some("99+"))] {
+            let what = format!("{size:?}, {points}");
+            put(&mut window, doubled(points));
+            rest(&mut window);
+            let all = inside(&window, TITLE_BAR).into_iter();
+            // Les postes du plan passent sous l'en-tête.
+            let all = all.filter(|own| !own.1.starts_with("PC-"));
+            let all: Vec<egui::Rect> = all.map(|own| own.3).collect();
+            assert_eq!(*before.get_or_insert_with(|| all.clone()), all, "{what}");
+            let Some(name) = review_name(&window, Role::Button) else {
+                assert!(size[0] < 620.0, "{what}");
+                continue;
+            };
+            let place = window.get_by_label(&name).rect();
+            let shapes = window.output().shapes.iter();
+            let texts = shapes.filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if place.contains(text.visual_bounding_rect().center()) => Some(text),
+                _ => None,
+            });
+            let texts: Vec<_> = texts.collect();
+            assert!(texts.iter().all(|text| !text.galley.elided), "{what}");
+            assert!(
+                texts
+                    .iter()
+                    .all(|text| place.contains_rect(text.visual_bounding_rect())),
+                "{what}"
+            );
+            let has = |wanted: &str| texts.iter().any(|text| text.galley.text() == wanted);
+            assert!(shown.is_none_or(has), "{what}");
+        }
+    }
+}
+
+/// Ce qui change tout seul dans le pied n'y déplace rien sous la souris : la phrase du VLAN et son nom, le nom d'une page, le zoom. Une
+/// fois la souris ailleurs, chacun reprend sa place.
+#[test]
+fn rien_ne_bouge_dans_le_pied_sous_la_souris() {
+    type Act = fn(&mut Window);
+    let acts: [(&str, Act); 4] = [
+        ("phrase", |window| {
+            let session = window.state_mut().session_mut();
+            let all = session.document().devices().iter();
+            let objects = all.map(|device| device.id.clone()).collect();
+            session.play(&kyf_app::Command::Delete { objects }).unwrap();
+        }),
+        ("VLAN", |window| {
+            window.state_mut().session_mut().follow(VlanId::new(99));
+        }),
+        ("page", |window| {
+            let name = "Salle des serveurs du siège".to_owned();
+            let command = kyf_app::PageCommand::Rename { page: 1, name };
+            let session = window.state_mut().session_mut();
+            session.play(&kyf_app::Command::Pages(command)).unwrap();
+        }),
+        ("zoom", |window| {
+            letters(window, "+");
+        }),
+    ];
+    let places = |window: &Window| -> Vec<egui::Rect> {
+        let all = inside(window, FOOT);
+        all.into_iter().map(|(.., place)| place).collect()
+    };
+    let mut moves = [0; 4];
+    for (rank, (what, act)) in acts.into_iter().enumerate() {
+        for width in (620..=1700).step_by(40) {
+            let mut window = ours([width as f32, 700.0]);
+            follow(&mut window);
+            let fit = window.get_by_label("Tout voir").rect().center();
+            window.hover_at(fit);
+            window.run();
+            let before = places(&window);
+            act(&mut window);
+            window.hover_at(fit);
+            settle(&mut window);
+            assert_eq!(places(&window), before, "{what}, {width}");
+            window.event(Event::PointerGone);
+            settle(&mut window);
+            moves[rank] += usize::from(places(&window) != before);
+        }
+    }
+    // Les trois premiers changent vraiment une largeur ; le zoom a la sienne.
+    assert!(
+        moves[..3].iter().all(|count| *count > 0) && moves[3] == 0,
+        "{moves:?}"
+    );
+}
+
+/// F6 depuis un nom que l'on tape : il est gardé, son champ se ferme, et Échap ne le reprend pas.
+#[test]
+fn f6_garde_le_nom_que_l_on_tape() {
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        let mut window = ours([1280.0, 800.0]);
+        let core = at(&window, "SW-Core");
+        click(&mut window, core, Modifiers::NONE);
+        window.run();
+        key(&mut window, Key::F2);
+        window.run();
+        let types = |window: &Window| focused(window).as_deref() == Some("Nom de l'équipement");
+        assert!(types(&window), "{modifiers:?}");
+        letters(&mut window, "Coeur");
+        window.run();
+        window.key_press_modifiers(modifiers, Key::F6);
+        window.run();
+        let has = |window: &Window| {
+            let mut all = window.state().session().document().devices().iter();
+            all.any(|device| device.name == "Coeur")
+        };
+        assert!(has(&window), "{modifiers:?}");
+        assert!(!types(&window), "{modifiers:?}");
+        key(&mut window, Key::Escape);
+        settle(&mut window);
+        assert!(has(&window), "{modifiers:?}");
+    }
+}
+
 /// Devant un aperçu, l'en-tête et le pied attendent et disent pourquoi. La fenêtre, le zoom et « Tout voir » répondent.
 #[test]
 fn devant_un_apercu_seuls_le_zoom_et_la_fenetre_repondent() {
@@ -898,25 +1068,6 @@ mod images {
             std::thread::sleep(Duration::from_secs(5));
         }
         kyf_app::review::review(document)
-    }
-
-    /// Des postes sans câble, et autant d'adresses en double.
-    fn doubled(points: usize) -> kyf_app::model::Document {
-        use kyf_app::model::{Device, Document, Interface, ObjectId, Position};
-        let mut devices = Vec::new();
-        for rank in 0..(2 * points).max(1) {
-            let (column, row) = ((rank % 24) as f64, (rank / 24) as f64);
-            let at = Position {
-                x: column * 160.0 - 1200.0,
-                y: row * 160.0,
-            };
-            let mut device = Device::new(ObjectId::new(format!("d{rank}")), "pc", format!("PC-{rank}"), at);
-            let mut port = Interface::new(ObjectId::new(format!("p{rank}")), "eth0");
-            port.address = Some(format!("10.9.{}.1/24", rank / 2));
-            device.interfaces.push(port);
-            devices.push(device);
-        }
-        Document::new("Essai", devices, Vec::new()).unwrap()
     }
 
     fn open_drawer(window: &mut Window) {

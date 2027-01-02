@@ -7,6 +7,7 @@
 use crate::bar::{self, drop_down};
 use crate::review::Points;
 use crate::search::{self, Search};
+use crate::steady::Steady;
 use crate::strip::{self, CLICKS, Drawn, HEIGHT, MARK, Others, Strip, WIDTH, arrange, cell, needed};
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
 use crate::widgets::{Button, CHEVRON, GLYPH, Glyph, Look, bound, bound_to, focus_ring, tip, written};
@@ -16,9 +17,12 @@ use eframe::egui::{
 };
 use kyf_app::bar_texts as texts;
 use kyf_app::details::READ_ONLY;
+use kyf_app::file_texts;
+use kyf_app::files::Work;
 use kyf_app::review::texts::{self as words, NAME as REVIEW};
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
+use kyf_app::tabs::Tab;
 use kyf_app::tidy;
 use kyf_ui::title::{CONTROL, Control, controls, drag, ground, sign};
 pub use kyf_ui::title::{Hover, Zones, nodes};
@@ -43,10 +47,10 @@ const AFTER: f32 = 4.0;
 const RULE: f32 = 9.0;
 /// Le champ de la recherche : sa largeur entière, la plus petite, sa hauteur, et ce qui le suit.
 const FIELD: (f32, f32, f32, f32) = (196.0, 122.0, 28.0, 4.0);
+/// Il se serre jusque-là avant que l'état du fichier ne s'en aille.
+const TIGHT_FIELD: f32 = 168.0;
 /// Autour de l'état du fichier.
 const AROUND: f32 = 12.0;
-/// L'heure ne change pas sa place : la barre ne bouge pas quand le fichier s'écrit.
-const SAVED: &str = "Enregistré à 00 h 00";
 
 /// Ce que la barre demande.
 #[derive(Clone, Debug, PartialEq)]
@@ -161,6 +165,26 @@ pub struct Title {
     pub is_covered: bool,
     /// Le bouton « Annuler », tel qu'il était à la dernière image.
     undo: Option<Id>,
+    /// Le mot d'une alerte n'élargit pas son onglet sous la souris.
+    widths: Steady<Shape, Widths>,
+}
+
+/// Ce que l'on ne change qu'en le demandant : les onglets, celui que l'on regarde, et la fenêtre.
+#[derive(PartialEq)]
+struct Shape {
+    tabs: Vec<Work>,
+    shown: Option<usize>,
+    has_plan: bool,
+    /// La largeur de la barre, et la finesse de l'écran.
+    size: (f32, f32),
+}
+
+/// Ce que les onglets demandent.
+struct Widths {
+    natural: Vec<f32>,
+    /// Celui que l'on regarde porte une alerte, qui fait taire l'état du fichier.
+    has_word: bool,
+    others: (f32, f32),
 }
 
 /// Le champ de la recherche, ou la loupe qui l'ouvre.
@@ -241,7 +265,11 @@ impl Wanted<'_> {
 
     /// Le champ de la recherche, au moins.
     fn field(fold: Fold) -> f32 {
-        if fold < Fold::Words { FIELD.0 } else { FIELD.1 }
+        match fold {
+            Fold::Nothing => FIELD.0,
+            Fold::Home | Fold::Saved => TIGHT_FIELD,
+            _ => FIELD.1,
+        }
     }
 
     /// Ce qui est à droite, et sa largeur.
@@ -328,12 +356,9 @@ struct Laid {
 fn lay(width: f32, wanted: &Wanted<'_>) -> Laid {
     let (fold, least) = wanted.fold(width);
     // Le champ prend ce que les onglets laissent.
-    let spare = wanted.room(width, fold, FIELD.1) - needed(wanted.natural, least);
-    let field = if fold < Fold::Words {
-        FIELD.0
-    } else {
-        (FIELD.1 + spare.max(0.0)).min(FIELD.0).floor()
-    };
+    let tight = Wanted::field(fold);
+    let spare = wanted.room(width, fold, tight) - needed(wanted.natural, least);
+    let field = (tight + spare.max(0.0)).min(FIELD.0).floor();
     let mut right = width;
     let window = wanted.is_ours.then(|| {
         right -= 3.0 * CONTROL;
@@ -451,6 +476,12 @@ impl Title {
         };
         let tabs = strip.tabs;
         let shown = tabs.shown().and_then(|tab| tabs.rank(tab.work()));
+        let shape = Shape {
+            tabs: tabs.all().iter().map(Tab::work).collect(),
+            shown: shown.filter(|_| !self.strip.is_home),
+            has_plan: plan.is_some(),
+            size: (ui.max_rect().width(), ui.pixels_per_point()),
+        };
         let ranked = tabs.all().iter().enumerate();
         let drawn: Vec<Drawn> = ranked
             .map(|(rank, tab)| {
@@ -462,24 +493,29 @@ impl Title {
             .and_then(|rank| drawn.get(rank))
             .is_some_and(Drawn::has_word);
         let shown = shown.unwrap_or(0);
-        let natural: Vec<f32> = drawn.iter().map(|tab| tab.natural).collect();
         let others = |is_tight| {
             let rest = drawn.iter().enumerate().filter(|(rank, _)| *rank != shown);
             Others::new(rest.map(|(_, tab)| tab).collect(), is_tight).width(ui)
         };
 
         let all = ui.max_rect().with_max_y(ui.max_rect().top() + HEIGHT);
-        let saved = plan.as_ref().map(|plan| plan.saved).filter(|_| !has_word);
+        let fresh = Widths {
+            natural: drawn.iter().map(|tab| tab.natural).collect(),
+            has_word,
+            others: (others(false), others(true)),
+        };
+        let own = self.widths.keep(ui.ctx(), all, shape, fresh);
+        let saved = plan.as_ref().map(|plan| plan.saved).filter(|_| !own.has_word);
         let laid = lay(
             all.width(),
             &Wanted {
                 brand: brand_width(ui, menu.is_some() || plan.is_some()),
                 home: home_width(ui),
-                natural: &natural,
+                natural: &own.natural,
                 shown,
-                others: (others(false), others(true)),
-                saved: saved.map(|saved| wide(ui, saved).max(wide(ui, SAVED)) + 2.0 * AROUND),
-                plan: plan.as_ref().map(|plan| sizes(ui, plan)),
+                others: own.others,
+                saved: saved.map(|_| saved_width(ui)),
+                plan: plan.as_ref().map(|_| sizes(ui)),
                 has_gear,
                 is_ours: self.is_ours,
             },
@@ -882,8 +918,10 @@ fn present(has_word: bool) -> Button<'static> {
     worded(name, Glyph::Play, has_word).tip(hint)
 }
 
-fn sizes(ui: &Ui, plan: &Plan<'_>) -> Sizes {
-    let badge = badge(plan.points);
+/// Les largeurs des boutons du schéma. « Revue » garde la place de son plus grand nombre, même sans aucun : il arrive tout seul, et rien
+/// ne bouge.
+fn sizes(ui: &Ui) -> Sizes {
+    let badge = words::badge(usize::MAX);
     let review = |has_word| review("", has_word).badge(badge.as_deref()).needs(ui).ceil();
     Sizes {
         addresses: addresses(true).needs(ui).ceil(),
@@ -897,6 +935,12 @@ fn sizes(ui: &Ui, plan: &Plan<'_>) -> Sizes {
 fn field_place(place: Rect) -> Rect {
     let place = place.with_max_x(place.right() - FIELD.3);
     Rect::from_center_size(place.center(), vec2(place.width(), FIELD.2))
+}
+
+/// La place de l'état du fichier, la même quel qu'il soit : il change tout seul.
+fn saved_width(ui: &Ui) -> f32 {
+    let widths = file_texts::SHORT.iter().map(|text| wide(ui, text));
+    widths.fold(0.0, f32::max) + 2.0 * AROUND
 }
 
 fn wide(ui: &Ui, text: &str) -> f32 {

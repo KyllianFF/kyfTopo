@@ -48,6 +48,7 @@ mod settings;
 mod sheet;
 mod slide;
 mod start;
+mod steady;
 mod still;
 pub mod store;
 mod strip;

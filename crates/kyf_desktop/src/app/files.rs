@@ -1263,7 +1263,9 @@ impl App {
         }
         let now = self.open.now(ui.ctx());
         self.files.looks = self.looks(now);
-        let saved = self.file_state(ui.ctx()).file;
+        let shown = self.open.tabs.shown();
+        let saved = shown.map(|tab| self.open.dated(|clock| file_texts::short(tab, now, clock)));
+        let saved = saved.unwrap_or_default();
         let (points, types) = (self.review.points(), self.is_typing());
         let open = &self.open;
         let bubble = |tab: &Tab| {

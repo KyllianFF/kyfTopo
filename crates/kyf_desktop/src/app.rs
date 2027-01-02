@@ -32,6 +32,7 @@ use crate::display;
 use crate::drawer::Drawer;
 use crate::drawings::Drawings;
 use crate::echo;
+use crate::foot;
 use crate::home::{Home, Key as RowKey};
 use crate::input;
 use crate::insert::{Insert, Wanted};
@@ -220,6 +221,8 @@ pub struct App {
     tidying: Tidying,
     /// La liste des pages.
     pages: Pages,
+    /// Ce que le pied tient sous la souris.
+    foot: foot::Widths,
     /// La page de la dernière image, et le schéma dont elle est.
     page: (Option<Work>, u32),
     /// La page où l'on vient d'arriver, pour le lecteur d'écran.
@@ -363,6 +366,7 @@ impl App {
             menu: Menu::default(),
             tidying: Tidying::default(),
             pages: Pages::default(),
+            foot: foot::Widths::default(),
             page: (None, 0),
             arrived: String::new(),
             start: Start::default(),

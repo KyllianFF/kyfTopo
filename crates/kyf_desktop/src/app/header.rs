@@ -57,7 +57,7 @@ impl App {
             near: &near,
             is_still,
         };
-        let asks = foot::show(ui, palette, &mut self.pages, &see);
+        let asks = foot::show(ui, palette, &mut self.pages, &mut self.foot, &see);
         if !is_still {
             return self.press_all(ui, asks, bars);
         }
@@ -170,12 +170,13 @@ impl App {
             .collect();
         let count = all.len();
         let here = self.region(ui);
+        // Comme un clic ailleurs : le champ se ferme, et ce qui s'y tapait est gardé.
+        self.keep_typing(ctx);
         let rank = all.iter().position(|region| *region == here).unwrap_or(0);
         let step = if forward { 1 } else { count - 1 };
         match all[(rank + step) % count] {
             Region::Header => self.files.title_bar.enters = Some(Enter::Menu),
             Region::Plan => {
-                self.keep_typing(ctx);
                 match self.session().stops(self.has_line()).current {
                     Some(entry) => self.give_keyboard(ui, &entry.id, bars),
                     // Un plan vide n'a pas d'arrêt : ses touches n'en ont pas besoin.

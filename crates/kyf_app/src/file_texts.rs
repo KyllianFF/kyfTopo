@@ -116,6 +116,17 @@ impl Clock<'_> {
         }
     }
 
+    /// « à 14 h 28 », « hier », « le 24 déc. », « en 2025 ».
+    fn short(&self, time: Duration) -> String {
+        let (age, then) = self.age(time);
+        match age {
+            0 => format!("à {}", then.time()),
+            1 => "hier".to_owned(),
+            _ if then.year == self.now.year => format!("le {}", self.date(then)),
+            _ => format!("en {}", then.year),
+        }
+    }
+
     /// « 1er déc. », « 24 déc. 2025 ».
     fn date(&self, then: Moment) -> String {
         let month = MONTHS.get(usize::from(then.month).wrapping_sub(1)).unwrap_or(&"");
@@ -208,6 +219,23 @@ pub fn line(tab: &Tab, now: Duration, clock: Clock<'_>) -> String {
         State::Unkept => "Non gardé",
     };
     spaced(whole)
+}
+
+/// Les plus larges de [`short`], pour garder leur place.
+pub const SHORT: [&str; 3] = [
+    "Enregistré à 00 h 00",
+    "Pas encore de fichier",
+    "Enregistré le 30 sept.",
+];
+
+/// L'état dans l'en-tête, où sa place ne change pas : sans l'heure d'un autre jour, ni le brouillon. Le menu et la bulle ont [`line`].
+pub fn short(tab: &Tab, now: Duration, clock: Clock<'_>) -> String {
+    let saved = tab.keeping().place().and_then(|place| place.modified);
+    match (tab.state(now), saved) {
+        (State::Saved, Some(time)) => spaced(&format!("Enregistré {}", clock.short(time))),
+        (State::NoFile, _) => "Pas encore de fichier".to_owned(),
+        _ => line(tab, now, clock),
+    }
 }
 
 /// Ce qu'un bouton fait.
@@ -1546,6 +1574,28 @@ mod tests {
         Clock {
             now: local(DAY * 100),
             local: &local,
+        }
+    }
+
+    /// L'en-tête n'a que la place de [`SHORT`] : un autre jour y perd son heure, et une autre année son jour.
+    #[test]
+    fn la_date_de_l_en_tete_est_courte() {
+        let said = [100, 99, 87, 70, 1].map(|days| clock().short(DAY * days));
+        let wanted = ["à 14 h 05", "hier", "le 18 déc.", "le 1er déc.", "en 2025"];
+        assert_eq!(said.map(|said| said.replace(['\u{a0}', '\u{202f}'], " ")), wanted);
+        let longest = SHORT
+            .map(|text| text.chars().count())
+            .into_iter()
+            .max()
+            .unwrap_or(0);
+        for month in 1..=12 {
+            let then = Moment {
+                month,
+                day: 30,
+                ..local(DAY * 100)
+            };
+            let said = format!("Enregistré le {}", clock().date(then));
+            assert!(said.chars().count() <= longest, "{said}");
         }
     }
 

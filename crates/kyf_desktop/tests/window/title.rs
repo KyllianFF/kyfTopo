@@ -117,7 +117,7 @@ fn sans_l_ecouteur_les_trois_boutons_ne_sont_pas_la() {
 /// Fermer vite plusieurs onglets : le vide arrive sous le pointeur, mais aucun de ces clics n'est pour Windows.
 #[test]
 fn fermer_vite_plusieurs_onglets_n_agrandit_jamais() {
-    let mut window = ours(Theme::Light, [1440.0, 700.0], Sample::Siege);
+    let mut window = ours(Theme::Light, [1480.0, 700.0], Sample::Siege);
     for _ in 1..6 {
         window.key_press_modifiers(CONTROL, Key::N);
         window.run();
