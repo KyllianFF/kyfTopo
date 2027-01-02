@@ -1,34 +1,64 @@
 # kyfTopo
 
-Un éditeur de schémas réseau pour Windows, écrit en Rust. Il fonctionne hors ligne et enregistre chaque schéma dans un fichier `.kyftopo`.
-
-**État : premier essai.** Rien ne s'installe encore. Le programme part d'un schéma vide, d'un exemple ou d'un des cinq modèles de kyfRev : on s'y déplace, on zoome, on cherche un équipement, on en ajoute, relie, copie, renomme, déplace ou supprime, et tout s'annule. Chaque schéma s'ouvre dans un onglet et s'enregistre dans son fichier. **Gardez une copie de ce qui compte** : le format peut encore changer.
+Un éditeur de schémas réseau pour Windows, écrit en Rust et libre. Il fonctionne hors ligne, et chaque schéma est un fichier `.kyftopo` à vous.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/fenetre-fonce.png">
   <img alt="Un réseau d'entreprise inventé dans kyfTopo : Internet, deux pare-feu, un cœur de réseau et trois switches d'étage" src="docs/images/fenetre-clair.png">
 </picture>
 
-## Ce qui est prévu
+- **Dessiner** : équipements, câbles, ports, VLAN, agrégats, sur plusieurs pages.
+- **Annoter** : zones <!-- attend : zones -->, textes et notes <!-- attend : notes -->, relations <!-- attend : relations -->.
+- **Ranger** : aligner, redresser, ou placer chaque équipement selon son rôle, avec un aperçu avant de garder.
+- **Vérifier** : adresses en double, VLAN différents aux deux bouts d'un câble, agrégats qui ne s'accordent pas, points uniques de panne.
+- **Montrer** : en plein écran, en image ou en PDF, avec ou sans les noms et les adresses.
 
-- Dessiner un réseau : équipements, câbles, ports, VLAN, zones, plusieurs pages, plusieurs fichiers en onglets.
-- Garder un plan lisible à tous les zooms, en clair, en foncé et en contraste élevé.
-- Vérifier un schéma et simuler une panne.
-- Lire et écrire draw.io. Lire Visio (`.vsdx`), puis l'écrire à titre expérimental. Lire les schémas de kyfRev.
-- Exporter en SVG, PNG et PDF.
+## Installer
 
-## Lots
+<!-- attend : setup -->
+Il faut Windows 10 ou 11, en 64 bits. Téléchargez l'installateur sur la [page des versions](https://github.com/KyllianFF/kyfTopo/releases). Il installe kyfTopo pour vous seul, sans mot de passe administrateur.
 
-1. **Voir** : ouvrir un schéma d'exemple, le déplacer, le zoomer, et mesurer la fluidité.
-2. Dessin fidèle. 3. Modifier. 4. Garder. 5. Décrire. 6. Organiser. 7. Livrer. 8. Vérifier. 9. Échanger. 10. Ranger.
+<!-- attend : setup -->
+**Il n'est pas signé** : Windows peut vous avertir ou le bloquer. Avant de l'ouvrir, [vérifiez son empreinte](docs/guide.md#lavertissement-de-windows). Ne coupez aucune protection pour lui.
 
-Les lots 1 à 3 sont faits, le lot 4 se termine, et le lot 9 est commencé. Les choix techniques et leurs raisons sont dans [docs/adr](docs/adr).
+<!-- attend : setup -->
+Pour plusieurs postes : [installer sans fenêtre](docs/installation-silencieuse.md).
 
-## Travailler sur le projet
+## Commencer
 
-`cargo run --release -p kyf_desktop` ouvre la fenêtre. F12 y montre les mesures de fluidité ([relevé du lot 1](docs/mesures/lot-1-fluidite.md)).
+Prenez un modèle sur l'accueil. `A` ajoute un équipement, `C` le relie à un autre, `Ctrl+S` enregistre ; ensuite, kyfTopo enregistre tout seul. Le [guide](docs/guide.md) se lit en une dizaine de minutes.
 
-Voir [CONTRIBUTING.md](CONTRIBUTING.md) et [les règles de conduite](CODE_OF_CONDUCT.md). Une faille se signale comme l'explique [SECURITY.md](SECURITY.md).
+## Formats
+
+| Format | Lire | Écrire |
+|---|---|---|
+| kyfTopo (`.kyftopo`) | oui | oui, tout y est |
+| kyfRev (`.json`) | oui | oui, pas encore ouvert dans kyfRev |
+| draw.io (`.drawio`, `.xml`) | oui | oui ; à plusieurs pages, pas encore ouvert dans draw.io |
+| Visio (`.vsdx`) | oui, pas encore essayé sur un vrai fichier de Visio | expérimental, pas encore ouvert dans Visio |
+| SVG, PNG, PDF | non | oui |
+| Tableau (`.csv`) | non | oui, les équipements seulement |
+
+Chaque format perd quelque chose, sauf le premier. [Ce qui est gardé et perdu](docs/guide.md#importer-et-exporter). Le format `.kyftopo` est [décrit en entier](docs/format/README.md).
+
+## Limites
+
+- C'est une première version : gardez une copie de ce qui compte.
+- kyfTopo dessine ce que vous lui dites. Il ne découvre pas un réseau et ne se connecte à aucun appareil.
+- Il ne calcule pas de routage, ne simule pas de panne et n'écrit pas de configuration.
+- Les fichiers ne sont pas chiffrés.
+- Il ne se connecte à rien, et ne signale donc pas les nouvelles versions.
+- Il n'existe que pour Windows, et en français.
+
+## Ensuite
+
+Prévus, sans date : la simulation de panne, le routage et les configurations. Ce qui change à chaque version est dans le [CHANGELOG](CHANGELOG.md).
+
+## Participer
+
+Un défaut ou une idée se disent dans [les demandes](https://github.com/KyllianFF/kyfTopo/issues). N'y joignez jamais un vrai schéma de réseau : refaites le cas avec des données inventées. Une faille se signale en privé, comme l'explique [SECURITY.md](SECURITY.md).
+
+Pour le code, lisez [CONTRIBUTING.md](CONTRIBUTING.md) et [les règles de conduite](CODE_OF_CONDUCT.md). `cargo run --release -p kyf_desktop` ouvre la fenêtre, et F12 y montre les mesures de fluidité ([relevé](docs/mesures/lot-1-fluidite.md)). Les choix techniques et leurs raisons sont dans [docs/adr](docs/adr).
 
 ## Licence
 
