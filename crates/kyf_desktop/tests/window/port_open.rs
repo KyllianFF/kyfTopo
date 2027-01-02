@@ -3,8 +3,7 @@
 use super::add::letters;
 use super::modify::focused;
 use super::port_list::{
-    bring, bundle, cell, cell_with, check, large, ports, press, press_at, press_row, row, show, to_top,
-    unfold, vlans,
+    bring, cell, cell_with, check, large, ports, press, press_at, press_row, row, show, to_top, unfold, vlans,
 };
 use super::ports::key;
 use super::properties::{DRAWER, device, enter, retype, sized, tab, tab_at_once, undo, wide};
@@ -777,6 +776,7 @@ fn renommer_ne_quitte_pas_le_champ_que_l_on_vient_de_cliquer() {
 
 #[cfg(windows)]
 mod images {
+    use super::super::port_list::bundle;
     use super::*;
     use std::path::PathBuf;
     use std::sync::PoisonError;

@@ -454,6 +454,7 @@ fn la_liste_des_ports_sans_adresse_montre_douze_lignes() {
     }
 }
 
+#[cfg(windows)]
 mod images {
     use super::*;
     use std::path::PathBuf;
