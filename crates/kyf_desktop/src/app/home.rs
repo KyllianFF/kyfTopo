@@ -217,7 +217,7 @@ impl App {
             Some(Pressed::PutBack) => self.put_back(ctx),
             Some(Pressed::Reveal) => self.reveal_export(),
             Some(Pressed::CopyLost) => ctx.copy_text(std::mem::take(&mut self.lost)),
-            Some(Pressed::CopyUnkept) => ctx.copy_text(std::mem::take(&mut self.unkept).join("\n\n")),
+            Some(Pressed::CopyUnkept) => self.copy_refused(ctx),
             Some(Pressed::Undo) | None => {}
         }
         if !self.notices.copies_lost() {

@@ -9,6 +9,7 @@ mod pages;
 mod past;
 mod preferences;
 mod presenting;
+mod refused_texts;
 mod review;
 mod typing;
 mod vlans;
@@ -192,8 +193,8 @@ pub struct App {
     leaves_review: bool,
     /// La dernière saisie que le tiroir n'a pas pu garder. Le message la cite et la copie.
     lost: String,
-    /// Les textes de notes que le schéma a refusés. Rien ne ferme, et leur message reste, tant qu'ils ne sont pas copiés.
-    unkept: Vec<String>,
+    /// Les textes de notes que le schéma a refusés.
+    refused_texts: refused_texts::RefusedTexts,
     /// Le clic en cours a quitté une saisie qui n'a rien écrit.
     gives_up: bool,
     /// Une tuile glisse depuis le catalogue.
@@ -335,7 +336,7 @@ impl App {
             pointed: Vec::new(),
             leaves_review: false,
             lost: String::new(),
-            unkept: Vec::new(),
+            refused_texts: refused_texts::RefusedTexts::default(),
             gives_up: false,
             carries: false,
             menu: Menu::default(),

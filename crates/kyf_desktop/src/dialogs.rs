@@ -1,6 +1,7 @@
 //! Les fenêtres de Windows : choisir des fichiers à ouvrir, dire où enregistrer, montrer un dossier.
 
 use eframe::Frame;
+use eframe::egui::Context;
 use kyf_app::exporting::Format;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +31,11 @@ pub trait Dialogs {
     fn choose(&mut self, wanted: Wanted, answer: Answer);
     /// Ouvre le dossier d'un fichier, où il est marqué. Le fichier n'est pas ouvert.
     fn reveal(&mut self, path: &Path);
+    /// Met ce texte dans le presse-papiers. Faux s'il n'y est pas. Ailleurs que sous Windows, rien ne dirait qu'il n'y est pas.
+    fn copy(&mut self, ctx: &Context, text: &str) -> bool {
+        ctx.copy_text(text.to_owned());
+        true
+    }
     /// Le dossier où commencer quand rien n'en dit un autre. `None` : celui de toujours.
     fn set_usual(&mut self, _: Option<PathBuf>) {}
     /// La fenêtre qui attend la réponse, à chaque image.
@@ -57,7 +63,7 @@ pub use system::System;
 
 #[cfg(windows)]
 mod system {
-    use super::{Answer, Dialogs, Frame, Path, PathBuf, Wanted};
+    use super::{Answer, Context, Dialogs, Frame, Path, PathBuf, Wanted};
     use kyf_app::exporting::Format;
     use kyf_app::files::EXTENSION;
     use rfd::FileDialog;
@@ -106,6 +112,13 @@ mod system {
             mark.push(name);
             mark.push("\"");
             let _ = Command::new(system.join("explorer.exe")).raw_arg(mark).spawn();
+        }
+
+        fn copy(&mut self, _: &Context, text: &str) -> bool {
+            // Un autre programme peut le tenir un instant : `arboard` réessaie, puis dit son échec.
+            arboard::Clipboard::new()
+                .and_then(|mut clipboard| clipboard.set_text(text))
+                .is_ok()
         }
 
         fn come_front(&mut self, frame: &Frame) -> bool {

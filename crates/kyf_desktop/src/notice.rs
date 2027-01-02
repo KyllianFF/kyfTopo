@@ -182,9 +182,14 @@ impl Notices {
             removes: false,
         };
         // Le même bouton copie aussi ceux d'avant.
+        self.no_longer_unkept();
+        self.put(notice, Some(Pressed::CopyUnkept), None, Turn::Now, None);
+    }
+
+    /// Plus aucun texte de note n'attend.
+    pub fn no_longer_unkept(&mut self) {
         self.shown.take_if(|shown| shown.stays());
         self.last.retain(|shown| !shown.stays());
-        self.put(notice, Some(Pressed::CopyUnkept), None, Turn::Now, None);
     }
 
     /// Vrai si son bouton copie encore une saisie perdue.

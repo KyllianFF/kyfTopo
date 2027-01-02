@@ -1655,6 +1655,7 @@ dependencies = [
 name = "kyf_desktop"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "eframe",
  "egui-wgpu",
  "egui_kittest",

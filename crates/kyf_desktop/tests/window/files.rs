@@ -337,9 +337,21 @@ struct Planned {
     answers: Arc<Mutex<VecDeque<Vec<PathBuf>>>>,
     wanted: Arc<Mutex<Vec<Wanted>>>,
     revealed: Arc<Mutex<Vec<PathBuf>>>,
+    /// Un autre programme tient le presse-papiers, et ce que l'on y a mis.
+    jams: Arc<AtomicBool>,
+    copied: Arc<Mutex<Vec<String>>>,
 }
 
 impl Dialogs for Planned {
+    fn copy(&mut self, _: &egui::Context, text: &str) -> bool {
+        let is_done = !self.jams.load(Ordering::Relaxed);
+        self.copied
+            .lock()
+            .unwrap()
+            .extend(is_done.then(|| text.to_owned()));
+        is_done
+    }
+
     fn choose(&mut self, wanted: Wanted, answer: Answer) {
         self.wanted.lock().unwrap().push(wanted);
         answer(self.answers.lock().unwrap().pop_front().unwrap_or_default());

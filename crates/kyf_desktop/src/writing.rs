@@ -69,7 +69,8 @@ pub struct Writing {
     too_long: Option<usize>,
 }
 
-fn id() -> Id {
+/// Le champ, pour lui rendre le clavier.
+pub fn id() -> Id {
     Id::unique("Texte sur le plan")
 }
 

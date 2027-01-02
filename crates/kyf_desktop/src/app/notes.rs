@@ -1,12 +1,13 @@
 //! Les textes et les notes : les poser, les écrire à leur place, les régler (planche 2L).
 
-use super::App;
+use super::{App, refused_texts};
 use crate::bar::Bars;
 use crate::input;
 use crate::notes::Pick;
 use crate::rename::NoteChange;
 use crate::writing::{Home, Then, Written};
 use eframe::egui::{Context, Ui};
+use kyf_app::file_texts::first_line;
 use kyf_app::model::{NoteKind, ObjectId};
 use kyf_app::session::{Pen, Refused};
 use kyf_app::shortcuts::Action;
@@ -84,51 +85,29 @@ impl App {
             .note
             .as_ref()
             .is_none_or(|note| self.session().note(note).is_some());
-        if !(is_home && is_known) {
-            self.lose_note(text, false);
-            return None;
-        }
-        match self.session_mut().write(&pen, &text) {
-            Ok(report) => {
-                if let Some(report) = &report
-                    && let Some(notice) = texts::removed(report, self.session().version())
-                {
-                    self.say(notice);
+        let why = if is_home && is_known {
+            match self.session_mut().write(&pen, &text) {
+                Ok(report) => {
+                    if let Some(report) = &report
+                        && let Some(notice) = texts::removed(report, self.session().version())
+                    {
+                        self.say(notice);
+                    }
+                    let drawn = report.and_then(|report| report.drawn.first().cloned());
+                    return drawn
+                        .or(pen.note)
+                        .filter(|note| self.session().note(note).is_some());
                 }
-                let drawn = report.and_then(|report| report.drawn.first().cloned());
-                drawn
-                    .or(pen.note)
-                    .filter(|note| self.session().note(note).is_some())
+                Err(Refused::ReadOnly) => details::not_kept_read_only(&first_line(&text)),
+                Err(refused) => texts::refused(&refused).to_string(),
             }
-            Err(Refused::ReadOnly) => {
-                self.lose_note(text, true);
-                None
-            }
-            Err(refused) => {
-                self.lose_note_text(texts::refused(&refused).to_string(), text);
-                None
-            }
-        }
-    }
-
-    fn lose_note(&mut self, text: String, is_locked: bool) {
-        if text.trim().is_empty() {
-            return;
-        }
-        let first = text.lines().find(|line| !line.trim().is_empty());
-        let first = first.unwrap_or_default().trim();
-        let why = if is_locked {
-            details::not_kept_read_only(first)
         } else {
-            details::not_kept(first)
+            details::not_kept(&first_line(&text))
         };
-        self.lose_note_text(why, text);
-    }
-
-    /// Dit pourquoi ce texte n'est pas dans le schéma, et le garde jusqu'à ce qu'il soit copié.
-    fn lose_note_text(&mut self, why: String, text: String) {
-        self.unkept.push(text);
-        self.notices.unkept(why);
+        if !text.trim().is_empty() {
+            self.refuse_text(refused_texts::Refused { text, why, pen, home });
+        }
+        None
     }
 
     /// Le champ où l'on écrit, et ce qu'il demande.

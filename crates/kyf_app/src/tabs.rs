@@ -295,6 +295,15 @@ pub enum Question {
     NoBin(Doomed),
     /// « Supprimer pour de bon ? » : [`Tabs::erase`] ou [`Tabs::spare`].
     Erase(Doomed),
+    /// Fermer perdrait un texte que ce schéma a refusé. La fenêtre le tient et pose la question : jamais [`Tabs::question`].
+    Text {
+        /// Le schéma où il s'écrivait.
+        work: Work,
+        /// kyfTopo se ferme, et pas seulement l'onglet.
+        quits: bool,
+        /// On a demandé à le copier, et il ne l'est pas.
+        is_stuck: bool,
+    },
 }
 
 impl Question {
@@ -304,7 +313,8 @@ impl Question {
             Self::Leave(work)
             | Self::Unprotected(work, _)
             | Self::Replace(work, _)
-            | Self::Conflict(work) => *work,
+            | Self::Conflict(work)
+            | Self::Text { work, .. } => *work,
             Self::NoBin(doomed) | Self::Erase(doomed) => doomed.work(),
         }
     }
@@ -320,6 +330,7 @@ impl fmt::Debug for Question {
             Self::Conflict(work) => ("Conflict", work, None),
             Self::NoBin(doomed) => ("NoBin", &doomed.work, Some(&doomed.path)),
             Self::Erase(doomed) => ("Erase", &doomed.work, Some(&doomed.path)),
+            Self::Text { work, .. } => ("Text", work, None),
         };
         let mut shown = f.debug_tuple(name);
         shown.field(work);
