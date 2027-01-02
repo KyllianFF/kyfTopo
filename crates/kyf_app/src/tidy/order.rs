@@ -5,7 +5,7 @@ use crate::following::Passing;
 use crate::plan::{Draft, Plan, Version};
 use crate::session::{Refused, Session};
 use kyf_edit::{Command, Ids, Transaction};
-use kyf_layout::tiers::{self, Along, Fault, Flaws, Held, Places};
+use kyf_layout::tiers::{self, Along, Fault, Flaws, Held, Look, Places};
 use kyf_layout::{Hints, Texts, area_frame};
 use kyf_model::{Area, CableShape, Cabling, Device, Document, Extent, ObjectId, Position};
 use kyf_scene::{Point, Rect};
@@ -375,6 +375,8 @@ impl Order {
             command,
             moves: Vec::new(),
             notes: Vec::new(),
+            follow: 0,
+            apart: 0,
             sides: HashMap::new(),
             locked: sheet.locked(),
             areas: 0,
@@ -392,17 +394,33 @@ impl Order {
     }
 
     /// Le même, avec ses notes à leur place. Elles viennent en dernier : rien d'autre ne dépend d'elles.
-    fn noted(&self, sheet: &Sheet, best: Drawn, stop: &AtomicBool) -> Result<Drawn, Refused> {
+    fn noted(
+        &self,
+        sheet: &Sheet,
+        best: Drawn,
+        before: &Plan,
+        stop: &AtomicBool,
+    ) -> Result<(Drawn, [usize; 2]), Refused> {
         let (page, laid) = (&sheet.page, &best.laid);
         if page.notes().is_empty() {
-            return Ok(best);
+            return Ok((best, [0; 2]));
         }
         let middles: Vec<Position> = page.notes().iter().map(kyf_edit::middle).collect();
-        let rooms = tiers::occupied(&laid.after, &best.plan.labels(), best.plan.scene());
-        let found = tiers::notes([page, &laid.after], &middles, &rooms, best.plan.scene(), stop);
-        let Some(found) = found.filter(|found| !found.shifts.is_empty()) else {
-            return Ok(best);
+        let plans = [(page, before), (&laid.after, &best.plan)];
+        let rooms = plans.map(|(page, plan)| tiers::occupied(page, &plan.labels(), plan.scene()));
+        let [old, new] = [0, 1].map(|rank| Look {
+            page: plans[rank].0,
+            rooms: &rooms[rank],
+            scene: plans[rank].1.scene(),
+        });
+        let keeps = self.wish.how == Tidy::Straighten;
+        let Some(found) = tiers::notes([old, new], &middles, keeps, stop) else {
+            return Ok((best, [0; 2]));
         };
+        let counts = [found.follow, found.apart];
+        if found.shifts.is_empty() {
+            return Ok((best, counts));
+        }
         let mut areas = resized(page, &laid.after);
         let grown = found.areas.iter();
         let grown: Vec<_> = grown
@@ -419,12 +437,13 @@ impl Order {
             following: self.following.clone(),
         };
         let (plan, flaws, faults) = draft.measure();
-        Ok(Drawn {
+        let drawn = Drawn {
             laid,
             plan,
             flaws,
             faults,
-        })
+        };
+        Ok((drawn, counts))
     }
 
     fn preview(
@@ -434,9 +453,10 @@ impl Order {
         before: &Arc<Plan>,
         stop: &AtomicBool,
     ) -> Result<Preview, Refused> {
+        let (drawn, [follow, apart]) = self.noted(sheet, drawn, before, stop)?;
         let Drawn {
             laid, plan, flaws, ..
-        } = self.noted(sheet, drawn, stop)?;
+        } = drawn;
         let sides = laid.moves.iter().enumerate();
         let held = |area: &&Area| {
             let mut moves = laid.moves.iter();
@@ -449,6 +469,8 @@ impl Order {
         Ok(Preview {
             fixed,
             notes: notes.collect(),
+            follow,
+            apart,
             wish: self.wish.clone(),
             of: self.version,
             command: laid.command,

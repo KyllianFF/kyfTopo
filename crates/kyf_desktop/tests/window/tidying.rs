@@ -176,7 +176,7 @@ fn zoned(locked: bool) -> Document {
     document.with_areas(vec![floor, room]).unwrap()
 }
 
-/// Le même, avec une note dans la salle, une autre là où un équipement arrive, et une troisième à l'écart.
+/// Le même, avec une note dans la salle, une près d'un switch qui n'aura plus de place pour elle, une près d'Internet et une à l'écart.
 fn noted() -> Document {
     let note = |name: &str, kind, x: f64, y: f64, text: &str| Note {
         size: Some(Extent {
@@ -200,7 +200,8 @@ fn noted() -> Document {
             120.0,
             "Un seul câble vers le cœur",
         ),
-        note("loin", NoteKind::Text, -700.0, -330.0, "Plan à revoir"),
+        note("internet", NoteKind::Text, -700.0, -330.0, "Fibre, 1 Gbit/s"),
+        note("loin", NoteKind::Text, -700.0, 250.0, "Plan à revoir"),
     ];
     zoned(false).with_notes(notes).unwrap()
 }
@@ -495,7 +496,7 @@ fn les_notes_suivent_dans_l_apercu_et_le_bandeau_le_dit() {
         let before = window.state().session().document().clone();
         preview(&mut window, BY_ROLE);
         let band = area(&window, BAND);
-        let said = "Aperçu. 11 équipements déplacés, 1 verrouillé reste en place. 2 notes bougent aussi. 1 câble plié à la main sera retracé.";
+        let said = "Aperçu. 11 équipements déplacés, 1 verrouillé reste en place. 2 notes suivent, 2 restent à part. 1 câble plié à la main sera retracé.";
         let text = window.get_by_label(said).rect();
         assert!(window.ctx.content_rect().shrink(11.0).contains_rect(band));
         assert!(band.contains_rect(text), "{size:?} {text:?}");
@@ -511,7 +512,8 @@ fn les_notes_suivent_dans_l_apercu_et_le_bandeau_le_dit() {
             notes.map(|note| note.position).collect()
         };
         let (from, to) = (places(&before), places(&after));
-        assert!(from[0] != to[0] && from[1] != to[1] && from[2] == to[2], "{to:?}");
+        let have_moved: Vec<bool> = from.iter().zip(&to).map(|(from, to)| from != to).collect();
+        assert_eq!(have_moved, [true, true, true, false], "{to:?}");
         undo(&mut window);
         assert_eq!(*window.state().session().document(), before);
     }

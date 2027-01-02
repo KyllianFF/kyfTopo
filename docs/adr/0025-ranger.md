@@ -42,7 +42,19 @@
 
 **Ce qui suit.** Un câble plié à la main suit si ses deux bouts bougent d'autant ; sinon il se retrace, et le bandeau le dit avant.
 
-**Une note ne finit jamais sur un équipement, sur un nom, ni dans une zone qui n'est pas la sienne.** Celle d'une zone la suit, aussi loin du bord qu'elle longeait ; si quelqu'un arrive dessous, elle prend la place libre la plus proche dans sa zone, qui s'agrandit s'il n'y en a plus. Une note du dehors ne bouge que si quelqu'un vient dessous. La place choisie évite les câbles quand c'est possible. Si sa zone est verrouillée et pleine, ou plus étroite qu'elle, la note se pose à côté. Le bandeau compte celles qui bougent.
+**Une note ne se pose ni sur un équipement, ni sur un nom, ni sur un câble, ni sur un titre de zone**, ni dans une zone qui n'est pas la sienne. Le câble compte tel qu'il est dessiné, courbes et coins compris. Une note posée exprès sur ce qui n'a pas bougé y reste.
+
+**Celle d'une zone la suit**, aussi loin du bord qu'elle longeait. Si sa place est prise, elle va à la place libre la plus proche dans sa zone, qui s'agrandit s'il n'y en a plus. Si la zone est verrouillée et pleine, ou plus étroite qu'elle, la note reste à l'écart du plan.
+
+**Celle du dehors suit l'équipement dont elle parle, s'il n'y a aucun doute.** Une note n'est reliée à rien : seule sa place le dit. Les distances vont du bord de la note à celui de l'équipement, nom compris. Les seuils sont en tête de `kyf_layout/src/tiers/notes.rs`, et nulle part ailleurs.
+
+| Seuil | Valeur | Raison |
+| --- | --- | --- |
+| `NEAR` | une largeur d'icône et demie | Plus loin, un autre équipement tiendrait entre les deux : la note parle du plan. |
+| `SURE` | le deuxième deux fois plus loin, et d'au moins une demi-icône | Le double se voit d'un coup d'œil. La demi-icône compte quand la note touche presque : deux fois rien ne dit rien. |
+| `AIR` | 12 unités | Une fois rangée, son équipement reste le plus proche, d'un air entier. Un plan rangé est serré : y redemander `SURE` écarterait la moitié des notes. |
+
+**Au moindre doute, elle ne suit personne.** Elle garde sa place si elle n'y cache rien et si aucun équipement déplacé n'arrive à moins de `NEAR`. Sinon elle va au bord du plan, du côté le plus proche : au milieu, elle aurait l'air de parler de son nouveau voisin. Il en va de même si son équipement n'a plus de place libre près de lui. « Redresser » garde la forme du plan : elle ne s'écarte que de ce qu'elle cacherait. Le bandeau dit combien suivent et combien restent à part.
 
 **Le calcul est sur un autre fil**, dans `kyf_layout::tiers`, sans bibliothèque de plus. Il s'arrête sur demande. Si le schéma change pendant ce temps, il repart de ce qu'il est devenu, avec les mêmes équipements choisis.
 

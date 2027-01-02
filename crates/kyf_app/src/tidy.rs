@@ -154,6 +154,9 @@ pub struct Preview {
     moves: Vec<Move>,
     /// Les notes qui bougent avec eux, et de combien.
     notes: Vec<(ObjectId, Position)>,
+    /// Combien de notes suivent un équipement ou une zone, puis combien n'accompagnent personne.
+    follow: usize,
+    apart: usize,
     /// Le rang de chacun dans `moves`.
     sides: HashMap<ObjectId, usize>,
     locked: Vec<Fixed>,
@@ -271,11 +274,7 @@ impl Preview {
             said.push_str(&format!(", {stay}"));
         }
         said.push('.');
-        match self.notes.len() {
-            0 => {}
-            1 => said.push_str(" 1 note bouge aussi."),
-            notes => said.push_str(&format!(" {} notes bougent aussi.", count(notes))),
-        }
+        said.push_str(&self.annotated());
         match self.areas {
             0 => {}
             1 => said.push_str(" 1 zone reste en place avec ses équipements."),
@@ -306,6 +305,24 @@ impl Preview {
             cables => said.push_str(&format!(" {} câbles passeront sur des icônes.", count(cables))),
         }
         ("Aperçu.", said)
+    }
+
+    /// « 2 notes suivent, 1 reste à part. » Vide sans note à dire.
+    fn annotated(&self) -> String {
+        let follow = match self.follow {
+            0 => String::new(),
+            1 => " 1 note suit".to_owned(),
+            notes => format!(" {} notes suivent", count(notes)),
+        };
+        let apart = match (self.apart, self.follow) {
+            (0, 0) => return String::new(),
+            (0, _) => String::new(),
+            (1, 0) => " 1 note reste à part".to_owned(),
+            (notes, 0) => format!(" {} notes restent à part", count(notes)),
+            (1, _) => ", 1 reste à part".to_owned(),
+            (notes, _) => format!(", {} restent à part", count(notes)),
+        };
+        format!("{follow}{apart}.")
     }
 
     /// La même chose au lecteur d'écran, avec les touches.

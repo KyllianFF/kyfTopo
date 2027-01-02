@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use flaws::{Fault, Flaws, Written, examine, flaws};
 pub use lanes::routes;
-pub use notes::{Notes, notes};
+pub use notes::{Look, Notes, notes};
 pub use straight::{Along, straighten};
 pub use zones::{TIDY_FROM, occupied, spills};
 
