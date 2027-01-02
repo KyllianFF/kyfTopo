@@ -4,7 +4,8 @@
 use super::said::SaidPorts;
 use super::{Leaks, Options, Place};
 use kyf_layout::{Layout, cable_labels};
-use kyf_model::{Document, VlanLabels, fold, one_line};
+use kyf_model::{Document, ObjectId, VlanLabels, fold, one_line};
+use std::collections::HashSet;
 use std::net::Ipv6Addr;
 
 /// En dessous, un nom n'est cherché que comme mot entier : « A » est dans presque tous les textes.
@@ -12,28 +13,55 @@ const SHORT: usize = 3;
 
 /// Les textes libres du fichier, tels que le schéma les a. Un nom ou une adresse que l'on masque n'y est pas.
 pub fn texts<'a>(document: &'a Document, layout: &Layout, options: &Options) -> Vec<(Place, &'a str)> {
-    let settings = document.labels();
     let mut all = vec![(Place::Title, document.title())];
-    let said = SaidPorts::new(document, layout, &cable_labels(document, layout));
-    let groups = document.aggregates().iter();
-    let groups = groups.filter(|group| said.has_aggregate(group));
-    all.extend(groups.map(|group| (Place::AggregateName, &*group.name)));
-    for device in document.devices() {
-        if !options.hide_names {
-            all.push((Place::DeviceName, &device.name));
-        }
-        let address = device
-            .shown_address()
-            .filter(|_| settings.addresses && !options.hide_addresses);
-        all.extend(address.map(|address| (Place::DeviceAddress, address)));
-        let ports = device.interfaces.iter();
-        let ports = ports.filter(|port| said.has_port(&device.id, &port.id));
-        all.extend(ports.map(|port| (Place::PortName, &*port.name)));
-    }
-    if options.legend && settings.vlans != VlanLabels::Hidden && !settings.compact {
-        all.extend(document.vlans().iter().map(|vlan| (Place::VlanName, &*vlan.name)));
-    }
+    all.extend(Told::default().texts(document, layout, options));
     all
+}
+
+/// Ce que d'autres pages du même fichier ont déjà dit : un objet qui est sur deux pages ne se compte qu'une fois.
+#[derive(Default)]
+pub struct Told<'a> {
+    aggregates: HashSet<&'a ObjectId>,
+    pub devices: HashSet<&'a ObjectId>,
+    ports: HashSet<(&'a ObjectId, &'a ObjectId)>,
+    vlans: HashSet<&'a ObjectId>,
+}
+
+impl<'a> Told<'a> {
+    /// Ceux de cette page, sauf le titre du schéma.
+    pub fn texts(
+        &mut self,
+        document: &'a Document,
+        layout: &Layout,
+        options: &Options,
+    ) -> Vec<(Place, &'a str)> {
+        let settings = document.labels();
+        let mut all = Vec::new();
+        let said = SaidPorts::new(document, layout, &cable_labels(document, layout));
+        let groups = document.aggregates().iter();
+        let groups = groups.filter(|group| said.has_aggregate(group) && self.aggregates.insert(&group.id));
+        all.extend(groups.map(|group| (Place::AggregateName, &*group.name)));
+        for device in document.devices() {
+            let is_new = self.devices.insert(&device.id);
+            if is_new && !options.hide_names {
+                all.push((Place::DeviceName, &device.name));
+            }
+            let address = device
+                .shown_address()
+                .filter(|_| is_new && settings.addresses && !options.hide_addresses);
+            all.extend(address.map(|address| (Place::DeviceAddress, address)));
+            let ports = device.interfaces.iter();
+            let ports = ports.filter(|port| {
+                said.has_port(&device.id, &port.id) && self.ports.insert((&device.id, &port.id))
+            });
+            all.extend(ports.map(|port| (Place::PortName, &*port.name)));
+        }
+        if options.legend && settings.vlans != VlanLabels::Hidden && !settings.compact {
+            let vlans = document.vlans().iter().filter(|vlan| self.vlans.insert(&vlan.id));
+            all.extend(vlans.map(|vlan| (Place::VlanName, &*vlan.name)));
+        }
+        all
+    }
 }
 
 /// Les textes du fichier où quelque chose reste.

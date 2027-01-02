@@ -8,8 +8,8 @@ use crate::bar::drop_down_until;
 use crate::drawings::Drawings;
 use crate::theme::{Palette, RADIUS_PANEL, SMALL, TEXT, regular, strong};
 use crate::widgets::{
-    Button, Field, GAP, Glyph, Line, SMALL_HEIGHT, SOON, announce, bound, bound_to, clip_node, enter_field,
-    focus_ring, menu_rule, scroll_edge, scroll_style, written,
+    Button, Field, GAP, Glyph, Line, Look, SMALL_HEIGHT, SOON, announce, bound, bound_to, clip_node,
+    enter_field, focus_ring, menu_rule, scroll_edge, scroll_style, written,
 };
 use eframe::egui::{
     self, Color32, Event, Id, Key, Order, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui,
@@ -19,12 +19,15 @@ use kyf_app::details::{self, DeviceDetails, FieldError};
 use kyf_app::files::Work;
 use kyf_app::model::ObjectId;
 use kyf_app::page_texts;
+use kyf_app::review::texts;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
 
 /// Hauteur de l'en-tête et de la rangée des onglets, filet compris.
 const HEAD: f32 = 59.0;
 const TABS: f32 = 32.0;
+/// La rangée de « ← Revue ».
+const BACK: f32 = 31.0;
 /// Marges de l'en-tête : à gauche, à droite, en haut ; puis entre ses morceaux.
 const HEAD_PAD: (f32, f32, f32) = (12.0, 8.0, 9.0);
 const BETWEEN: f32 = 10.0;
@@ -115,6 +118,7 @@ impl Properties {
             }
         }
         self.own.clear();
+        let back = if self.from_review { BACK } else { 0.0 };
         egui::Area::new(Id::unique("Propriétés"))
             .accessible_name(details::properties_of(&title))
             .role(Role::Group)
@@ -126,6 +130,11 @@ impl Properties {
                 let (rect, _) = ui.allocate_exact_size(rect.size(), Sense::CLICK);
                 let radius = if room.is_below { 0 } else { RADIUS_PANEL };
                 ui.painter().rect_filled(rect, radius, see.palette.surface);
+                if back > 0.0 {
+                    self.back(ui, see.palette, rect.with_max_y(rect.top() + back), &mut asks);
+                }
+                let whole = rect;
+                let rect = rect.with_min_y(rect.top() + back);
                 let head = rect.with_max_y(rect.top() + HEAD);
                 match (&single, &chosen) {
                     (Some((device, own)), _) => {
@@ -167,6 +176,7 @@ impl Properties {
                         Note::new(Tone::Plain, details::CHOOSE_ONE.to_owned()).show(&mut ui, see.palette);
                     }
                 }
+                let rect = whole;
                 if room.is_below {
                     let line = Stroke::new(1.0, see.palette.border);
                     ui.painter().hline(rect.x_range(), rect.top() + 0.5, line);
@@ -181,6 +191,23 @@ impl Properties {
             asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
         }
         asks
+    }
+
+    /// « ← Revue », au-dessus de l'en-tête : on est venu d'un point.
+    fn back(&mut self, ui: &mut Ui, palette: &Palette, rect: Rect, asks: &mut Vec<Ask>) {
+        let button = Button::text(texts::BACK_SPOKEN, Look::Bare)
+            .shows(texts::BACK)
+            .with(Glyph::Back)
+            .height(BACK - 4.0);
+        let corner = pos2(rect.left() + 4.0, rect.top() + 2.0);
+        let place = Rect::from_min_size(corner, vec2(button.needs(ui), BACK - 4.0));
+        let response = self.button(ui, palette, (texts::BACK_SPOKEN, button), place);
+        if response.clicked() {
+            let by_key = !ui.input(|input| input.pointer.any_released());
+            asks.push(Ask::Review { by_key });
+        }
+        let line = Stroke::new(1.0, palette.rule);
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, line);
     }
 
     fn head(
@@ -586,8 +613,23 @@ impl Properties {
         self.explain(ui, see.palette, &response, notes, asks);
     }
 
-    /// Le champ seul, à cette place. Rend aussi les phrases à poser dessous.
+    /// Le champ seul, à cette place. Rend aussi les phrases à poser dessous. Un VLAN voix a sa liste.
     pub(super) fn input(
+        &mut self,
+        ui: &mut Ui,
+        see: &See<'_>,
+        row: &Row<'_>,
+        rect: Rect,
+        notes: Vec<Note>,
+        asks: &mut Vec<Ask>,
+    ) -> (Response, Vec<Note>) {
+        if row.field.is_voice() {
+            return self.voiced(ui, see, row, rect, notes, asks);
+        }
+        self.plain_input(ui, see, row, rect, notes, asks)
+    }
+
+    pub(super) fn plain_input(
         &mut self,
         ui: &mut Ui,
         see: &See<'_>,
@@ -598,7 +640,12 @@ impl Properties {
     ) -> (Response, Vec<Note>) {
         let (palette, id) = (see.palette, entry_id(see.work, row.device, &row.field));
         self.own.push(id);
-        let field = Field::new(id, row.name)
+        let name = if row.name == super::voice::VLAN {
+            row.field.label()
+        } else {
+            row.name
+        };
+        let field = Field::new(id, name)
             .hint(row.hint)
             .font(row.font.clone())
             .most(row.field.most());

@@ -2,7 +2,8 @@
 
 use super::aggregate::port_notes;
 use super::socket::{is_socket, plain_name};
-use super::{MODES, device_named, port_named, quoted, whole_port_name};
+use super::{MODES, NamedVlan, device_named, port_named, quoted, voice, whole_port_name};
+use crate::review::voice;
 use crate::texts::{Notice, count, plain};
 use kyf_edit::{PortBlock, PortChoice, PortUse, port_use, vlan_owner};
 use kyf_layout::tint;
@@ -309,6 +310,9 @@ fn tagged(vlans: &PortVlans) -> Option<&VlanList> {
 }
 
 fn written(vlans: &PortVlans) -> String {
+    if let Some(text) = with_voice(vlans) {
+        return text;
+    }
     match (vlans.untagged, tagged(vlans)) {
         (None, None) => String::new(),
         (Some(untagged), None) if vlans.mode == PortMode::Access => untagged.to_string(),
@@ -318,8 +322,20 @@ fn written(vlans: &PortVlans) -> String {
     }
 }
 
+/// « U 10 · voix 30 ». `None` sans VLAN voix.
+fn with_voice(vlans: &PortVlans) -> Option<String> {
+    let own = format!("voix {}", voice(vlans)?);
+    Some(match vlans.untagged {
+        Some(untagged) => format!("U {untagged} · {own}"),
+        None => own,
+    })
+}
+
 /// La même chose, chaque VLAN avec sa lettre comme sur le plan : « U 10 », « T 10,20 ».
 pub(super) fn signed(vlans: &PortVlans) -> String {
+    if let Some(text) = with_voice(vlans) {
+        return text;
+    }
     match (vlans.untagged, tagged(vlans)) {
         (Some(untagged), None) => format!("U {untagged}"),
         (None, Some(tagged)) => format!("T {tagged}"),
@@ -329,14 +345,15 @@ pub(super) fn signed(vlans: &PortVlans) -> String {
 
 /// Le premier et le dernier numéro de chaque morceau de ce qui compte.
 fn ranges(vlans: &PortVlans) -> Vec<(u16, u16)> {
-    let own = vlans.untagged.map(|own| (own.number(), own.number()));
+    let own = [vlans.untagged, voice(vlans)].into_iter().flatten();
+    let own = own.map(|own| (own.number(), own.number()));
     // Le modèle ne donne ses plages que par écrit : « 10,20,30-40 ».
     let list = tagged(vlans).map(ToString::to_string).unwrap_or_default();
     let parts = list.split(',').filter_map(|part| {
         let (first, last) = part.split_once('-').unwrap_or((part, part));
         Some((first.parse().ok()?, last.parse().ok()?))
     });
-    own.into_iter().chain(parts).collect()
+    own.chain(parts).collect()
 }
 
 /// « 100M », « 2,5G », « 10G » : comme sur le plan.
@@ -368,6 +385,14 @@ pub struct PortDetails {
     pub untagged: String,
     /// Les VLAN tagués, ou rien.
     pub tagged: String,
+    /// Le VLAN voix, ou rien.
+    pub voice: String,
+    /// Il est le même que celui du port.
+    pub voice_doubt: Option<String>,
+    /// Il est gardé, mais ne compte pas dans ce mode.
+    pub voice_kept: Option<String>,
+    /// En accès, les VLAN déclarés qu'il porte.
+    pub names: Vec<NamedVlan>,
     /// À dire avant la frappe, s'il est dans un agrégat : ses VLAN sont ceux de tout l'agrégat.
     pub bundle_notes: Vec<String>,
     /// Une liste taguée qui ne compte pas en accès.
@@ -433,6 +458,13 @@ pub fn port_details(document: &Document, device: &ObjectId, id: &ObjectId) -> Op
         mode: vlans.map(|own| own.mode),
         untagged: text(vlans.and_then(|own| own.untagged)),
         tagged: text(vlans.and_then(|own| own.tagged.as_ref())),
+        voice: text(vlans.and_then(|own| own.voice)),
+        voice_doubt: vlans.and_then(voice::same),
+        voice_kept: vlans.and_then(voice::kept),
+        names: vlans
+            .filter(|own| own.mode == PortMode::Access)
+            .map(|own| voice::named(document, own.untagged, own.voice))
+            .unwrap_or_default(),
         bundle_notes: port_notes(document, device, std::slice::from_ref(id)),
         tagged_note: waits.map(|list| format!("{} : ne compte pas en accès.", quoted(&list.to_string()))),
         unknown: vlans.and_then(|own| unknown(document, own)),

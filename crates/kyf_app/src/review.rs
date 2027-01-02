@@ -6,14 +6,18 @@
 //! Le calcul relit tout le document : à faire sur un autre fil après un changement, jamais à chaque image.
 
 mod failure;
+pub mod ignored;
+mod negotiation;
 pub mod texts;
 mod vlan;
 
+pub(crate) use negotiation::{Fault, facing, fault};
 pub(crate) use vlan::{Faults, Set as VlanSet, Way, has_say, is_apart, is_plain, relays, voice};
 
 use crate::addresses::{AddressBook, Clash, is_outside};
 use crate::texts::{count, named};
-use kyf_model::{Device, Document, ObjectId, one_line};
+use ignored::{Cause, point};
+use kyf_model::{Cited, Device, Document, Ignored, ObjectId, one_line};
 use std::sync::Arc;
 
 /// Noms écrits dans une phrase, au plus ; les autres se comptent.
@@ -55,6 +59,8 @@ pub enum Rule {
     VlanMismatch,
     /// Deux équipements ont la même adresse.
     SameAddress,
+    /// Les deux bouts d'un agrégat ne négocient pas pareil.
+    Negotiation,
 }
 
 impl Rule {
@@ -62,7 +68,7 @@ impl Rule {
     pub const fn topic(self) -> Topic {
         match self {
             Self::SinglePoint => Topic::Security,
-            Self::VlanMismatch | Self::SameAddress => Topic::Coherence,
+            Self::VlanMismatch | Self::SameAddress | Self::Negotiation => Topic::Coherence,
         }
     }
 }
@@ -89,6 +95,12 @@ pub struct Finding {
     /// Où une adresse en double est écrite : l'équipement, et son interface, ou `None` pour son adresse de gestion. Dans l'ordre du
     /// document ; vide pour les autres règles.
     pub places: Vec<(ObjectId, Option<ObjectId>)>,
+    /// Les agrégats qui ne s'accordent pas, chacun après son équipement, dans l'ordre du titre. Vide pour les autres règles.
+    pub bundles: Vec<(ObjectId, ObjectId)>,
+    /// Ce que le fichier en écrit si on l'ignore.
+    pub point: Ignored,
+    /// Son rang parmi tous les points, ignorés compris.
+    pub rank: usize,
 }
 
 /// Ce que la revue a pu vérifier des pannes.
@@ -109,6 +121,10 @@ pub enum Outages {
 pub struct Review {
     /// Les points à vérifier.
     pub findings: Vec<Finding>,
+    /// Ceux que le schéma ignore, dans le même ordre.
+    pub ignored: Vec<Finding>,
+    /// Les agrégats face à un autre, dont la négociation n'est pas dite. Dans l'ordre du document.
+    pub unsaid: Vec<ObjectId>,
     /// Sans `Checked`, l'absence de point unique de panne ne dit rien.
     pub outages: Outages,
     /// Un câble part vers une autre page, que la revue ne voit pas.
@@ -128,14 +144,22 @@ pub fn review_with(addresses: &AddressBook) -> Review {
     let (mut findings, outages) = failure::find(document);
     findings.extend(vlan::find(document));
     findings.extend(clashes.into_iter().map(|clash| same_address(document, clash)));
+    let (negotiations, unsaid) = negotiation::find(document);
+    findings.extend(negotiations);
     // Le tri garde l'ordre de chaque règle.
     findings.sort_by_key(|finding| (finding.rule.topic(), finding.rule));
+    for (rank, finding) in findings.iter_mut().enumerate() {
+        finding.rank = rank;
+    }
     let mut ports = document.devices().iter().flat_map(|device| &device.interfaces);
-    Review {
+    let whole = Review {
         findings,
+        ignored: Vec::new(),
+        unsaid,
         outages,
         is_part: ports.any(|port| port.wired_elsewhere),
-    }
+    };
+    whole.sorted_out(document).unwrap_or(whole)
 }
 
 fn same_address(document: &Document, clash: Clash) -> Finding {
@@ -154,6 +178,15 @@ fn same_address(document: &Document, clash: Clash) -> Finding {
     if more > 0 {
         places.push(more.to_string());
     }
+    let cited = clash.places.iter().map(|(device, port)| Cited {
+        object: device.clone(),
+        port: port.clone(),
+    });
+    let point = point(
+        Rule::SameAddress,
+        cited.collect(),
+        Cause::Same(&clash.address.to_string()),
+    );
     Finding {
         id: format!("adresse:{}", places.join("+")),
         rule: Rule::SameAddress,
@@ -168,6 +201,9 @@ fn same_address(document: &Document, clash: Clash) -> Finding {
         devices,
         links: Vec::new(),
         places: clash.places,
+        bundles: Vec::new(),
+        point,
+        rank: 0,
     }
 }
 

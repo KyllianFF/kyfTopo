@@ -25,6 +25,8 @@ La marque ne fait rien taire. Une donnée ou un lien ajouté à l'une de nos for
 - Les tirets sont ceux de Visio, les plus proches des nôtres.
 - Le nom d'une page s'arrête à 31 caractères : un titre plus long est coupé.
 
+**Plusieurs pages** (1er janvier 2027). Comme pour draw.io (décision 13). Un lien de Visio ne connaît une page que par son nom : deux noms pareils reçoivent un numéro, un nom trop long est coupé, et chaque changement est compté. Le lien d'un renvoi est une ligne `kyfTopo` de la section « Hyperlink » : notre lecture ne la compte pas, et compte toujours celles que quelqu'un ajoute. Le trait d'un renvoi n'est collé qu'à son équipement ; le cadre ne le suit pas.
+
 **Choix faits au plus prudent**
 
 - La police est Arial : la nôtre n'est pas sur le poste de celui qui ouvre. La place d'un texte est élargie d'un tiers pour qu'il ne passe pas à la ligne.

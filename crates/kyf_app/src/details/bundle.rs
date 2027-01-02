@@ -523,7 +523,11 @@ pub fn entry_notice(document: &Document, command: &Command) -> Option<Notice> {
             // Celle d'un trunk ne compte pas sur le plan, mais elle s'efface aussi : elle se dit.
             let kept = own.vlans.as_ref().and_then(|own| own.voice);
             let voice = vlans.voice.filter(|voice| kept != Some(*voice));
-            let old = match (&*cut(&signed(vlans), MOST_LISTED), voice) {
+            let rest = PortVlans {
+                voice: None,
+                ..vlans.clone()
+            };
+            let old = match (&*cut(&signed(&rest), MOST_LISTED), voice) {
                 ("", None) => "des siens".to_owned(),
                 ("", Some(voice)) => format!("de la voix {voice}"),
                 (old, None) => format!("de {old}"),

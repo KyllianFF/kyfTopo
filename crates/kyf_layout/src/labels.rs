@@ -354,6 +354,21 @@ fn port_key(end: &End) -> Option<PortKey<'_>> {
     Some((&end.device, end.interface.as_ref()?))
 }
 
+/// Le VLAN voix d'un port d'accès, s'il n'est pas le même que le sien. Ailleurs il est gardé sans compter.
+fn voice(vlans: &PortVlans) -> Option<VlanId> {
+    let is_access = vlans.mode == PortMode::Access;
+    vlans
+        .voice
+        .filter(|voice| is_access && vlans.untagged != Some(*voice))
+}
+
+fn with_voice(text: String, vlans: &PortVlans) -> String {
+    match voice(vlans) {
+        Some(voice) => format!("{text} · voix {voice}"),
+        None => text,
+    }
+}
+
 fn is_trunk(vlans: Option<&PortVlans>) -> bool {
     vlans.is_some_and(|vlans| vlans.mode == PortMode::Trunk)
 }
@@ -437,10 +452,10 @@ impl<'a> Reader<'a> {
     fn vlan_text(&self, vlans: &PortVlans) -> Option<VlanText> {
         let tagged = vlans.tagged.as_ref().filter(|_| vlans.mode != PortMode::Access);
         match (vlans.untagged, tagged) {
-            (None, None) => None,
+            (None, None) => voice(vlans).map(|voice| VlanText::new("", format!("VLAN voix {voice}"))),
             (Some(untagged), None) => Some(VlanText {
                 color: self.colors.get(&untagged).copied().flatten(),
-                ..VlanText::new("", format!("VLAN {untagged}"))
+                ..VlanText::new("", with_voice(format!("VLAN {untagged}"), vlans))
             }),
             (None, Some(tagged)) => Some(VlanText::new("", format!("T {tagged}"))),
             (Some(untagged), Some(tagged)) => Some(VlanText::new("", format!("U {untagged} · T {tagged}"))),
@@ -471,10 +486,17 @@ impl<'a> Reader<'a> {
         if ends.clone().any(|vlans| vlans.mode != PortMode::Access) {
             return None;
         }
-        let vlan = ends.find_map(|vlans| vlans.untagged)?;
-        Some(VlanText {
-            color: self.colors.get(&vlan).copied().flatten(),
-            ..VlanText::new("Access", format!("U {vlan}"))
+        let vlan = ends.clone().find_map(|vlans| vlans.untagged);
+        // Celui du téléphone se dit après, et ne change pas la couleur : elle est au VLAN du port.
+        let voice = ends.find_map(voice).map(|voice| format!("voix {voice}"));
+        let parts: Vec<String> = vlan
+            .map(|vlan| format!("U {vlan}"))
+            .into_iter()
+            .chain(voice)
+            .collect();
+        (!parts.is_empty()).then(|| VlanText {
+            color: vlan.and_then(|vlan| self.colors.get(&vlan).copied().flatten()),
+            ..VlanText::new("Access", parts.join(" · "))
         })
     }
 

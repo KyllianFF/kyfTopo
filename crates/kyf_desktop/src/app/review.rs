@@ -1,4 +1,4 @@
-//! La revue dans la fenêtre : l'ouvrir, aller à un point, la fermer. Elle ne change jamais le schéma.
+//! La revue dans la fenêtre : l'ouvrir, aller à un point, l'ignorer, la fermer.
 
 use super::App;
 use crate::bar::Bars;
@@ -6,6 +6,7 @@ use crate::review::{Ask, Review, Travel};
 use crate::theme::Palette;
 use eframe::egui::{Rect, Ui, vec2};
 use kyf_app::model::Document;
+use kyf_app::review::ignored;
 use std::sync::Arc;
 
 impl App {
@@ -77,15 +78,62 @@ impl App {
 
     /// La pose, et fait ce qu'elle demande.
     pub(super) fn show_review(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
-        let session = self.open.session();
-        let shown = (session.document().devices().is_empty(), session.version());
         let rises = match self.review.room() {
             Some(room) if room.is_below => self.drawer.rises(ui),
             _ => 0.0,
         };
-        if let Some(ask) = self.review.show(ui, palette, rises, shown) {
+        if let Some(ask) = self.review.show(ui, palette, rises, self.open.session()) {
             self.do_review(ui, ask, bars);
         }
+    }
+
+    /// Ignore le point de ce rang, ou le reprend s'il l'est déjà : un pas que « Annuler » défait.
+    fn ignore_point(&mut self, ui: &Ui, (rank, is_ignored): (usize, bool)) {
+        self.keep_typing(ui.ctx());
+        let Some(finding) = self.review.finding(rank, is_ignored) else {
+            return;
+        };
+        let document = self.session().document();
+        let command = if is_ignored {
+            ignored::resume(document, &finding)
+        } else {
+            ignored::ignore(document, &finding)
+        };
+        match self.session_mut().play(&command) {
+            Ok(Some(_)) => {
+                self.review.moved(is_ignored.then_some(&finding));
+                if !is_ignored {
+                    self.say(ignored::done(self.session().version()));
+                }
+            }
+            Ok(None) => {}
+            Err(refused) => self.refuse(&refused, ui.ctx()),
+        }
+    }
+
+    /// Ouvre l'onglet Ports à cet agrégat, le clavier sur « Négociation ». « Revue » en revient.
+    fn settle_bundle(&mut self, ui: &Ui, rank: usize, which: usize) {
+        self.keep_typing(ui.ctx());
+        let finding = self.review.finding(rank, false);
+        let Some((device, bundle)) = finding.and_then(|own| own.bundles.get(which).cloned()) else {
+            return;
+        };
+        self.page_of(&device, ui.ctx());
+        self.session_mut().reveal(&device);
+        self.review.leave();
+        self.properties.open(false);
+        let all = self.session().document().aggregates().iter();
+        let lacp = all.clone().find(|own| own.id == bundle).and_then(|own| own.lacp);
+        self.properties.show_negotiation(bundle, lacp);
+        self.properties.comes_from_review();
+    }
+
+    /// « Revue », en tête des propriétés : elle revient au point que l'on avait quitté.
+    pub(super) fn back_to_review(&mut self, ui: &Ui, by_key: bool) {
+        self.keep_typing(ui.ctx());
+        self.properties.give_back();
+        self.review.reopen(by_key);
+        ui.ctx().request_repaint();
     }
 
     fn do_review(&mut self, ui: &Ui, ask: Ask, bars: &Bars) {
@@ -93,7 +141,14 @@ impl App {
         let rank = match ask {
             Ask::Close { by_key } => return self.close_review(ui, by_key, bars),
             Ask::Properties if self.open.session().selection().is_empty() => return,
-            Ask::Properties => return self.open_properties(ui, bars),
+            Ask::Properties => {
+                self.review.leave();
+                self.open_properties(ui, bars);
+                return self.properties.comes_from_review();
+            }
+            Ask::Ignore(rank) => return self.ignore_point(ui, (rank, false)),
+            Ask::Resume(rank) => return self.ignore_point(ui, (rank, true)),
+            Ask::Bundle(rank, which) => return self.settle_bundle(ui, rank, which),
             Ask::Choose(rank) => rank,
         };
         self.keep_typing(ui.ctx());
