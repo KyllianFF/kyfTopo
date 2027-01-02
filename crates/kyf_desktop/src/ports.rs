@@ -244,11 +244,7 @@ impl Ports {
 
     /// Vrai si le filtre peut remettre ce que Ctrl+Z vient d'y défaire.
     pub fn redoes(&self, ctx: &egui::Context) -> bool {
-        let state = TextEditState::load(ctx, filter_id());
-        state.is_some_and(|state| {
-            let cursor = state.cursor.char_range().unwrap_or_default();
-            state.undoer().has_redo(&(cursor, self.text.clone()))
-        })
+        crate::properties::panel::can_redo(ctx, filter_id(), &self.text)
     }
 
     /// Le clavier vient, ou revient : au filtre si l'on vient d'y taper, sinon là où il était dans les ports.

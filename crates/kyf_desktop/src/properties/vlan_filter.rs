@@ -47,7 +47,8 @@ impl Ports {
         if !self.filter.is_empty() {
             return Some(super::ports::filter_id(key));
         }
-        self.vlan.map(|_| drop_id(key))
+        let own = self.vlan.map(|_| drop_id(key));
+        own.or_else(|| (self.shown != Shown::All).then(|| super::ports::filter_id(key)))
     }
 }
 

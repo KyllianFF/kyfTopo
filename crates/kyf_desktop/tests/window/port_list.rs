@@ -14,7 +14,7 @@ use kyf_app::model::{
     VlanList,
 };
 use kyf_app::session::Session;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 type Act = fn(&mut Window);
 
@@ -1099,6 +1099,33 @@ fn le_filtre_garde_les_ports_choisis_et_le_dit() {
     assert!(!is_open(&window));
 }
 
+/// Combien de fois plus de temps prend une image dans l'onglet Ports que dans « Général », puis une lettre dans le filtre. Des rapports, et
+/// non des durées : le plan, lui, est le même des deux côtés, et une machine chargée ralentit les deux pareil.
+fn slower(window: &mut Window) -> (f64, f64) {
+    let taken = |window: &mut Window, count: u32, act: &dyn Fn(&mut Window)| {
+        let start = Instant::now();
+        act(window);
+        start.elapsed().as_secs_f64() / f64::from(count)
+    };
+    let images = |window: &mut Window| (0..10).for_each(|_| window.step());
+    let [mut general, mut image, mut letter] = [f64::INFINITY; 3];
+    // La plus courte de plusieurs, à tour de rôle : un arrêt de la machine ne compte pas.
+    for _ in 0..6 {
+        tab(window, "Général");
+        settle(window);
+        general = general.min(taken(window, 10, &images));
+        tab(window, "Ports");
+        enter(window, FILTER);
+        settle(window);
+        image = image.min(taken(window, 10, &images));
+        letter = letter.min(taken(window, 4, &|window| letters(window, "1/40")));
+        key(window, Key::Escape);
+        settle(window);
+    }
+    eprintln!("général {general:.6} s, ports {image:.6} s, lettre {letter:.6} s");
+    (image / general, letter / general)
+}
+
 /// 4 096 ports, le plus que le modèle accepte : seules les lignes que l'on voit se dessinent, et une image reste courte.
 #[test]
 fn une_liste_de_4096_ports_reste_fluide() {
@@ -1108,18 +1135,8 @@ fn une_liste_de_4096_ports_reste_fluide() {
     assert!(drawn < 40, "{drawn}");
     let add = window.get_by_role_and_label(Role::Button, ADD);
     assert!(add.accesskit_node().is_disabled());
-    enter(&mut window, FILTER);
-    let start = Instant::now();
-    for _ in 0..30 {
-        window.step();
-    }
-    let each = start.elapsed() / 30;
-    assert!(each < Duration::from_millis(40), "{each:?}");
-    let start = Instant::now();
-    letters(&mut window, "1/40");
-    let each = start.elapsed() / 4;
-    assert!(each < Duration::from_millis(120), "{each:?}");
-    key(&mut window, Key::Escape);
+    let (image, letter) = slower(&mut window);
+    assert!(image < 4.0 && letter < 10.0, "{image} {letter}");
     key(&mut window, Key::ArrowDown);
     settle(&mut window);
     key(&mut window, Key::End);
@@ -1141,21 +1158,8 @@ fn une_liste_de_4096_ports_relies_reste_fluide() {
         0 => format!("IMPRIMANTE-COULEUR-COMPTABILITE-ETAGE-2-AILE-NORD-{rank}"),
         _ => format!("PC-{rank}"),
     });
-    let each = |window: &mut Window, count: u32, act: &dyn Fn(&mut Window)| {
-        let start = Instant::now();
-        (0..count).for_each(|_| act(window));
-        start.elapsed() / count
-    };
-    let image = each(&mut window, 30, &|window| window.step());
-    assert!(image < Duration::from_millis(40), "{image:?}");
-    enter(&mut window, FILTER);
-    let letter = each(&mut window, 1, &|window| letters(window, "1/40")) / 4;
-    assert!(letter < Duration::from_millis(120), "{letter:?}");
-    tab(&mut window, "Général");
-    settle(&mut window);
-    tab(&mut window, "Ports");
-    enter(&mut window, FILTER);
-    key(&mut window, Key::Escape);
+    let (image, letter) = slower(&mut window);
+    assert!(image < 2.0 && letter < 3.0, "{image} {letter}");
     key(&mut window, Key::ArrowDown);
     settle(&mut window);
     key(&mut window, Key::End);

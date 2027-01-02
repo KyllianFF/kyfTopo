@@ -30,6 +30,7 @@ pub use cable::Deed;
 use crate::bar::Bars;
 use crate::drawer::{self, Room};
 use crate::drawings::Drawings;
+use crate::input;
 use crate::widgets::{catch_up_in, enter_field_in};
 use eframe::egui::{Context, Event, Id, Key, Pos2, Rect, Ui, Vec2, vec2};
 use kyf_app::Command;
@@ -39,7 +40,7 @@ use kyf_app::files::Work;
 use kyf_app::model::{DeviceSize, ObjectId, one_line};
 use kyf_app::plan::Version;
 use kyf_app::session::Session;
-use kyf_app::shortcuts::Action;
+use kyf_app::shortcuts::{self, Action, Chord};
 
 /// Sa hauteur, en bas, quand plusieurs objets sont choisis : l'en-tête et une phrase.
 const SHORT: f32 = 98.0;
@@ -149,6 +150,23 @@ impl Active {
             Done::Nothing
         }
     }
+}
+
+/// Ctrl+A.
+fn takes_all(event: &Event) -> bool {
+    let Event::Key {
+        key,
+        physical_key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    let key = input::key(*key, *physical_key, *modifiers);
+    let line = key.and_then(|key| shortcuts::find(Chord::new(input::mods(*modifiers), key)));
+    line.is_some_and(|line| line.action == Action::SelectAll)
 }
 
 /// Ce que devient une saisie.
@@ -397,6 +415,27 @@ impl Properties {
             || self.links.rests(ctx)
             || self.related.rests(ctx)
             || self.granted.rests(ctx)
+    }
+
+    /// Vrai si le filtre des ports peut remettre ce que Ctrl+Z vient d'y défaire : Ctrl+Y est alors pour lui.
+    pub fn redoes(&self, ctx: &Context) -> bool {
+        self.ports.redoes(ctx)
+    }
+
+    /// Ctrl+A dans l'onglet Ports choisit ses ports, pas les équipements du plan. Dans un champ, il choisit le texte. À donner avant le plan.
+    pub fn take_all(&mut self, ctx: &Context) {
+        let Some(focused) = ctx.memory(|memory| memory.focused()) else {
+            return;
+        };
+        let zone = self.own.get(self.ports.zone.clone()).unwrap_or_default();
+        if ctx.text_edit_focused() || !zone.contains(&focused) {
+            return;
+        }
+        ctx.input_mut(|input| {
+            let count = input.events.len();
+            input.events.retain(|event| !takes_all(event));
+            self.ports.takes_all |= input.events.len() < count;
+        });
     }
 
     /// Vrai si le dernier champ quitté avait changé, que cela se soit écrit ou non.

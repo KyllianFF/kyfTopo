@@ -149,6 +149,22 @@ fn un_vlan_se_cherche_dans_tout_ce_qu_un_port_porte() {
         "2 trunks n'ont pas de liste de VLAN : rien ne dit s'ils le portent."
     );
     assert_eq!(note(&document, 99), None, "ils le portent, sans étiquette");
+
+    // Un port hybride sans liste ne dit rien non plus.
+    let mut devices = document.devices().to_vec();
+    devices[0].interfaces[4].vlans = vlans(PortMode::Hybrid, Some(99), None);
+    document = Document::new("", devices.clone(), Vec::new()).unwrap();
+    assert_eq!(
+        note(&document, 35).unwrap(),
+        "1 trunk et 1 port hybride n'ont pas de liste de VLAN : rien ne dit s'ils le portent."
+    );
+    devices[0].interfaces[0].vlans = None;
+    document = Document::new("", devices, Vec::new()).unwrap();
+    assert_eq!(
+        note(&document, 35).unwrap(),
+        "1 port hybride n'a pas de liste de VLAN : rien ne dit s'il le porte."
+    );
+    assert_eq!(note(&document, 99), None);
 }
 
 /// Reliés, Libres : un port d'agrégat, coupé ou en Wi-Fi n'est ni l'un ni l'autre. Le texte s'y ajoute.

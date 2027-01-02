@@ -164,6 +164,68 @@ fn les_vlan_se_deduisent_des_ports() {
     assert_eq!(all.open_note().unwrap(), "Tous les VLAN passent par 1 port.");
 }
 
+/// Un `2-1001` ne porte pas tous les VLAN : « Réseau » le dit, et « Ports » dit la même chose. Le VLAN sans étiquette compte avec la liste.
+#[test]
+fn une_longue_plage_n_est_pas_tous_les_vlan() {
+    let read = |lists: &[(u16, &str)]| {
+        let ports = lists.iter().enumerate().map(|(rank, (untagged, list))| {
+            let mut own = vlans(PortMode::Trunk, Some(*untagged), None).unwrap();
+            own.tagged = VlanList::parse(list);
+            port(&format!("1/{rank}"), 1, Some(own))
+        });
+        let whole = document(vec![device("sw", ports.collect())], vec![], vec![]);
+        let list = details::port_list(&whole, &id("sw"));
+        let shown = |number: u16| {
+            let vlan = VlanId::new(number).unwrap();
+            let count = list.lines.iter().filter(|line| line.carries(vlan)).count();
+            (count, list.open_note(vlan).unwrap_or_default())
+        };
+        let note = details::port_vlans(&whole, &id("sw")).open_note();
+        (note.unwrap_or_default(), shown(500), shown(1_500))
+    };
+    let none = (0, String::new());
+    let (note, low, high) = read(&[(99, "2-1001")]);
+    assert_eq!(note, "Les VLAN 2-1001 passent par 1 port.");
+    assert_eq!(
+        low,
+        (
+            1,
+            "Aucun port ne nomme ce VLAN, 1 autre le porte dans une longue plage.".to_owned()
+        )
+    );
+    assert_eq!(high, none);
+
+    let (note, low, high) = read(&[
+        (99, "2-1001"),
+        (1, "2-4094"),
+        (5, "1-4094"),
+        (99, "500"),
+        (99, "2-1001"),
+    ]);
+    assert_eq!(
+        note,
+        "Tous les VLAN passent par 2 ports. Les VLAN 2-1001 passent par 2 ports."
+    );
+    assert_eq!(
+        low,
+        (
+            5,
+            "1 port nomme ce VLAN, 2 autres portent tous les VLAN, 2 autres le portent dans une longue plage."
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        high,
+        (
+            2,
+            "Aucun port ne nomme ce VLAN, 2 autres portent tous les VLAN.".to_owned()
+        )
+    );
+
+    let (note, ..) = read(&[(99, "2-1001"), (99, "1-3967,4048-4093")]);
+    assert_eq!(note, "De longues plages de VLAN passent par 2 ports.");
+}
+
 #[test]
 fn les_ports_se_lisent_par_suites_et_par_virgules() {
     let whole = switch();

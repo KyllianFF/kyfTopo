@@ -156,7 +156,7 @@ impl Properties {
             self.grants(ui, see, (device, &list), form, asks);
             ui.add_space(ROWS);
         }
-        if list.all.is_empty() && list.open == 0 {
+        if list.is_empty() {
             return nothing(ui, palette, details::NO_PORT_VLAN);
         }
         self.chips(ui, see, (&device.id, &list.all), asks);

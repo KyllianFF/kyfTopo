@@ -5,7 +5,7 @@
 
 use super::addresses::shortened;
 use super::cable::section;
-use super::panel::{See, body_pad};
+use super::panel::{See, body_pad, can_redo, forget, is_redo, is_step};
 use super::pieces::{Note, Tone, choice};
 use super::port_fields::Form;
 use super::port_row::{self, PAD, RANK, Room, mono};
@@ -16,8 +16,8 @@ use crate::widgets::{
     written,
 };
 use eframe::egui::{
-    Color32, CursorIcon, EventFilter, FontId, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Shape, Stroke,
-    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
+    Color32, Context, CursorIcon, EventFilter, FontId, Id, Key, Modifiers, Pos2, Rect, Response, Sense,
+    Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
     accesskit::{Role, Toggled},
     pos2, vec2,
 };
@@ -86,6 +86,15 @@ pub(super) struct Ports {
     /// La ligne, puis la case, où s'arrête le clavier.
     pub(super) row: Option<ObjectId>,
     pub(super) cell: Option<ObjectId>,
+    /// Ce qui s'arrête au clavier dans les réglages du port déplié.
+    within: Vec<Id>,
+    /// Le port qui avait le clavier vient de quitter le schéma : où il va.
+    left: Option<Enter>,
+    /// Ce que disait le filtre quand le clavier y est venu. `None` : il n'y est pas.
+    pub(super) sought: Option<String>,
+    /// Ce que l'onglet a posé, dans ce que le tiroir a posé, et si Ctrl+A vient d'y choisir tous les ports.
+    pub(super) zone: Range<usize>,
+    pub(super) takes_all: bool,
     /// La hauteur de leur bande, si elle reste en haut du tiroir, et si la liste a de quoi défiler pour elle.
     band: f32,
     is_pinned: bool,
@@ -221,6 +230,14 @@ struct Measure {
     height: f32,
 }
 
+/// Un port qui avait le clavier et n'est plus dans le schéma.
+struct Gone {
+    /// Le clavier était sur sa case de la façade.
+    is_cell: bool,
+    /// Ceux qui le suivaient, puis ceux d'avant, du plus proche au plus loin.
+    near: Vec<ObjectId>,
+}
+
 /// Les colonnes d'une ligne : la case, le nom du port, puis le reste jusqu'à la flèche.
 #[derive(Clone, Copy)]
 struct Columns {
@@ -278,6 +295,11 @@ pub(super) fn row_id(key: &(Work, ObjectId), port: &ObjectId) -> Id {
 
 pub(super) fn cell_id(key: &(Work, ObjectId), port: &ObjectId) -> Id {
     Id::unique(("Case d'un port", key.0, &key.1, port))
+}
+
+/// Le lien de cette ligne vers l'équipement d'en face.
+fn link_id(row: Id) -> Id {
+    row.with("lien")
 }
 
 pub(super) fn filter_id(key: &(Work, ObjectId)) -> Id {
@@ -365,6 +387,9 @@ impl Ports {
     /// Le clavier est sur une ligne que le filtre vient de cacher, d'un VLAN ôté par exemple : il passe à la suivante, sinon à celle d'avant,
     /// sinon à ce qui enlève le filtre.
     fn stranded(&mut self, ui: &Ui, key: &(Work, ObjectId)) -> Option<Enter> {
+        if let Some(enters) = self.left.take() {
+            return Some(enters);
+        }
         let port = self.row.as_ref()?;
         if !ui.memory(|memory| memory.has_focus(row_id(key, port))) {
             return None;
@@ -381,6 +406,84 @@ impl Ports {
         Some(Enter::At(id))
     }
 
+    /// Le port qui a le clavier, sur sa ligne, dans ses réglages ou sur la façade, s'il n'est plus de ceux que l'on connaît : annuler
+    /// vient de l'enlever, par exemple.
+    fn gone(&self, ui: &Ui, known: &HashSet<&ObjectId>) -> Option<Gone> {
+        let focused = ui.memory(|memory| memory.focused())?;
+        let (key, seen) = (self.key.as_ref()?, self.seen.as_deref()?);
+        let left = |port: &&ObjectId| !known.contains(*port);
+        let row = self.row.as_ref().filter(left);
+        let row = row.filter(|port| row_id(key, port) == focused);
+        let open = self.open.as_ref().filter(left);
+        let open =
+            open.filter(|port| self.within.contains(&focused) || link_id(row_id(key, port)) == focused);
+        let (own, lines): (_, Vec<&PortLine>) = match row.or(open) {
+            Some(port) => (port, seen.lines().collect()),
+            None => {
+                let cells: Vec<&PortLine> = seen.list.lines.iter().filter(|line| line.is_socket).collect();
+                let mut gone = cells.iter().map(|line| &line.id).filter(left);
+                (gone.find(|port| cell_id(key, port) == focused)?, cells)
+            }
+        };
+        let rank = lines.iter().position(|line| line.id == *own)?;
+        let (before, after) = lines.split_at(rank);
+        let near = after.iter().chain(before.iter().rev());
+        let near = near.filter(|line| known.contains(&line.id));
+        Some(Gone {
+            is_cell: row.or(open).is_none(),
+            near: near.map(|line| line.id.clone()).collect(),
+        })
+    }
+
+    /// Le clavier va à la ligne voisine de ce port, sinon à ce qui enlève le filtre.
+    fn leave(&mut self, gone: Gone) -> Option<Enter> {
+        let (key, seen) = (self.key.as_ref()?, self.seen.as_deref()?);
+        let shown: HashSet<&ObjectId> = if gone.is_cell {
+            let lines = seen
+                .list
+                .lines
+                .iter()
+                .filter(|line| line.is_socket && seen.front.is_some());
+            lines.map(|line| &line.id).collect()
+        } else {
+            seen.lines().map(|line| &line.id).collect()
+        };
+        let Some(next) = gone.near.into_iter().find(|port| shown.contains(port)) else {
+            return Some(Enter::First);
+        };
+        let (id, place) = if gone.is_cell {
+            (cell_id(key, &next), &mut self.cell)
+        } else {
+            (row_id(key, &next), &mut self.row)
+        };
+        *place = Some(next);
+        Some(Enter::At(id))
+    }
+
+    /// Choisit tous les ports que le filtre laisse passer.
+    fn check_all(&mut self, seen: &Seen) {
+        let lines = seen.passing().map(|line| line.id.clone());
+        self.checked.extend(lines);
+    }
+
+    /// Vrai si le clavier est dans le filtre, et que rien n'y est tapé depuis : Ctrl+Z est alors pour le schéma.
+    pub(super) fn seeks_nothing(&self, ctx: &Context) -> bool {
+        let is_same = self.sought.as_ref().is_none_or(|text| *text == self.filter);
+        self.has_filter(ctx).is_some() && (is_same || self.filter.is_empty())
+    }
+
+    /// Vrai si le filtre peut remettre ce que Ctrl+Z vient d'y défaire.
+    pub(super) fn redoes(&self, ctx: &Context) -> bool {
+        let id = self.has_filter(ctx);
+        id.is_some_and(|id| can_redo(ctx, id, &self.filter))
+    }
+
+    /// Le filtre, s'il a le clavier.
+    fn has_filter(&self, ctx: &Context) -> Option<Id> {
+        let id = filter_id(self.key.as_ref()?);
+        ctx.memory(|memory| memory.has_focus(id)).then_some(id)
+    }
+
     pub(super) fn turn(&mut self, port: &ObjectId) {
         if !self.checked.remove(port) {
             self.checked.insert(port.clone());
@@ -395,9 +498,11 @@ impl Ports {
         if self.seen.is_some() && is_held {
             return;
         }
+        let mut gone = None;
         if self.seen.as_deref().is_none_or(|seen| seen.version != version) {
             let list = details::port_list(see.session.document(), device);
             let known: HashSet<&ObjectId> = list.lines.iter().map(|line| &line.id).collect();
+            gone = self.gone(ui, &known);
             self.checked.retain(|port| known.contains(port));
             for place in [&mut self.open, &mut self.row, &mut self.cell] {
                 place.take_if(|port| !known.contains(port));
@@ -455,6 +560,7 @@ impl Ports {
             seen.vlan = self.vlan;
             seen.tops.clear();
         }
+        self.left = gone.and_then(|gone| self.leave(gone));
     }
 
     /// Mesure les lignes si leur largeur a changé, même bouton enfoncé : la fenêtre s'élargit peut-être.
@@ -503,7 +609,7 @@ impl Properties {
             return;
         };
         self.ports.holder = Holder::None;
-        let count = seen.list.lines.len();
+        let (count, from) = (seen.list.lines.len(), self.own.len());
         self.summary(ui, see, &key, &seen.list, asks);
         self.bundles(ui, see, &key, asks);
         if count == 0 {
@@ -535,6 +641,9 @@ impl Properties {
             let slot = self.slot(ui, &seen);
             ui.add_space(4.0);
             let had = slot.is_some();
+            if std::mem::take(&mut self.ports.takes_all) && changes {
+                self.ports.check_all(&seen);
+            }
             self.table(ui, see, &key, &seen, asks);
             self.hold(ui, &seen, had);
             if let Some(slot) = slot {
@@ -542,6 +651,8 @@ impl Properties {
                 self.pin(ui, see, &key, (&seen, slot), asks);
             }
         }
+        self.ports.zone = from..self.own.len();
+        self.ports.takes_all = false;
         self.first(&key);
         if let Some(Enter::At(id)) = self.enters {
             ui.memory_mut(|memory| memory.request_focus(id));
@@ -780,12 +891,12 @@ impl Properties {
         let square = check(ui, palette, place, (is_all, on > 0), looks);
         focus_ring(ui, &response, square, palette);
         if response.clicked() {
-            for line in seen.passing() {
-                if is_all {
+            if is_all {
+                for line in seen.passing() {
                     self.ports.checked.remove(&line.id);
-                } else {
-                    self.ports.checked.insert(line.id.clone());
                 }
+            } else {
+                self.ports.check_all(seen);
             }
         }
         response.on_hover_text(details::ALL_PORTS);
@@ -794,6 +905,21 @@ impl Properties {
     fn filter(&mut self, ui: &mut Ui, palette: &Palette, key: &(Work, ObjectId), rect: Rect) {
         let id = filter_id(key);
         let arrives = self.enters == Some(Enter::At(id));
+        if self.ports.has_filter(ui.ctx()).is_none() {
+            self.ports.sought = None;
+        } else if self.ports.sought.is_none() {
+            forget(ui, id);
+            self.ports.sought = Some(self.ports.filter.clone());
+        }
+        if self.ports.seeks_nothing(ui.ctx()) {
+            // Ctrl+Z et Ctrl+Y ont déjà changé le schéma, sauf si le filtre a de quoi rétablir.
+            let redoes = self.ports.redoes(ui.ctx());
+            ui.input_mut(|input| {
+                input
+                    .events
+                    .retain(|event| !is_step(event) || redoes && is_redo(event));
+            });
+        }
         let field = Field::new(id, details::FILTER_PORTS)
             .hint(details::FILTER_HINT)
             .room(LOUPE.0, 8.0)
@@ -863,7 +989,8 @@ impl Properties {
             opens(details::ACCESS_FOR, Bulk::Access),
             opens(details::TRUNK_FOR, Bulk::Trunk),
             (
-                turn,
+                // Son texte change quand on s'en sert : sous un autre nom, il perdrait le clavier.
+                "Couper les ports choisis",
                 Button::text(turn, Look::Framed).height(BAND_BUTTON).tight(true),
             ),
         ];
@@ -991,7 +1118,9 @@ impl Properties {
             // Ce que prennent les réglages du port déplié, entre sa ligne et la suivante.
             let mut apart = 0.0;
             if let Some((rank, port)) = open {
+                let first = self.own.len();
                 self.unfolded(ui, see, key, &port, asks);
+                self.ports.within = self.own.get(first..).unwrap_or_default().to_vec();
                 apart = ui.cursor().top() - top - seen.top(end);
                 if std::mem::take(&mut self.ports.reveals) {
                     let head = top + seen.top(end - 1);
@@ -1130,6 +1259,10 @@ impl Properties {
         let response = option(ui, rect, id, rank == stop);
         self.own.push(id);
         named(ui, &response, line, is_on, (rank, count));
+        if response.has_focus() && self.ports.row.as_ref() != Some(&line.id) {
+            // Tab, ou une première entrée, l'y a mené.
+            self.ports.row = Some(line.id.clone());
+        }
         ui.ctx()
             .accesskit_node_builder(id, |node| node.set_expanded(is_open));
         let (ink, second) = if is_on {
@@ -1185,7 +1318,7 @@ impl Properties {
             let place = link.translate(corner);
             // Déplié, le clavier s'y arrête ; replié, la liste reste un seul arrêt.
             let sense = if is_open { Sense::click() } else { Sense::CLICK };
-            let own = ui.interact(place, id.with("lien"), sense);
+            let own = ui.interact(place, link_id(id), sense);
             self.own.push(own.id);
             own.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("Aller à {}", end.text)));
             clip_node(ui, &own);

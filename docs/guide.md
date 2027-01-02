@@ -229,7 +229,7 @@ La liste complète se cherche dans « Paramètres », « Raccourcis ».
 | `Suppr` | retirer ce qui est choisi |
 | `Ctrl+Z` · `Ctrl+Y` | annuler · rétablir |
 | `Ctrl+C` · `Ctrl+V` · `Ctrl+D` | copier · coller · dupliquer |
-| `Ctrl+A` · `Ctrl+F` | tout choisir · chercher un équipement |
+| `Ctrl+A` · `Ctrl+F` | tout choisir, ou tous les ports montrés dans l'onglet « Ports » · chercher un équipement |
 | Flèches | déplacer ce qui est choisi, ou le plan ; avec `Maj`, au plus juste |
 | `Ctrl` et flèches | changer la taille d'une zone ou d'une note |
 | `Tab` · `Entrée` | passer d'un objet à l'autre · le choisir |

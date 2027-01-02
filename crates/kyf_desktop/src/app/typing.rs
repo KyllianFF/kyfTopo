@@ -95,6 +95,7 @@ impl App {
             )
         });
         self.gives_up &= is_held;
+        self.properties.take_all(ui.ctx());
         let before = self.session().version();
         let Some((typed, field, then)) = self.properties.listen(ui.ctx()) else {
             return;

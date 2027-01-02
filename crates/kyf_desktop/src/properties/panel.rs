@@ -400,7 +400,7 @@ impl Properties {
                     ui.add_space(ROWS);
                 }
                 let first = self.own.len();
-                self.ports.banded = 0..0;
+                (self.ports.banded, self.ports.zone) = (0..0, 0..0);
                 content(self, ui);
                 self.reveal(ui, first);
             });
@@ -719,6 +719,19 @@ pub(super) fn forget(ui: &Ui, id: Id) {
         state.clear_undoer();
         state.store(ui.ctx(), id);
     }
+}
+
+/// Vrai si ce champ peut remettre ce que Ctrl+Z vient d'y défaire.
+pub(crate) fn can_redo(ctx: &egui::Context, id: Id, text: &str) -> bool {
+    TextEditState::load(ctx, id).is_some_and(|state| {
+        let cursor = state.cursor.char_range().unwrap_or_default();
+        state.undoer().has_redo(&(cursor, text.to_owned()))
+    })
+}
+
+/// Rétablir, parmi les deux.
+pub(super) fn is_redo(event: &Event) -> bool {
+    is_step(event) && matches!(event, Event::Key { key, modifiers, .. } if *key == Key::Y || modifiers.shift)
 }
 
 /// Annuler ou rétablir.

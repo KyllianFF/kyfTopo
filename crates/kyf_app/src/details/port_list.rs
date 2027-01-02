@@ -157,10 +157,12 @@ pub struct PortLine {
     /// Ce que le filtre cherche dans ses mots, puis dans ses VLAN.
     words: Vec<String>,
     ranges: Vec<(u16, u16)>,
-    /// Un trunk à qui personne n'a écrit de liste : rien ne dit ce qu'il porte.
+    /// Un trunk ou un port hybride à qui personne n'a écrit de liste : rien ne dit ce qu'il porte.
     is_silent: bool,
-    /// Sa liste dit « tous », sans en nommer. Son VLAN sans étiquette, lui, est nommé.
+    /// Sa liste est trop longue pour nommer ses VLAN : « tous », ou `2-1001`. Son VLAN sans étiquette, lui, est nommé.
     is_open: bool,
+    /// Il les porte vraiment tous.
+    is_whole: bool,
     untagged: Option<VlanId>,
 }
 
@@ -223,7 +225,7 @@ impl PortLine {
         self.holds(vlan.number())
     }
 
-    /// Vrai s'il nomme ce VLAN : « tous » n'en nomme aucun. C'est ce que compte l'onglet « Réseau ».
+    /// Vrai s'il nomme ce VLAN : « tous » ou une très longue plage n'en nomme aucun. C'est ce que compte l'onglet « Réseau ».
     fn names(&self, vlan: VlanId) -> bool {
         self.untagged == Some(vlan) || !self.is_open && self.carries(vlan)
     }
@@ -267,8 +269,8 @@ impl PortList {
         format!("VLAN {vlan} {name}").trim_end().to_owned()
     }
 
-    /// « 4 ports nomment ce VLAN, 1 autre porte tous les VLAN. » : le premier nombre est celui de l'onglet « Réseau ». `None` : tous les
-    /// ports montrés le nomment.
+    /// « 4 ports nomment ce VLAN, 1 autre porte tous les VLAN. » : le premier nombre est celui de l'onglet « Réseau ». Une liste `2-1001`
+    /// n'est pas « tous ». `None` : tous les ports montrés le nomment.
     pub fn open_note(&self, vlan: VlanId) -> Option<String> {
         let own = self.lines.iter().filter(|line| line.carries(vlan));
         let (named, open): (Vec<_>, Vec<_>) = own.partition(|line| line.names(vlan));
@@ -277,27 +279,44 @@ impl PortList {
             1 => "1 port nomme ce VLAN".to_owned(),
             more => format!("{} ports nomment ce VLAN", count(more)),
         };
-        match open.len() {
-            0 => None,
-            1 => Some(format!("{named}, 1 autre porte tous les VLAN.")),
-            more => Some(format!("{named}, {} autres portent tous les VLAN.", count(more))),
-        }
+        let whole = open.iter().filter(|line| line.is_whole).count();
+        let whole = match whole {
+            0 => String::new(),
+            1 => ", 1 autre porte tous les VLAN".to_owned(),
+            more => format!(", {} autres portent tous les VLAN", count(more)),
+        };
+        let wide = match open.iter().filter(|line| !line.is_whole).count() {
+            0 => String::new(),
+            1 => ", 1 autre le porte dans une longue plage".to_owned(),
+            more => format!(", {} autres le portent dans une longue plage", count(more)),
+        };
+        (!open.is_empty()).then(|| format!("{named}{whole}{wide}."))
     }
 
-    /// Les trunks sans liste, que l'on ne montre pas parmi les ports de ce VLAN : rien ne dit s'ils le portent.
+    /// Les trunks et les ports hybrides sans liste, que l'on ne montre pas parmi les ports de ce VLAN : rien ne dit s'ils le portent.
     pub fn silent_note(&self, vlan: VlanId) -> Option<String> {
-        let silent = self
-            .lines
-            .iter()
-            .filter(|line| line.is_silent && !line.carries(vlan));
-        match silent.count() {
-            0 => None,
-            1 => Some("1 trunk n'a pas de liste de VLAN : rien ne dit s'il le porte.".to_owned()),
-            more => Some(format!(
-                "{} trunks n'ont pas de liste de VLAN : rien ne dit s'ils le portent.",
-                count(more)
-            )),
-        }
+        let silent = self.lines.iter();
+        let silent = silent.filter(|line| line.is_silent && !line.carries(vlan));
+        let (trunks, hybrids): (Vec<_>, Vec<_>) = silent.partition(|line| line.mode == Some(PortMode::Trunk));
+        let (trunks, hybrids) = (trunks.len(), hybrids.len());
+        let trunk = match trunks {
+            1 => "1 trunk".to_owned(),
+            more => format!("{} trunks", count(more)),
+        };
+        let hybrid = match hybrids {
+            1 => "1 port hybride".to_owned(),
+            more => format!("{} ports hybrides", count(more)),
+        };
+        let who = match (trunks, hybrids) {
+            (0, 0) => return None,
+            (_, 0) => trunk,
+            (0, _) => hybrid,
+            _ => format!("{trunk} et {hybrid}"),
+        };
+        Some(match trunks + hybrids {
+            1 => format!("{who} n'a pas de liste de VLAN : rien ne dit s'il le porte."),
+            _ => format!("{who} n'ont pas de liste de VLAN : rien ne dit s'ils le portent."),
+        })
     }
 }
 
@@ -425,6 +444,7 @@ fn line(
     let words = towards.iter().map(|end| one_line(&end.text));
     let words = words.chain([name.clone(), state.clone(), mode_name(mode).to_owned()]);
     let words = words.chain(bundle.clone()).chain(off);
+    let wide = vlans.and_then(tagged).map(VlanSet::new).filter(VlanSet::is_all);
     let access = vlans.filter(|own| own.mode == PortMode::Access);
     let access = access.map_or([None; 2], |own| [own.untagged, voice(own)]);
     PortLine {
@@ -433,11 +453,11 @@ fn line(
             .filter(|word| !word.is_empty())
             .collect(),
         ranges: vlans.map(ranges).unwrap_or_default(),
-        is_open: vlans
-            .and_then(tagged)
-            .is_some_and(|list| VlanSet::new(list).is_all()),
+        is_open: wide.is_some(),
+        is_whole: wide.zip(vlans).is_some_and(|(set, own)| set.is_whole_with(own)),
         untagged: vlans.and_then(|own| own.untagged),
-        is_silent: mode == Some(PortMode::Trunk) && vlans.and_then(tagged).is_none(),
+        is_silent: matches!(mode, Some(PortMode::Trunk | PortMode::Hybrid))
+            && vlans.and_then(tagged).is_none(),
         vlans: vlans.map(written).unwrap_or_default(),
         speed: port.speed.map(short_speed).unwrap_or_default(),
         access,

@@ -671,7 +671,7 @@ impl App {
                 || !asks
                     && (self.ports.is_blank(ui.ctx()) && !self.ports.redoes(ui.ctx())
                         || self.relation_bar.is_intact(ui.ctx())
-                        || self.properties.is_intact(ui.ctx())
+                        || self.properties.is_intact(ui.ctx()) && !self.properties.redoes(ui.ctx())
                         || self.vlans.is_intact(ui.ctx())),
             spares: self.keyboard.is_some_and(|(id, _)| {
                 self.properties.holds(id)

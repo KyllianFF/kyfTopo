@@ -18,7 +18,7 @@ const FILTER: &str = "Filtrer les ports";
 
 /// SW-Core et FW seuls. Portent le VLAN 30 : 1/1 en accès, 1/2 sans étiquette, 1/3 dans 30-40 et 1/4 en voix. 1/5 est un trunk sans
 /// liste. 1/3 et 1/6 ont un câble.
-fn give(window: &mut Window, count: usize) {
+pub(crate) fn give(window: &mut Window, count: usize) {
     let mut core = device(window, "SW-Core");
     let port = |rank: usize| ObjectId::new(format!("p{rank}"));
     core.interfaces = (1..=count)
@@ -63,7 +63,7 @@ fn give(window: &mut Window, count: usize) {
 }
 
 /// L'onglet « Réseau » de cet équipement, puis un clic sur le VLAN 30.
-fn only_30(window: &mut Window, name: &str) {
+pub(crate) fn only_30(window: &mut Window, name: &str) {
     let own = id(window, name);
     window.state_mut().session_mut().select(Some(own));
     alt_enter(window);
