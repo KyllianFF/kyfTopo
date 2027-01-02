@@ -118,6 +118,16 @@ fn une_suite_d_adresses_n_est_pas_libre() {
         "10.0.10.1-20 réservées".to_owned(),
         "10.0.10.1 à .20 réservées".to_owned(),
         "10.0.10.1 - 20, réservées".to_owned(),
+        "10.0.10.1 à 20 réservées".to_owned(),
+        "10.0.10.1 à 20 DHCP".to_owned(),
+        "10.0.10.1 à 20: DHCP".to_owned(),
+        "10.0.10.1 - 20 postes".to_owned(),
+        "10.0.10.1 - 20 to be confirmed".to_owned(),
+        "10.0.10.1 - 20 A réserver".to_owned(),
+        "10.0.10.1 - 20 à vérifier".to_owned(),
+        "10.0.10.1 à 20 M. Dupont".to_owned(),
+        "10.0.10.1 à 20 Modems".to_owned(),
+        "10.0.10.1-20réservées".to_owned(),
         "10.0.10.1 - 10.0.10.9, .9-.20".to_owned(),
     ];
     for joint in joints {
@@ -198,15 +208,18 @@ fn une_suite_sur_plusieurs_plages_les_prend_toutes() {
         assert!(is_free(&own, "2001:db8:10::ef") && is_free(&own, "2001:db8:10::110"));
     }
     // 1 024 adresses tout juste, puis une de trop.
-    let wide = [vlan(
-        1,
-        "Tout",
-        &["10.0.0.0/16", "2001:db8::/64", "198.51.0.0/16"],
-    )];
+    let wide = [
+        vlan(1, "Un", &["10.0.8.0/22", "2001:db8::/118", "198.51.8.0/22"]),
+        vlan(
+            2,
+            "Deux",
+            &["10.0.12.0/22", "2001:db8::400/118", "198.51.12.0/22"],
+        ),
+    ];
     for [first, last, after, middle] in [
-        ["10.0.8.0", "10.0.11.255", "10.0.12.0", "10.0.9.9"],
-        ["198.51.8.0", "198.51.11.255", "198.51.12.0", "198.51.9.9"],
-        ["2001:db8::1", "2001:db8::400", "2001:db8::401", "2001:db8::200"],
+        ["10.0.8.10", "10.0.12.9", "10.0.12.10", "10.0.9.9"],
+        ["198.51.8.10", "198.51.12.9", "198.51.12.10", "198.51.9.9"],
+        ["2001:db8::10", "2001:db8::40f", "2001:db8::410", "2001:db8::200"],
     ] {
         for own in both_ways([first, last], &wide) {
             [first, middle, last]
@@ -218,6 +231,53 @@ fn une_suite_sur_plusieurs_plages_les_prend_toutes() {
             [first, after].iter().for_each(|one| is_never_free(&own, one));
             assert!(is_free(&own, middle) && is_free(&own, last), "{first} - {after}");
         }
+    }
+}
+
+/// Dans une même plage du schéma, déclarée ou non, une suite compte quelle que soit sa longueur.
+#[test]
+fn une_longue_suite_dans_une_plage_la_prend() {
+    let site = [vlan(20, "Site", &["10.20.0.0/20", "2001:db8:20::/64"])];
+    for own in both_ways(["10.20.0.50", "10.20.15.250"], &site) {
+        assert_eq!(range(&own, "10.20.0.0/20").content.free, 53);
+        is_never_free(&own, "10.20.7.7");
+        assert!(is_free(&own, "10.20.0.49") && is_free(&own, "10.20.15.251"));
+    }
+    for own in both_ways(["2001:db8:20::1", "2001:db8:20::ffff:0"], &site) {
+        is_never_free(&own, "2001:db8:20::abcd");
+        assert!(is_free(&own, "2001:db8:20::ffff:1"));
+    }
+    // Personne ne déclare celle-ci : c'est le masque d'une adresse qui la dit.
+    let guessed = own(
+        vec![
+            pc("PC-1", "10.20.0.1/20"),
+            pc("DHCP 10.20.0.50 à 10.20.15.250", ""),
+        ],
+        Vec::new(),
+    );
+    assert_eq!(range(&guessed, "10.20.0.0/20").content.free, 52);
+    // Un de ses bouts est dans une plage plus petite : la grande les a quand même tous les deux.
+    let nested = [site[0].clone(), vlan(21, "Bureaux", &["10.20.0.0/24"])];
+    for own in both_ways(["10.20.0.50", "10.20.15.250"], &nested) {
+        is_never_free(&own, "10.20.0.51");
+        is_never_free(&own, "10.20.7.7");
+    }
+}
+
+/// Le nom d'un lien entre deux réseaux ne prend pas ceux d'entre les deux, même si un équipement a un masque très large.
+#[test]
+fn un_lien_entre_deux_plages_reste_un_lien_sous_une_grande() {
+    let vlans = [
+        vlan(10, "Un", &["10.0.10.0/24"]),
+        vlan(15, "Entre", &["10.0.15.0/24"]),
+        vlan(20, "Deux", &["10.0.20.0/24"]),
+        vlan(1, "Tout", &["10.0.0.0/8"]),
+    ];
+    for own in both_ways(["10.0.10.1", "10.0.20.1"], &vlans) {
+        is_never_free(&own, "10.0.10.1");
+        is_never_free(&own, "10.0.20.1");
+        assert_eq!(range(&own, "10.0.15.0/24").content.free, 254);
+        assert!(is_free(&own, "10.0.10.2") && is_free(&own, "10.0.20.2"));
     }
 }
 
@@ -283,8 +343,15 @@ fn une_suite_en_ipv6_n_est_pas_libre() {
             assert!(is_free(&own, "2001:db8::21"), "{text}");
         }
     }
+    for text in ["2001:db8::1 - 20: DHCP", "2001:db8::1-20réservées"] {
+        let own = own(vec![pc(text, "")], six());
+        is_never_free(&own, "2001:db8::1f");
+        assert!(is_free(&own, "2001:db8::21"), "{text}");
+    }
+    let own = self::own(vec![pc("2001:db8::1 - 5cm", "")], six());
+    assert!(is_free(&own, "2001:db8::2"));
     // « de » est aussi un nombre, mais ici c'est un mot.
-    let own = own(vec![pc("2001:db8::1 - de secours", "")], six());
+    let own = self::own(vec![pc("2001:db8::1 - de secours", "")], six());
     assert!(is_free(&own, "2001:db8::2"));
 }
 
@@ -392,12 +459,21 @@ fn ce_qui_ne_se_comprend_pas_ne_fait_pas_une_suite() {
         assert_eq!(range(&own, "10.0.10.0/24").content.free, 252, "{text}");
     }
     for text in [
-        "10.0.10.1 - 2e étage",
         "10.0.10.1 - 2026",
         "10.0.10.1 - 250 Go",
-        "10.0.10.1 – 20 postes",
         "10.0.10.1 à 20 %",
-        "10.0.10.1, 2 serveurs",
+        "10.0.10.1, 20 m",
+        "10.0.10.1 - 250Go",
+        "10.0.10.1 - 2 To SSD",
+        "10.0.10.1 - 2 To",
+        "10.0.10.1 à 100 Mbit/s",
+        "10.0.10.1 - 10 Gb/s",
+        "10.0.10.1 – 16 A",
+        "10.0.10.1 – 230V, 16A",
+        "10.0.10.1 – 20 °C",
+        "10.0.10.1 – 90 € HT",
+        "10.0.10.1 - 5 kW.",
+        "10.0.10.1-19 cm",
         "10.0.10.1 à vérifier",
         "10.0.10.1-eth0",
         "10.0.10.1, 2.5 GHz",

@@ -147,6 +147,33 @@ fn echap_puis_annuler_rendent_ce_qui_etait_ecrit() {
     assert!(window.query_by_label(&field(20)).is_none(), "la fiche se replie");
 }
 
+/// Des lignes collées se séparent, qu'on les voie dans le champ ou qu'on le quitte aussitôt ; et une virgule entre parenthèses reste.
+#[test]
+fn des_lignes_collees_font_chacune_un_sous_reseau() {
+    let wanted = ["10.0.20.0/24 (bureaux, wifi)", "10.0.21.0/24", "10.0.22.0/24"];
+    let lines = "10.0.21.0/24\r\n10.0.22.0/24\r\n";
+    for leaves in [false, true] {
+        let mut window = typing([1280.0, 800.0], &[(20, &wanted[..1])]);
+        let before = document(&window);
+        key(&mut window, Key::End);
+        window.event(Event::Paste(format!("\n{lines}")));
+        if leaves {
+            // Dans la même image que le collage.
+            click(&mut window, egui::pos2(300.0, 420.0), Modifiers::NONE);
+        } else {
+            window.run();
+            assert_eq!(
+                value(&window, &field(20)),
+                "10.0.20.0/24 (bureaux, wifi), 10.0.21.0/24, 10.0.22.0/24, "
+            );
+            key(&mut window, Key::Enter);
+        }
+        settle(&mut window);
+        assert_eq!(subnets(&window, 20), wanted, "{leaves}");
+        one_step(&mut window, &before);
+    }
+}
+
 /// Trop de sous-réseaux, ou un trop long : refusé par Entrée, le texte reste et dit pourquoi ; en partant, un message le cite.
 #[test]
 fn un_texte_refuse_reste_sous_les_yeux() {

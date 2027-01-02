@@ -44,7 +44,9 @@ pub use port_list::{
     port_added, port_details, port_list, port_removed, shade, untagged_notice,
 };
 pub use ports::{BarePort, bare_ports};
-pub use subnets::{MOST_SUBNETS, SUBNETS, SubnetField, first_to_note, subnets, subnets_change};
+pub use subnets::{
+    MOST_SUBNETS, SUBNETS, SubnetField, first_to_note, pasted_subnets, subnets, subnets_change,
+};
 pub use typed::{Field, FieldError};
 pub use vlans::{
     ADD_VLAN, CARRIED, CLOSE_VLANS, EMPTY_VLANS, FEW_VLANS, FIND_VLAN, NO_VLAN_FOUND, NOWHERE, NUMBER,

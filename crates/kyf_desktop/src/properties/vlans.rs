@@ -8,7 +8,7 @@ pub(super) mod panel;
 use super::is_typed;
 use crate::drawer::Room;
 use crate::widgets::catch_up;
-use eframe::egui::{Context, Id};
+use eframe::egui::{Context, Event, Id};
 use kyf_app::details::{self, FEW_VLANS, VlanLine};
 use kyf_app::files::Work;
 use kyf_app::model::{Color, Document, MAX_SHORT_TEXT, VlanId, one_line};
@@ -121,6 +121,19 @@ impl Naming {
 
     fn is_typed(&self) -> bool {
         self.text != self.value
+    }
+
+    /// Ce qui se colle dans ce champ, avant qu'il ne le voie : il n'a qu'une ligne, et chaque ligne collée est un sous-réseau.
+    fn join_lines(&self, ctx: &Context) {
+        if self.line == Line::Subnets && ctx.memory(|memory| memory.has_focus(self.id())) {
+            ctx.input_mut(|input| {
+                for event in &mut input.events {
+                    if let Event::Paste(text) = event {
+                        *text = details::pasted_subnets(text);
+                    }
+                }
+            });
+        }
     }
 
     fn enter(&self) -> Enter {
@@ -366,6 +379,7 @@ impl Vlans {
         let all = self.naming.take().into_iter().chain(self.subnets.take());
         all.filter_map(|mut own| {
             let (id, most) = (own.id(), own.most());
+            own.join_lines(ctx);
             take_typed(ctx, id, &mut own.text, most);
             own.ask()
         })

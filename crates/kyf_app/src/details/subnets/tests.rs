@@ -38,6 +38,22 @@ fn une_virgule_separe_et_rien_ne_se_corrige() {
         ("10.0.30.5/24; DHCP", &["10.0.30.5/24", "DHCP"]),
         ("10.0.30.0 255.255.255.0", &["10.0.30.0 255.255.255.0"]),
         (" , ;", &none),
+        // Entre parenthèses, une virgule ne sépare rien ; une parenthèse jamais fermée n'en est pas une.
+        (
+            "10.0.20.0/24 (bureaux, wifi), 10.0.30.0/24 (a; (b, c))",
+            &["10.0.20.0/24 (bureaux, wifi)", "10.0.30.0/24 (a; (b, c))"],
+        ),
+        (
+            "10.0.20.0/24 (bureaux, 10.0.30.0/24 (x, y)",
+            &["10.0.20.0/24 (bureaux", "10.0.30.0/24 (x, y)"],
+        ),
+        ("10.0.20.0/24), 10.0.30.0/24", &["10.0.20.0/24)", "10.0.30.0/24"]),
+        // Une ligne par sous-réseau, comme un tableur les copie.
+        (
+            "10.0.20.0/24\r\n10.0.30.0/24,\n\n10.0.40.0/24\n",
+            &["10.0.20.0/24", "10.0.30.0/24", "10.0.40.0/24"],
+        ),
+        ("10.0.20.0/24 (bureaux\nwifi)", &["10.0.20.0/24 (bureaux wifi)"]),
         ("", &none),
     ] {
         let wanted = wanted.iter().map(|own| (*own).to_owned()).collect();
@@ -50,6 +66,24 @@ fn une_virgule_separe_et_rien_ne_se_corrige() {
     let same = all.map(ToOwned::to_owned).to_vec();
     assert_eq!(subnets_change(&own.text), VlanChange::Subnets(same));
     assert_eq!(subnets(&document(&[]), vlan(30)), SubnetField::default());
+}
+
+/// Le champ n'a qu'une ligne : ce qui s'y colle y garde ses séparations.
+#[test]
+fn des_lignes_collees_se_separent() {
+    for (text, wanted) in [
+        ("10.0.20.0/24", "10.0.20.0/24"),
+        (" wifi , ", " wifi , "),
+        ("10.0.20.0/24\r\n10.0.30.0/24", "10.0.20.0/24, 10.0.30.0/24"),
+        (
+            "10.0.20.0/24,\n\r\n10.0.30.0/24;\r10.0.40.0/24",
+            "10.0.20.0/24, 10.0.30.0/24; 10.0.40.0/24",
+        ),
+        // Il y a peut-être déjà un texte avant, ou après.
+        ("\n10.0.20.0/24\n", ", 10.0.20.0/24, "),
+    ] {
+        assert_eq!(pasted_subnets(text), wanted);
+    }
 }
 
 #[test]

@@ -63,11 +63,22 @@ fn apart(mut all: Vec<(Key, Key, Mentioned)>) -> Vec<(Key, Key, Mentioned)> {
 }
 
 impl Mentions {
-    pub fn new(document: &Document) -> Self {
+    /// `is_in_one` : vrai si la plage de l'une de ces deux adresses a aussi l'autre.
+    pub fn new(document: &Document, is_in_one: impl Fn(Key, Key) -> bool) -> Self {
         let (mut all, mut blocks) = (Vec::new(), BTreeMap::new());
         let mut add = |text: &str, place: Mentioned| {
             let found = spans::read_all(text);
-            all.extend(found.all.into_iter().map(|(first, last)| (first, last, place)));
+            let far = found
+                .far
+                .into_iter()
+                .filter(|(first, last)| is_in_one(*first, *last));
+            all.extend(
+                found
+                    .all
+                    .into_iter()
+                    .chain(far)
+                    .map(|(first, last)| (first, last, place)),
+            );
             for block in found.blocks {
                 blocks.entry(block).or_insert(place);
             }

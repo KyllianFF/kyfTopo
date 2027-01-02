@@ -16,6 +16,16 @@ use std::net::{IpAddr, Ipv4Addr};
 /// Au-delà, deux adresses jointes sont plutôt les deux bouts d'un lien.
 const LONGEST: u128 = 1024;
 
+/// Les unités : « 10.0.10.5 - 250 Go » ne va pas jusqu'à 10.0.10.250. Rien d'autre n'arrête une suite : dans le doute, c'en est une.
+/// Manquent ici les ambiguës, et « °C », « % » et « € » : voir [`is_unit`].
+const UNITS: [&str; 22] = [
+    "ko", "mo", "go", "kb", "mb", "gb", "tb", "kbit", "mbit", "gbit", "kbits", "mbits", "gbits", "kbps",
+    "mbps", "gbps", "w", "kw", "v", "m", "cm", "km",
+];
+
+/// Ce que devient « To », l'unité : en minuscules, rien ne la distinguerait de « to ».
+const TERA: char = '\u{e000}';
+
 /// Ce que devient « à », « to » ou « … » : un signe qu'aucune adresse n'emploie.
 const UP_TO: char = '…';
 
@@ -24,6 +34,9 @@ const UP_TO: char = '…';
 pub(super) struct Spans {
     /// La première et la dernière de chaque suite ; deux fois la même pour une adresse seule.
     pub all: Vec<(Key, Key)>,
+    /// Celles qui sont trop longues, ou d'un réseau à l'autre : des suites seulement dans une plage qui a leurs deux bouts. Sinon, ce sont
+    /// ceux d'un lien. Ils sont aussi dans `all`.
+    pub far: Vec<(Key, Key)>,
     /// Les blocs. Leur première adresse est aussi dans `all`.
     pub blocks: Vec<Subnet>,
 }
@@ -58,11 +71,18 @@ fn may_have_one(text: &str) -> bool {
     numbers >= 4 || colons >= 2
 }
 
-/// La ligne telle qu'elle se compare. Toutes les espaces n'en font qu'une, et « à » ou « to » entre deux nombres sont [`UP_TO`].
+/// La ligne telle qu'elle se compare. Toutes les espaces n'en font qu'une, « à » ou « to » devant un nombre sont [`UP_TO`], et « To » est
+/// [`TERA`].
 fn signs(line: &str) -> Vec<char> {
     let mut text: Vec<char> = Vec::with_capacity(line.len());
+    let mut before = ' ';
     for sign in line.chars() {
+        let last = std::mem::replace(&mut before, sign);
         match sign {
+            'o' if last == 'T' => {
+                text.pop();
+                text.push(TERA);
+            }
             _ if sign.is_whitespace() => text.push(' '),
             _ if sign.is_ascii() => text.push(sign.to_ascii_lowercase()),
             // Ces signes ne se voient pas, et viennent d'un copier-coller.
@@ -76,13 +96,28 @@ fn signs(line: &str) -> Vec<char> {
             _ => text.extend(folded(sign.encode_utf8(&mut [0; 4])).0),
         }
     }
-    for at in 1..text.len().saturating_sub(2) {
-        let is_edge = |sign: char| sign.is_ascii_hexdigit() || matches!(sign, ' ' | '[' | ']' | '.' | ':');
-        if text[at..at + 2] == ['t', 'o'] && is_edge(text[at - 1]) && is_edge(text[at + 2]) {
-            text[at..at + 2].fill(UP_TO);
+    for at in 1..text.len() {
+        let size = match &text[at..] {
+            ['t', 'o', ..] => 2,
+            [TERA, ..] => 1,
+            _ => continue,
+        };
+        let is_edge = |sign: char| sign.is_ascii_hexdigit() || matches!(sign, ' ' | ']');
+        if is_edge(text[at - 1]) && is_number(&text[skip_spaces(&text, at + size)..]) {
+            text[at..at + size].fill(UP_TO);
         }
     }
     text
+}
+
+/// Vrai si un nombre ou une adresse commence là : « 20 », « .20 », « [1-5] », « fe80::5 ».
+fn is_number(rest: &[char]) -> bool {
+    let is_start = |sign: &char| sign.is_ascii_digit() || matches!(sign, '.' | ':' | '[');
+    rest.first().is_some_and(is_start)
+        || rest
+            .iter()
+            .take_while(|sign| **sign != ' ')
+            .any(|sign| *sign == ':')
 }
 
 fn on_line(text: &[char], found: &mut Spans) {
@@ -226,7 +261,7 @@ fn whole_range(text: &[char], one: &One, end: usize, found: &mut Spans) -> Optio
 }
 
 /// Dans un sens ou dans l'autre : « 10.0.10.9 - 10.0.10.1 » est la même suite. Trop longue, ou d'un réseau à l'autre, « 10.0.10.1 -
-/// 10.0.20.1 » n'en est pas une : on n'en retient que les deux bouts.
+/// 10.0.20.1 » est plutôt un lien : on en retient les deux bouts, et c'est une plage du schéma qui dira si c'en est une.
 fn add(one: IpAddr, other: IpAddr, found: &mut Spans) {
     let is_near = network(one) == network(other);
     let (one, other) = (key(one), key(other));
@@ -235,6 +270,7 @@ fn add(one: IpAddr, other: IpAddr, found: &mut Spans) {
         found.all.push((first, last));
     } else {
         found.all.extend([(first, first), (last, last)]);
+        found.far.push((first, last));
     }
 }
 
@@ -296,48 +332,68 @@ fn target(text: &[char], at: usize, from: IpAddr) -> Option<(IpAddr, usize)> {
     (is_same && block(one.address, prefix).is_none()).then_some((one.address, end))
 }
 
-/// La fin d'une adresse, celle de `from` pour le reste : « 20 », « .20 », et « ::20 » en IPv6. Après une espace, un nombre suivi d'un mot
-/// compte autre chose : « 10.0.10.5 - 250 Go ». Collé, « 10.0.10.5-250 réservées », c'est bien une fin.
+/// La fin d'une adresse, celle de `from` pour le reste : « 20 », « .20 », et « ::20 » en IPv6. Un nombre suivi d'une unité compte autre
+/// chose ; suivi d'un autre mot, « 10.0.10.100 à 150 réservées », c'est bien une fin.
 fn part_at(text: &[char], at: usize, from: IpAddr) -> Option<(IpAddr, usize)> {
-    let is_cut = |end: usize| {
-        let rest = text.get(end..).unwrap_or_default();
-        // « 2e étage », « 2.5 GHz », ou une autre adresse qui commence.
-        rest.first()
-            .is_some_and(|sign| sign.is_alphanumeric() || *sign == ':')
-            || matches!(rest, ['.', next, ..] if next.is_ascii_digit())
-    };
-    let is_apart = at.checked_sub(1).is_some_and(|at| text[at] == ' ');
-    let counts = |end: usize| {
-        let rest = text.get(skip_spaces(text, end)..).unwrap_or_default();
-        let is_joint = matches!(rest, ['e', 't', ' ', ..] | ['a', ' ', ..] | ['a', 'u', ' ', ..]);
-        let is_word = rest
-            .first()
-            .is_some_and(|sign| sign.is_alphabetic() || matches!(sign, '%' | '°' | '€'));
-        is_apart && is_word && !is_joint
-    };
+    // « 2.5 GHz »
+    let is_cut = |end: usize| matches!(text.get(end..), Some(['.', next, ..]) if next.is_ascii_digit());
     match from {
         IpAddr::V4(own) => {
             let is_dotted = text.get(at) == Some(&'.');
             let at = at + usize::from(is_dotted);
             let (last, end) = byte_at(text, at)?;
             let [a, b, c, _] = own.octets();
-            (!is_cut(end) && (is_dotted || !counts(end))).then(|| (Ipv4Addr::new(a, b, c, last).into(), end))
+            (!is_cut(end) && (is_dotted || !is_unit(text, end)))
+                .then(|| (Ipv4Addr::new(a, b, c, last).into(), end))
         }
         IpAddr::V6(_) => {
             let rest = text.get(at..)?;
             let start = at + rest.iter().take(2).take_while(|sign| **sign == ':').count();
-            let digits = text[start..].iter().take_while(|sign| sign.is_ascii_hexdigit());
-            let digits: String = digits.collect();
-            let end = start + digits.len();
+            let run = |is_own: fn(&char) -> bool| {
+                start + text[start..].iter().take_while(|sign| is_own(sign)).count()
+            };
+            let mut end = run(char::is_ascii_hexdigit);
+            // « 20DHCP », « 5cm » : le « D » et le « c » sont à ce qui suit.
+            if text.get(end).is_some_and(|sign| sign.is_alphanumeric()) {
+                end = run(char::is_ascii_digit);
+            }
+            // Une autre adresse qui commence.
+            if matches!(text.get(end..), Some([':', next, ..]) if *next == ':' || next.is_ascii_hexdigit()) {
+                return None;
+            }
+            let digits: String = text[start..end].iter().collect();
             // « de » est aussi un nombre ; après une espace, c'est un mot.
-            let is_word = start == at
-                && (counts(end) || is_apart && !digits.contains(|sign: char| sign.is_ascii_digit()));
+            let is_apart = at.checked_sub(1).is_some_and(|at| text[at] == ' ');
+            let is_word = is_apart && !digits.contains(|sign: char| sign.is_ascii_digit());
+            let is_other = start == at && (is_word || is_unit(text, end));
             let last = u16::from_str_radix(&digits, 16)
                 .ok()
-                .filter(|_| !is_word && !is_cut(end))?;
+                .filter(|_| !is_other && !is_cut(end))?;
             let (is_six, bits) = key(from);
             Some((address((is_six, bits >> 16 << 16 | u128::from(last))), end))
         }
+    }
+}
+
+/// Vrai si une unité suit ce nombre, avec ou sans espace.
+fn is_unit(text: &[char], end: usize) -> bool {
+    let rest = text.get(skip_spaces(text, end)..).unwrap_or_default();
+    if matches!(rest, ['%' | '€', ..] | ['°', 'c', ..]) {
+        return true;
+    }
+    let word = rest
+        .iter()
+        .take_while(|sign| sign.is_alphanumeric() || **sign == TERA);
+    let word: String = word.collect();
+    let after = rest.get(word.chars().count()..).unwrap_or_default();
+    let next = after.iter().find(|sign| **sign != ' ');
+    let is_last = !next.is_some_and(|sign| sign.is_alphanumeric() || matches!(sign, '.' | ':' | '['));
+    match word.as_str() {
+        // « 16 A », mais « 1 a 20 » et « 20 A réserver ».
+        "a" | "to" => is_last,
+        // « 20 M. Dupont »
+        "m" | "v" | "w" if after.first() == Some(&'.') => after.len() == 1,
+        word => word.chars().eq([TERA]) || UNITS.contains(&word),
     }
 }
 
