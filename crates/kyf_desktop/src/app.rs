@@ -1311,6 +1311,7 @@ impl App {
     fn naming(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
         let all = ui.max_rect();
         self.show_note(ui, palette, bars);
+        self.rename.follows(self.open.session());
         // Le plan glisse encore pour le tiroir ou la revue : la petite barre changerait de place en route.
         let has_drawer = self.side_room().is_some();
         let slides = (has_drawer && !self.rename.is_open() && self.drawer.slid().1 != egui::Vec2::ZERO)

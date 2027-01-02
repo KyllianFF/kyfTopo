@@ -230,7 +230,7 @@ fn back(window: &Window) -> Document {
 }
 
 /// Le schéma, avec cet agrégat de SW-Core.
-fn bundle(window: &mut Window, name: &str, members: &[&str], vlans: Option<PortVlans>) {
+pub(crate) fn bundle(window: &mut Window, name: &str, members: &[&str], vlans: Option<PortVlans>) {
     let own = device(window, "SW-Core");
     let ports = members.iter().map(|name| port(window, name).id).collect();
     let mut one = Aggregate::new(ObjectId::new("po"), own.id, name, ports);
@@ -475,6 +475,10 @@ fn un_port_relie_ne_se_retire_pas_et_dit_pourquoi() {
     ] {
         unfold(&mut window, name);
         let start = back(&window);
+        // Sous une façade qui reste, les réglages d'un port relié dépassent parfois.
+        window.get_by_role_and_label(Role::Button, REMOVE).scroll_to_me();
+        window.run();
+        settle(&mut window);
         let button = window.get_by_role_and_label(Role::Button, REMOVE);
         let node = button.accesskit_node();
         assert!(node.is_disabled(), "{name}");
@@ -1000,6 +1004,8 @@ fn la_croix_garde_le_clavier_dans_la_liste_filtree() {
     let mut window = wide();
     ports(&mut window, "SW-Core");
     check(&mut window, "1/6");
+    // La liste a défilé pour la bande, et le filtre avec elle.
+    to_top(&mut window);
     enter(&mut window, FILTER);
     letters(&mut window, "fw");
     settle(&mut window);
@@ -1031,7 +1037,17 @@ fn choisir_un_port_ne_deplace_pas_la_liste() {
                 !text.is_empty(),
                 "{size:?} {name}"
             );
-            assert_eq!(row(&window, port).min, before, "{size:?} {name}");
+            let mut wanted = before;
+            if name == "PC-101" && !text.is_empty() {
+                // La première ligne, sous une façade qui reste : elle descend juste ce qu'il faut pour ne pas être sous la bande.
+                let band = window.get_by_role_and_label(Role::Button, "Trunk…").rect();
+                wanted.y = row(&window, port).top();
+                assert!(
+                    (0.0..16.0).contains(&(wanted.y - band.bottom())),
+                    "{band:?} {wanted}"
+                );
+            }
+            assert_eq!(row(&window, port).min, wanted, "{size:?} {name}");
         }
     }
 }
@@ -1097,6 +1113,8 @@ fn le_filtre_garde_les_ports_choisis_et_le_dit() {
     let mut window = wide();
     ports(&mut window, "SW-Core");
     check(&mut window, "1/6");
+    // La liste a défilé pour la bande, et le filtre avec elle.
+    to_top(&mut window);
     enter(&mut window, FILTER);
     letters(&mut window, "fw");
     settle(&mut window);
@@ -1748,7 +1766,7 @@ fn tout_se_fait_au_clavier() {
 }
 
 /// SW-Core avec des ports de ces noms, dans une fenêtre de cette taille.
-fn with_ports(size: [f32; 2], names: &[String]) -> Window {
+pub(crate) fn with_ports(size: [f32; 2], names: &[String]) -> Window {
     let mut window = sized(size, Sample::Siege);
     give_ports(&mut window, names);
     window
@@ -1767,7 +1785,7 @@ fn give_ports(window: &mut Window, names: &[String]) {
 }
 
 /// « 1/0/1 » à « 1/0/48 ».
-fn series(start: &str, numbers: std::ops::RangeInclusive<usize>) -> Vec<String> {
+pub(crate) fn series(start: &str, numbers: std::ops::RangeInclusive<usize>) -> Vec<String> {
     numbers.map(|number| format!("{start}{number}")).collect()
 }
 

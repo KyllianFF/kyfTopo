@@ -2,9 +2,10 @@
 //! numéro en double ou une garantie finie se disent, et s'écrivent quand même.
 
 use super::{also_on, quoted};
+use crate::addresses::read;
 use crate::texts::count;
 use kyf_edit::DeviceText;
-use kyf_model::{Criticality, Device, Document, ObjectId, Status, fold};
+use kyf_model::{Criticality, Device, Document, ObjectId, Status, fold, one_line};
 use std::collections::{HashMap, HashSet};
 
 /// Le choix du statut.
@@ -104,6 +105,17 @@ pub fn hint(text: DeviceText, changes: bool) -> &'static str {
         DeviceText::Dns => "Exemple : 10.0.20.10, 10.0.20.11",
         _ => "",
     }
+}
+
+/// Ce qui se lit dans la passerelle vide de cet équipement : jamais sa propre adresse en exemple.
+pub fn gateway_hint(device: &Device, changes: bool) -> &'static str {
+    let usual = hint(DeviceText::Gateway, changes);
+    let own = device
+        .address
+        .as_deref()
+        .and_then(|text| read(&one_line(text)).ok());
+    let is_own = own.is_some_and(|own| usual.ends_with(&format!(" {}", own.address)));
+    if is_own { "Exemple : 10.0.99.254" } else { usual }
 }
 
 /// Un texte d'un équipement tel qu'il se montre. Le fichier garde le sien.

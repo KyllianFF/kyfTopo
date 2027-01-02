@@ -207,6 +207,12 @@ mod relations;
 )]
 #[path = "window/review.rs"]
 mod review;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/settled.rs"]
+mod settled;
 #[path = "window/spoken.rs"]
 mod spoken;
 #[allow(

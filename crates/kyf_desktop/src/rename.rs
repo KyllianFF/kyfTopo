@@ -161,6 +161,8 @@ struct Near {
     seen: (Version, View, Rect, Rect, [egui::Vec2; 2]),
     /// Le côté, et s'il est pour la première de ses deux tailles. `None` : elle cacherait quelque chose partout.
     at: Option<(usize, bool)>,
+    /// Dessus ou dessous, où est son bord gauche depuis le milieu de l'équipement : elle le garde quand un bouton s'en va ou revient.
+    left: Option<f32>,
 }
 
 impl Rename {
@@ -407,8 +409,9 @@ impl Rename {
         if !free.intersects(device) {
             return None;
         }
-        let sides = sizes.map(|size| sides(device, size, free));
         let before = self.near.take_if(|near| near.device == *id);
+        let left = before.as_ref().and_then(|near| near.left);
+        let sides = sizes.map(|size| sides(device, size, free, left));
         let seen = (session.plan().version(), session.view(), device, free, sizes);
         let placed = |(side, is_wide): (usize, bool)| Some((sides[usize::from(!is_wide)][side]?, is_wide));
         let known = before.as_ref().and_then(|near| near.at).map(|(side, _)| side);
@@ -443,12 +446,23 @@ impl Rename {
             let wide = wide.filter(|(_, (devices, _))| *devices <= cost.0);
             Some(wide.map_or((small, false), |(side, _)| (side, true)))
         };
+        let width = at.map(|(_, is_wide)| sizes[usize::from(!is_wide)].x);
         self.near = Some(Near {
             device: id.clone(),
             seen,
             at,
+            left: left.or(width.map(|width| -width / 2.0)),
         });
         at.and_then(placed)
+    }
+
+    /// À chaque image : un équipement qui n'est plus choisi n'a plus de bord à garder.
+    pub fn follows(&mut self, session: &Session) {
+        if let Some(near) = &mut self.near
+            && !session.selection().contains(&near.device)
+        {
+            near.left = None;
+        }
     }
 
     /// Pose la petite barre près de l'équipement choisi, s'il est seul. `free` : ce que les barres laissent du plan. Rend le nom à
@@ -557,10 +571,12 @@ pub fn place_on(corner: Pos2, place: &kyf_scene::Rect) -> Rect {
 }
 
 /// Les places de la petite barre autour d'un équipement : dessus, dessous, à droite, à gauche. `None` là où elle ne tient pas.
-fn sides(device: Rect, size: egui::Vec2, free: Rect) -> [Option<Pos2>; 4] {
+/// `left` : son bord gauche depuis le milieu de l'équipement, s'il est déjà connu.
+fn sides(device: Rect, size: egui::Vec2, free: Rect, left: Option<f32>) -> [Option<Pos2>; 4] {
     let middle = device.center() - size / 2.0;
     // Au-dessus ou au-dessous, elle peut glisser de côté.
-    let across = middle.x.min(free.right() - size.x).max(free.left());
+    let wanted = left.map_or(middle.x, |left| device.center().x + left);
+    let across = wanted.min(free.right() - size.x).max(free.left());
     let all = [
         pos2(across, device.top() - AWAY.0 - size.y),
         pos2(across, device.bottom() + AWAY.0),

@@ -8,7 +8,7 @@ use crate::bar::MEDIUM;
 use crate::theme::{Palette, RADIUS_PANEL, SMALL, TEXT, regular, strong};
 use crate::widgets::{
     Button, Field, GAP, Glyph, Look, SMALL_HEIGHT, announce, bound, bound_to, clip_node, enter_field,
-    focus_ring, scroll_edge, scroll_style, written,
+    focus_ring, scroll_aside, scroll_edge, written,
 };
 use eframe::egui::{
     self, Color32, Event, Id, Key, Order, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui,
@@ -45,6 +45,18 @@ pub(super) const UNDER_LABEL: f32 = 3.0;
 pub(super) const CLOSE: &str = "Fermer les propriétés";
 /// Combien de noms se lisent quand plusieurs objets sont choisis. Le reste ne tiendrait pas.
 const MOST_NAMES: usize = 12;
+
+/// La part du corps que le haut de l'onglet Ports peut prendre en restant en place.
+const MOST_TOP: f32 = 0.35;
+/// Sous lui, jusqu'au filet compris.
+const SECTION: f32 = 11.0;
+
+/// Les deux morceaux du corps : ce qui peut rester en haut, puis ce qui défile. Seul l'onglet Ports a le premier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Part {
+    Top,
+    Rest,
+}
 
 /// Ce que le tiroir lit.
 pub struct See<'a> {
@@ -150,34 +162,41 @@ impl Properties {
                         self.tabs(ui, see.palette, tabs, own, &mut asks);
                         let body = rect.with_min_y(tabs.bottom());
                         let name = self.tab.name();
-                        self.body(ui, see, body, (Role::TabPanel, name), |own_ui, ui| {
-                            match own_ui.tab {
-                                Tab::Network => own_ui.network(ui, see, (device, own), &mut asks),
-                                Tab::Ports => own_ui.ports(ui, see, device, &mut asks),
-                                Tab::Inventory => own_ui.inventory(ui, see, device, &mut asks),
-                                Tab::General => own_ui.general(ui, see, (device, own), &mut asks),
+                        self.body(ui, see, body, (Role::TabPanel, name), |own_ui, ui, part| {
+                            match (own_ui.tab, part) {
+                                (Tab::Ports, Part::Top) => own_ui.over_ports(ui, see, device, &mut asks),
+                                (Tab::Ports, Part::Rest) => own_ui.ports(ui, see, device, &mut asks),
+                                (_, Part::Top) => {}
+                                (Tab::Network, _) => own_ui.network(ui, see, (device, own), &mut asks),
+                                (Tab::Inventory, _) => own_ui.inventory(ui, see, device, &mut asks),
+                                (Tab::General, _) => own_ui.general(ui, see, (device, own), &mut asks),
                             }
                         });
                     }
                     (None, Some(chosen)) => {
                         self.head(ui, see, head, (title.as_str(), Some(chosen)), &mut asks);
                         let body = rect.with_min_y(head.bottom());
-                        self.body(ui, see, body, (Role::Group, &title), |own_ui, ui| match chosen {
-                            Chosen::One(link, own) => own_ui.cable(ui, see, (link, own), &mut asks),
-                            Chosen::Several(seen) => own_ui.several(ui, see, seen, &mut asks),
-                            Chosen::Relation(Shown::One { own, is_newer, .. }) => {
-                                own_ui.relation(ui, see, (own, *is_newer), &mut asks);
-                            }
-                            Chosen::Relation(Shown::Several(list)) => {
-                                own_ui.relations_shown(ui, see, &list.0, &mut asks);
+                        self.body(ui, see, body, (Role::Group, &title), |own_ui, ui, part| {
+                            match (chosen, part) {
+                                (_, Part::Top) => {}
+                                (Chosen::One(link, own), _) => own_ui.cable(ui, see, (link, own), &mut asks),
+                                (Chosen::Several(seen), _) => own_ui.several(ui, see, seen, &mut asks),
+                                (Chosen::Relation(Shown::One { own, is_newer, .. }), _) => {
+                                    own_ui.relation(ui, see, (own, *is_newer), &mut asks);
+                                }
+                                (Chosen::Relation(Shown::Several(list)), _) => {
+                                    own_ui.relations_shown(ui, see, &list.0, &mut asks);
+                                }
                             }
                         });
                     }
                     (None, None) if target.cables == 0 => {
                         self.head(ui, see, head, (title.as_str(), None), &mut asks);
                         let body = rect.with_min_y(head.bottom());
-                        self.body(ui, see, body, (Role::Group, &title), |own_ui, ui| {
-                            own_ui.together(ui, see, &target.devices, &mut asks);
+                        self.body(ui, see, body, (Role::Group, &title), |own_ui, ui, part| {
+                            if part == Part::Rest {
+                                own_ui.together(ui, see, &target.devices, &mut asks);
+                            }
                         });
                     }
                     (None, None) => {
@@ -196,6 +215,7 @@ impl Properties {
                     ui.painter().rect_stroke(rect, radius, line, StrokeKind::Inside);
                 }
                 bound(ui);
+                self.guard(ui);
             });
         if self.active.as_ref().is_some_and(|active| !active.is_shown) {
             // Son champ n'est plus là : ce qui était tapé se garde.
@@ -365,14 +385,15 @@ impl Properties {
         }
     }
 
-    /// Ce qui est sous l'en-tête, et qui défile. `role` et `name` : ce que dit le lecteur d'écran.
+    /// Ce qui est sous l'en-tête, et qui défile. `role` et `name` : ce que dit le lecteur d'écran. Dans l'onglet Ports, [`Part::Top`] ne
+    /// défile pas s'il laisse assez de place à la liste : dans une fenêtre basse, il part avec elle.
     fn body(
         &mut self,
         ui: &mut Ui,
         see: &See<'_>,
         rect: Rect,
         (role, name): (Role, &str),
-        content: impl FnOnce(&mut Self, &mut Ui),
+        mut content: impl FnMut(&mut Self, &mut Ui, Part),
     ) {
         let builder = UiBuilder::new()
             .max_rect(rect.shrink2(vec2(1.0, 1.0)))
@@ -381,7 +402,26 @@ impl Properties {
             .accessibility_label(name);
         let mut child = ui.new_child(builder);
         bound_to(&child, rect);
-        scroll_style(&mut child, see.palette, 6.0);
+        scroll_aside(&mut child, see.palette);
+        let has_top = role == Role::TabPanel && self.tab == Tab::Ports;
+        let most = rect.height() * MOST_TOP;
+        let stays = has_top && self.ports.tall.is_some_and(|tall| tall <= most);
+        let margin = {
+            let pad = body_pad(ui);
+            egui::Margin::symmetric(pad.x as i8 - 1, pad.y as i8 - 1)
+        };
+        if stays {
+            child.spacing_mut().item_spacing = Vec2::ZERO;
+            let frame = egui::Frame::new().inner_margin(egui::Margin { bottom: 0, ..margin });
+            let top = frame.show(&mut child, |ui| self.over(ui, see, &mut content));
+            self.weigh(ui, (top.inner, true), most);
+            // Ce qui défile commence sur un pixel entier.
+            let from = child.cursor().top();
+            let under = (from + SECTION).round();
+            child.allocate_space(vec2(child.available_width(), under - from));
+            let line = Stroke::new(1.0, see.palette.rule);
+            child.painter().hline(rect.x_range(), under - 0.5, line);
+        }
         let mut scroll = ScrollArea::vertical().auto_shrink([false, false]);
         if std::mem::take(&mut self.resets) {
             scroll = scroll.vertical_scroll_offset(0.0);
@@ -391,22 +431,61 @@ impl Properties {
         }
         self.ports.shift = 0.0;
         let out = scroll.show(&mut child, |ui| {
-            let pad = body_pad(ui);
-            let margin = egui::Margin::symmetric(pad.x as i8 - 1, pad.y as i8 - 1);
-            egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+            let top = if stays { SECTION as i8 - 1 } else { margin.top };
+            let frame = egui::Frame::new().inner_margin(egui::Margin { top, ..margin });
+            frame.show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                if !see.session.changes() {
-                    Note::new(Tone::Locked, details::READ_ONLY.to_owned()).show(ui, see.palette);
-                    ui.add_space(ROWS);
-                }
                 let first = self.own.len();
+                if !stays {
+                    let tall = self.over(ui, see, &mut content);
+                    if has_top {
+                        self.weigh(ui, (tall, false), most);
+                    }
+                }
                 (self.ports.banded, self.ports.zone) = (0..0, 0..0);
-                content(self, ui);
+                self.ports.stays = stays;
+                content(self, ui, Part::Rest);
+                self.ports.again = false;
                 self.reveal(ui, first);
             });
         });
         self.offset = out.state.clamped_offset().y;
+        self.ports.page = out.inner_rect.height();
         scroll_edge(&child, see.palette, &out);
+    }
+
+    /// Le haut du corps, et ce que dit un schéma que l'on ne peut pas changer. Rend sa hauteur.
+    fn over(
+        &mut self,
+        ui: &mut Ui,
+        see: &See<'_>,
+        content: &mut impl FnMut(&mut Self, &mut Ui, Part),
+    ) -> f32 {
+        // Qu'il défile ou non, ses objets gardent leur nom, et le clavier.
+        let builder = UiBuilder::new().scope_id(Id::unique("Haut du corps des propriétés"));
+        let shown = ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if !see.session.changes() {
+                Note::new(Tone::Locked, details::READ_ONLY.to_owned()).show(ui, see.palette);
+                ui.add_space(ROWS);
+            }
+            content(self, ui, Part::Top);
+        });
+        shown.response.rect.height()
+    }
+
+    /// Le haut de l'onglet Ports vient de se poser sur cette hauteur : au-delà de `most` avec ses marges, il défile avec la liste. S'il
+    /// vient de changer de taille, l'image se refait avant de se voir. `stays` : il est resté en place.
+    fn weigh(&mut self, ui: &Ui, (tall, stays): (f32, bool), most: f32) {
+        let tall = tall + body_pad(ui).y + SECTION;
+        self.ports.tall = Some(tall);
+        if stays == (tall <= most) {
+            return;
+        }
+        // Ce que l'on vient d'y déplier reste sous les yeux.
+        self.resets |= stays;
+        self.ports.again = true;
+        ui.ctx().request_discard("le haut des ports change de place");
     }
 
     /// Ce qui vient de prendre le clavier vient à la vue, avec son libellé : un champ, un bouton ou un lien de n'importe quel onglet, ou

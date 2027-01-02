@@ -883,6 +883,49 @@ fn le_lien_du_reseau_l_ouvre_et_rend_le_clavier() {
     assert_eq!(focused(&window).as_deref(), Some(texts::OPEN));
 }
 
+/// Depuis Réseau, il s'ouvre sur la plage de l'adresse de gestion, sa ligne choisie et sous les yeux. Sans adresse : la première plage.
+#[test]
+fn depuis_reseau_il_s_ouvre_sur_l_adresse_de_gestion() {
+    for (size, name, address) in [
+        ([470.0, 540.0], "FW-2", Some("10.0.99.3")),
+        ([1280.0, 800.0], "FW-2", Some("10.0.99.3")),
+        ([1280.0, 800.0], "SW-Serveurs", Some("10.0.99.")),
+        ([3440.0, 1440.0], "FW-2", Some("10.0.99.3")),
+        ([1280.0, 800.0], "Internet", None),
+    ] {
+        let mut window = super::properties::sized(size, Sample::Siege);
+        let own = super::ports::id(&window, name);
+        window.state_mut().session_mut().select(Some(own));
+        super::properties::alt_enter(&mut window);
+        tab(&mut window, "Réseau");
+        window.get_by_label(texts::OPEN).focus();
+        window.run();
+        key(&mut window, Key::Enter);
+        wait(&mut window);
+        let panel = area(&window, PANEL);
+        let all = window.query_all_by_role(Role::ListBoxOption);
+        let all = all.filter(|row| row.accesskit_node().is_selected() == Some(true));
+        let all: Vec<_> = all
+            .map(|row| (row.accesskit_node().label().unwrap_or_default(), row.rect()))
+            .collect();
+        let Some(address) = address else {
+            assert_eq!(all.len(), 1, "{all:?}");
+            assert!(lines(&window, TABLE)[0] == all[0].0, "{all:?}");
+            continue;
+        };
+        if size[0] > 1000.0 {
+            assert!(all[0].0.contains("10.0.99.0/24"), "{size:?} {all:?}");
+        }
+        let (text, place) = all.last().unwrap();
+        assert!(text.contains(address) && text.contains(name), "{size:?} {text}");
+        assert!(
+            panel.contains_rect(*place) && place.height() > 20.0,
+            "{size:?} {place:?}"
+        );
+        assert_eq!(names_chosen(&window), [name]);
+    }
+}
+
 /// En lecture seule, tout se lit et rien ne se donne.
 #[test]
 fn en_lecture_seule_rien_ne_se_donne() {

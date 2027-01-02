@@ -3,7 +3,8 @@
 use super::add::letters;
 use super::modify::focused;
 use super::port_list::{
-    bring, cell, cell_with, check, large, ports, press, press_at, press_row, row, show, to_top, unfold, vlans,
+    bring, bundle, cell, cell_with, check, large, ports, press, press_at, press_row, row, show, to_top,
+    unfold, vlans,
 };
 use super::ports::key;
 use super::properties::{DRAWER, device, enter, retype, sized, tab, tab_at_once, undo, wide};
@@ -24,7 +25,7 @@ fn at(window: &Window) -> String {
 }
 
 /// Les ports dépliés que dit la liste, puis la façade.
-fn open(window: &Window) -> [Vec<String>; 2] {
+pub(crate) fn open(window: &Window) -> [Vec<String>; 2] {
     ["Ports", "Façade"].map(|name| {
         let Some(list) = window.query_by_role_and_label(Role::ListBox, name) else {
             return Vec::new();
@@ -94,7 +95,7 @@ fn with_open(size: [f32; 2], names: &[&str]) -> Window {
     window
 }
 
-fn wheel(window: &mut Window, by: f32) {
+pub(crate) fn wheel(window: &mut Window, by: f32) {
     let drawer = area(window, DRAWER);
     window.event(Event::PointerMoved(pos2(
         drawer.left() + 60.0,
@@ -799,7 +800,7 @@ mod images {
         let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
-        let scenes: [(&str, Act); 5] = [
+        let scenes: [(&str, Act); 7] = [
             // Libre, relié, trunk, coupé, en haut et en bas ; 1/9 et 1/12 sont aussi choisis.
             ("1-facade", |window| {
                 ports(window, "SW-Core");
@@ -826,6 +827,21 @@ mod images {
                 ports(window, "SW-Core");
                 let place = cell(window, "1/2").center();
                 window.event(Event::PointerMoved(place));
+            }),
+            ("6-agregats", |window| {
+                bundle(window, "Po1", &["1/6", "1/7"], None);
+                ports(window, "SW-Core");
+                press(window, "Agrégats 1");
+                let place = cell(window, "1/20").center();
+                press_at(window, place);
+            }),
+            ("7-sous-la-bande", |window| {
+                ports(window, "SW-Core");
+                check(window, "1/27");
+                check(window, "1/28");
+                to_top(window);
+                let place = cell(window, "1/12").center();
+                press_at(window, place);
             }),
             ("5-vlan", |window| {
                 give(window, 24);

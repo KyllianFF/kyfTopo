@@ -10,7 +10,7 @@ use super::{Ask, Enter, Entry, Properties};
 use crate::bar::menu_frame;
 use crate::theme::{Palette, SMALL, TEXT, regular, strong};
 use crate::widgets::{
-    Button, Glyph, Line, Look, SMALL_HEIGHT, bound_to, clip_node, focus_ring, scroll_style, written,
+    Button, Glyph, Line, Look, SMALL_HEIGHT, bound_to, clip_node, focus_ring, scroll_aside, written,
 };
 use eframe::egui::{
     Color32, Id, Popup, PopupCloseBehavior, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo,
@@ -377,7 +377,7 @@ impl Properties {
             .frame(menu_frame(palette))
             .show(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                scroll_style(ui, palette, 6.0);
+                scroll_aside(ui, palette);
                 let all = details::members(see.session.document(), &line.id);
                 let most = MENU.1 * all.len().min(MENU.2) as f32;
                 let most = most.min(ui.ctx().content_rect().height() - 120.0);
@@ -386,7 +386,8 @@ impl Properties {
                     .min_scrolled_height(most)
                     .show_rows(ui, MENU.1, all.len(), |ui, range| {
                         for one in all.get(range).into_iter().flatten() {
-                            let mut row = Line::new(Role::ListBoxOption, &one.name, MENU.0).on(one.is_in);
+                            let mut row = Line::new(Role::ListBoxOption, &one.name, MENU.0);
+                            row = row.on(one.is_in).aside();
                             row = if one.is_in {
                                 row.with(Glyph::Check)
                             } else {

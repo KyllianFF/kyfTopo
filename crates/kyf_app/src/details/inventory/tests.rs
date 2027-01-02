@@ -227,3 +227,20 @@ fn chaque_statut_et_chaque_criticite_a_un_nom() {
         assert_eq!(criticality_name(criticality), name);
     }
 }
+
+/// L'exemple de la passerelle n'est jamais l'adresse de l'équipement.
+#[test]
+fn l_exemple_de_la_passerelle_n_est_pas_sa_propre_adresse() {
+    let hint_of = |address: Option<&str>, changes| {
+        let mut own = device("sw", DeviceDetails::default());
+        own.address = address.map(str::to_owned);
+        gateway_hint(&own, changes)
+    };
+    for own in ["10.0.99.1/24", " 10.0.99.1 "] {
+        assert_eq!(hint_of(Some(own), true), "Exemple : 10.0.99.254", "{own}");
+        assert_eq!(hint_of(Some(own), false), "Aucune");
+    }
+    for other in [None, Some("10.0.99.12/24"), Some("110.0.99.1"), Some("à voir")] {
+        assert_eq!(hint_of(other, true), "Exemple : 10.0.99.1", "{other:?}");
+    }
+}
