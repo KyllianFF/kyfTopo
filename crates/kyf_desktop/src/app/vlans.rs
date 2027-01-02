@@ -7,6 +7,7 @@ use crate::theme::Palette;
 use eframe::egui::{Context, Ui};
 use kyf_app::details;
 use kyf_app::model::VlanId;
+use kyf_app::texts;
 use kyf_app::{Command, VlanChange};
 
 impl App {
@@ -24,6 +25,12 @@ impl App {
         ui.ctx().request_repaint();
     }
 
+    /// « VLAN du schéma… », de l'adressage : il s'ouvre là où une plage s'écrit.
+    pub(super) fn open_vlans_to_note(&mut self, ui: &Ui) {
+        self.open_vlans(ui);
+        self.vlans.open_to_note(self.open.shown(), self.open.session());
+    }
+
     /// Le ferme. `by_key` : le clavier revient au lien qui l'a ouvert, ou au plan s'il n'est plus là.
     pub(super) fn close_vlans(&mut self, ui: &Ui, by_key: bool) {
         self.leave_vlans(ui.ctx());
@@ -39,9 +46,9 @@ impl App {
         self.vlans.close();
     }
 
-    /// Garde le nom qui s'y tape, et la déclaration nommée si elle est possible. `closes` : le panneau s'en va.
+    /// Garde ce qui s'y tape, et la déclaration nommée si elle est possible. `closes` : le panneau s'en va.
     pub(super) fn keep_vlans(&mut self, ctx: &Context, closes: bool) {
-        self.keep_vlan_name(ctx);
+        self.keep_vlan_card(ctx);
         let ask = self.vlans.leave_form(ctx, self.open.session().document(), closes);
         let Some(ask) = ask else { return };
         let number = match &ask {
@@ -57,9 +64,9 @@ impl App {
         }
     }
 
-    /// Garde le nom qui s'y tape.
-    pub(super) fn keep_vlan_name(&mut self, ctx: &Context) {
-        if let Some(ask) = self.vlans.leave(ctx) {
+    /// Garde le nom et les sous-réseaux qui s'y tapent.
+    pub(super) fn keep_vlan_card(&mut self, ctx: &Context) {
+        for ask in self.vlans.leave(ctx) {
             self.do_vlans(ask, ctx);
         }
     }
@@ -97,7 +104,9 @@ impl App {
         ctx.request_repaint();
         let document = self.session().document();
         let text = match &ask {
-            Ask::Name { work, name, .. } | Ask::Declare { work, name, .. } => {
+            Ask::Name { work, name, .. }
+            | Ask::Declare { work, name, .. }
+            | Ask::Subnets { work, text: name, .. } => {
                 if self.open.shown() != Some(*work) {
                     return self.lose_text(details::not_kept(name), name.clone());
                 }
@@ -114,6 +123,10 @@ impl App {
             Ask::Name { number, name, .. } => Command::SetVlan {
                 number: *number,
                 change: VlanChange::Name(name.clone()),
+            },
+            Ask::Subnets { number, text, .. } => Command::SetVlan {
+                number: *number,
+                change: details::subnets_change(text),
             },
             Ask::Color(number, color) => Command::SetVlan {
                 number: *number,
@@ -139,6 +152,15 @@ impl App {
         match self.session_mut().play(&command) {
             Ok(Some(_)) => self.after_vlan(&ask, &command),
             Ok(None) => {}
+            Err(refused) if let Ask::Subnets { number, stays, .. } = &ask => {
+                if *stays {
+                    let value = details::subnets(self.session().document(), *number).text;
+                    self.vlans
+                        .refuse(text, value, texts::refused(&refused).to_string());
+                } else {
+                    self.lose_text(details::not_kept(&text), text);
+                }
+            }
             Err(refused) => {
                 self.refuse(&refused, ctx);
                 if !text.is_empty() {
@@ -168,7 +190,12 @@ impl App {
                 let notice = details::vlan_removed(session.document(), line, session.version());
                 self.say(notice);
             }
-            Ask::Close { .. } | Ask::Follow(_) | Ask::Name { .. } | Ask::Color(..) | Ask::Lose(_) => {}
+            Ask::Close { .. }
+            | Ask::Follow(_)
+            | Ask::Name { .. }
+            | Ask::Subnets { .. }
+            | Ask::Color(..)
+            | Ask::Lose(_) => {}
         }
     }
 }

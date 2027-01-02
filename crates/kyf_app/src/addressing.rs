@@ -15,7 +15,6 @@
 //! Rien ne se compte adresse par adresse : une plage est deux nombres, ses adresses sont triées, et ses trous sont ce qui reste.
 
 use crate::addresses::{AddressBook, Unread, Written, addresses_of, read};
-use crate::exporting::mask::addresses_in;
 use crate::following::Known;
 use crate::review::relays;
 use kyf_model::{Document, Interface, ObjectId, PortNature, VlanId};
@@ -29,6 +28,7 @@ mod expected;
 mod lines;
 mod mentions;
 mod search;
+mod spans;
 mod subnet;
 pub mod texts;
 
@@ -260,9 +260,9 @@ fn unread(text: &str, source: Source, why: Unread) -> Uncounted {
         Unread::WrongPrefix { .. } => Reason::WrongMask,
         Unread::NotAnAddress => Reason::Words,
     };
-    let found = addresses_in(text).into_iter();
+    let found = spans::read_all(text).all.into_iter();
     Uncounted {
-        readable: found.flat_map(|(first, last)| [key(first), key(last)]).collect(),
+        readable: found.flat_map(|(first, last)| [first, last]).collect(),
         ..uncounted(text, None, source, reason)
     }
 }
@@ -390,6 +390,13 @@ impl Tree {
     /// La même, si elle y est celle d'une machine.
     fn giving(&self, key: Key) -> Option<usize> {
         self.smallest(key).filter(|rank| self.all[*rank].gives(key))
+    }
+
+    /// Vrai si la plus petite plage de l'une a aussi l'autre. Chacune dans la sienne, elles sont les deux bouts d'un lien, même si une
+    /// grande plage, 10.0.0.0/8, les contient toutes les deux.
+    fn has_both(&self, one: Key, other: Key) -> bool {
+        let reaches = |from: Key, to: Key| self.smallest(from).is_some_and(|rank| self.all[rank].has_key(to));
+        reaches(one, other) || reaches(other, one)
     }
 
     /// Celles qui contiennent cette plage, de la plus petite à la plus grande.
@@ -586,7 +593,7 @@ impl Addressing {
                 nested[*parent].push(tree.all[rank]);
             }
         }
-        let mentions = Mentions::new(document);
+        let mentions = Mentions::new(document, |first, last| tree.has_both(first, last));
         let contents: Vec<Arc<Content>> = nested
             .into_iter()
             .enumerate()
@@ -639,7 +646,8 @@ impl Addressing {
 
     /// Où cette adresse est écrite, hors d'un champ d'adresse qui se lit.
     pub fn mentioned(&self, address: IpAddr) -> Option<Mentioned> {
-        self.mentions.place(address)
+        let range = self.range_of(address).and_then(|rank| self.ranges.get(rank));
+        self.mentions.place(address, range.map(|range| range.subnet))
     }
 
     /// Une adresse libre à proposer à cet équipement, ou à ce port, et le rang de sa plage. Elle est de la même famille que celle qu'elle
@@ -760,7 +768,7 @@ fn content(
             clashes: clashes.remove(&address(own)).unwrap_or_default(),
         })
         .collect();
-    let (gaps, doubts) = mentions.split(gaps(subnet, &taken, &nested));
+    let (gaps, doubts) = mentions.split(subnet, gaps(subnet, &taken, &nested));
     let size = |(first, last): &Gap| (key(*last).1 - key(*first).1).saturating_add(1);
     Content {
         doubles: taken.iter().map(|one| one.clashes.len()).sum(),

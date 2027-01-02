@@ -113,6 +113,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Deux câbles ou plus entre les deux mêmes équipements se réunissent en agrégat, depuis le plan, le clic droit ou les ports. L'agrégat dit comment il se négocie : LACP actif, LACP passif, statique, ou « Non précisé » tant que personne ne l'a choisi. Un port qui change de VLAN en y entrant est annoncé.
 - L'onglet « Ports » montre les agrégats : leur nom et leurs ports se changent, et ils se défont.
 - « VLAN du schéma… » : déclarer, nommer, colorer et retirer les VLAN, depuis un câble ou un port. Ceux qu'un câble porte sans être déclarés y sont listés, et se déclarent d'un geste.
+- La fiche d'un VLAN a un champ « Sous-réseaux » : plusieurs, en IPv4 ou en IPv6, séparés par une virgule. Rien ne s'y corrige : un texte qui ne se lit pas, ou une plage qui en chevauche une autre, s'annonce dessous. Depuis un adressage vide, « VLAN du schéma… » mène à ce champ.
 - « Voir où il passe », dans « VLAN du schéma… », montre un VLAN sur le plan ; le menu des vues ouvre cette liste. Le VLAN voix y compte.
 - Un équipement a une description, un statut et une criticité, dans l'onglet « Général ». Le statut se voit sur le plan et dans la légende : prévu, en maintenance, hors service.
 - L'onglet « Inventaire » : fabricant, modèle, numéros de série et d'inventaire, emplacement, fin de garantie. Il propose les valeurs déjà écrites, et signale un numéro en double ou une garantie terminée.

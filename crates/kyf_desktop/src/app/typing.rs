@@ -63,7 +63,7 @@ impl App {
         if let Some(by) = self.properties.slides(ui, self.open.session(), left, free) {
             self.drawer.slide(by + self.drawer.slid().1, false);
         }
-        if let Some(lost) = lost {
+        for lost in lost {
             self.do_vlans(lost, ui.ctx());
         }
         typed
@@ -359,7 +359,7 @@ impl App {
         while let Some(typed) = self.properties.leave(ctx, usize::MAX) {
             self.write(typed, false, ctx);
         }
-        self.keep_vlan_name(ctx);
+        self.keep_vlan_card(ctx);
     }
 
     /// Écrit une saisie là où elle a commencé, ou nulle part. `stays` : refusée, elle reste dans son champ. Vrai si elle est écrite.

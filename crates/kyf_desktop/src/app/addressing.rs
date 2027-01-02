@@ -83,7 +83,7 @@ impl App {
                     self.say(texts::copied_table(&own));
                 }
             }
-            Ask::Vlans => self.open_vlans(ui),
+            Ask::Vlans => self.open_vlans_to_note(ui),
         }
     }
 

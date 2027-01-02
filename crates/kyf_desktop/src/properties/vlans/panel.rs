@@ -3,7 +3,7 @@
 //! Un schéma peut avoir des milliers de VLAN : seules les lignes qui se voient se dessinent et vont au lecteur d'écran, avec celle où
 //! s'arrête le clavier.
 
-use super::{Ask, Enter, Form, MOST_DIGITS, Naming, Place, Vlans, searches};
+use super::{Ask, Enter, Form, Line, MOST_DIGITS, Naming, Place, Vlans, searches};
 use crate::catalog::is_repeated;
 use crate::properties::cable::heading;
 use crate::properties::panel::{BODY_PAD, ROWS, See, UNDER_LABEL, is_step};
@@ -96,13 +96,11 @@ impl Vlans {
                 let is_closing = asks.iter().any(|ask| matches!(ask, Ask::Close { .. }));
                 self.keep_keyboard(ui, rect, is_closing);
             });
-        if self
-            .naming
-            .as_ref()
-            .is_some_and(|own| Some(own.number) != self.open)
-        {
+        let open = self.open;
+        for line in [Line::Name, Line::Subnets] {
             // Sa ligne s'est repliée : ce qui était tapé se garde.
-            asks.extend(self.naming.take().and_then(Naming::ask));
+            let left = self.slot(line).take_if(|own| Some(own.number) != open);
+            asks.extend(left.and_then(Naming::ask));
         }
         asks
     }
@@ -221,15 +219,8 @@ impl Vlans {
         if self.form.take_if(|form| form.is_empty()).is_some() {
             return;
         }
-        self.form.get_or_insert_with(|| Form {
-            work: see.work,
-            number: String::new(),
-            name: String::new(),
-            color: details::next_color(see.session.document()),
-            is_judged: false,
-            had_number: false,
-            is_told: false,
-        });
+        let document = see.session.document();
+        self.form.get_or_insert_with(|| Form::new(see.work, document));
         (self.enters, self.resets) = (Some(Enter::Number), true);
     }
 
@@ -465,7 +456,7 @@ impl Vlans {
         }
     }
 
-    /// Le VLAN déplié : son nom, sa couleur, où il est, et de quoi le voir sur le plan ou le retirer.
+    /// Le VLAN déplié : son nom, ses sous-réseaux, sa couleur, où il est, et de quoi le voir sur le plan ou le retirer.
     fn unfolded(&mut self, ui: &mut Ui, see: &See<'_>, line: &VlanLine, asks: &mut Vec<Ask>) {
         let (palette, changes) = (see.palette, see.session.changes());
         let (_, top) = ui.allocate_space(vec2(ui.available_width(), 6.0));
@@ -479,8 +470,13 @@ impl Vlans {
         let inner = &mut child;
         label(inner, palette, details::VLAN_NAME);
         inner.add_space(UNDER_LABEL);
-        self.name(inner, see, line, asks);
-        // Les sous-réseaux et la description viendront ici, quand le format les aura.
+        let place = self.place_of(see, line.number);
+        self.field(inner, see, (line.number, Line::Name), (&line.name, &[]), asks);
+        inner.add_space(ROWS);
+        label(inner, palette, details::SUBNETS);
+        inner.add_space(UNDER_LABEL);
+        let own = (&*place.subnets.text, &*place.subnets.notes);
+        self.field(inner, see, (line.number, Line::Subnets), own, asks);
         if changes {
             inner.add_space(ROWS);
             label(inner, palette, details::COLOR);
@@ -497,11 +493,11 @@ impl Vlans {
                 asks.push(Ask::Color(line.number, *color));
             }
         }
-        if let Some(place) = self.place_of(see, line.number) {
+        if let Some(place) = place.cables {
             inner.add_space(ROWS);
             Note::new(Tone::Plain, place).show(inner, palette);
         }
-        if let Some(parts) = self.place.as_ref().and_then(|(.., own)| own.voice.clone()) {
+        if let Some(parts) = place.voice {
             inner.add_space(5.0);
             let note = Note {
                 tone: Tone::Plain,
@@ -551,80 +547,151 @@ impl Vlans {
         ui.painter().hline(whole.x_range(), end - 0.5, edge);
     }
 
-    /// Où est ce VLAN. Le schéma ne se relit que s'il a changé.
-    fn place_of(&mut self, see: &See<'_>, number: VlanId) -> Option<String> {
+    /// Où est ce VLAN, et ses sous-réseaux. Le schéma ne se relit que s'il a changé.
+    fn place_of(&mut self, see: &See<'_>, number: VlanId) -> Place {
         let now = see.session.version();
-        let known = self.place.as_ref();
-        if known.is_none_or(|(own, version, _)| (*own, *version) != (number, now)) {
-            let place = Place {
-                cables: details::vlan_place(see.session.document(), number),
-                voice: details::voice_place(see.session.document(), number),
-            };
-            self.place = Some((number, now, place));
+        if let Some((.., place)) = self
+            .place
+            .as_ref()
+            .filter(|(own, version, _)| (*own, *version) == (number, now))
+        {
+            return place.clone();
         }
-        self.place.as_ref().and_then(|(.., place)| place.cables.clone())
+        let document = see.session.document();
+        let place = Place {
+            cables: details::vlan_place(document, number),
+            voice: details::voice_place(document, number),
+            subnets: details::subnets(document, number),
+        };
+        self.place = Some((number, now, place.clone()));
+        place
     }
 
-    /// Le nom, qui s'écrit par Entrée ou en quittant son champ.
-    fn name(&mut self, ui: &mut Ui, see: &See<'_>, line: &VlanLine, asks: &mut Vec<Ask>) {
+    /// Un champ de la fiche, qui s'écrit par Entrée ou en le quittant. `value` : ce que dit le schéma ; `notes` : ce qui en étonne.
+    fn field(
+        &mut self,
+        ui: &mut Ui,
+        see: &See<'_>,
+        (number, line): (VlanId, Line),
+        (value, notes): (&str, &[String]),
+        asks: &mut Vec<Ask>,
+    ) {
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), SMALL_HEIGHT));
-        let known = self.naming.take();
+        let known = self.slot(line).take();
         let mut naming = match known {
-            Some(own) if own.number == line.number && own.work == see.work => own,
+            Some(own) if own.number == number && own.work == see.work => own,
             // Une autre ligne s'est dépliée : ce qui était tapé dans la première se garde.
             other => {
                 asks.extend(other.and_then(Naming::ask));
                 Naming {
+                    line,
                     work: see.work,
-                    number: line.number,
-                    text: line.name.clone(),
-                    value: line.name.clone(),
+                    number,
+                    text: value.to_owned(),
+                    value: value.to_owned(),
                     had_keyboard: false,
+                    why: None,
+                    is_told: true,
                 }
             }
         };
-        if naming.value != line.name {
+        if naming.value != value {
             // Annulé ou rétabli : ce qui n'était pas touché suit le schéma.
-            if naming.text == naming.value {
-                naming.text.clone_from(&line.name);
+            if !naming.is_typed() {
+                value.clone_into(&mut naming.text);
             }
-            naming.value.clone_from(&line.name);
+            value.clone_into(&mut naming.value);
         }
         let id = naming.id();
         self.own.push(id);
-        let enters = self.enters == Some(Enter::Name(line.number)) && !ui.is_sizing_pass();
+        let enters = self.enters == Some(naming.enter()) && !ui.is_sizing_pass();
         if enters {
             self.enters = None;
             enter_field(ui, id, &naming.text, true);
         }
-        let spoken = format!("Nom du VLAN {}", line.number);
-        let field = Field::new(id, &spoken).most(MAX_SHORT_TEXT).arrives(enters);
+        let spoken = match line {
+            Line::Name => format!("Nom du VLAN {number}"),
+            Line::Subnets => format!("Sous-réseaux du VLAN {number}"),
+        };
+        let field = Field::new(id, &spoken)
+            .most(naming.most())
+            .wrong(naming.why.is_some())
+            .arrives(enters);
         if !see.session.changes() {
-            let response = field.read(ui, see.palette, rect, &line.name);
+            let response = field.read(ui, see.palette, rect, value);
             clip_node(ui, &response);
+            self.told(ui, see.palette, (id, rect), (None, notes), true);
+            // Le schéma vient de passer en lecture seule : ce qui se tapait se dit perdu.
+            asks.extend(naming.ask());
             return;
         }
         let has = ui.memory(|memory| memory.has_focus(id));
-        if has && naming.text == naming.value {
+        if has && !naming.is_typed() {
             // Rien n'est tapé : Ctrl+Z est pour le schéma.
             ui.input_mut(|input| input.events.retain(|event| !is_step(event)));
         }
         let goes = has && !enters && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+        naming.join_lines(ui.ctx());
         let response = field.show(ui, see.palette, rect, &mut naming.text);
         clip_node(ui, &response);
+        if response.changed() {
+            naming.why = None;
+        }
+        self.told(
+            ui,
+            see.palette,
+            (id, rect),
+            (naming.why.as_deref(), notes),
+            naming.is_told,
+        );
+        naming.is_told = true;
         let has = response.has_focus();
         let is_left = naming.had_keyboard && !has && !ui.input(|input| input.pointer.any_down());
         naming.had_keyboard = has || naming.had_keyboard && !is_left;
-        if (goes || is_left) && naming.text != naming.value {
-            asks.push(Ask::Name {
-                work: naming.work,
-                number: naming.number,
-                name: naming.text.clone(),
-            });
-            // Écrit, il revient du schéma tel qu'il y est gardé.
+        if (goes || is_left) && naming.is_typed() {
+            asks.push(naming.written(goes));
+            // Écrit, il revient du schéma tel qu'il y est gardé, et ce qui en étonne se montre à l'image suivante.
             naming.value.clone_from(&naming.text);
+            (naming.why, naming.is_told) = (None, !goes);
         }
-        self.naming = Some(naming);
+        *self.slot(line) = Some(naming);
+    }
+
+    /// Ce qu'il y a à dire d'un champ, dessous : pourquoi il est refusé, sinon ce qui étonne. `is_told` : on l'a déjà amené sous les yeux.
+    fn told(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        (id, rect): (Id, Rect),
+        (why, notes): (Option<&str>, &[String]),
+        is_told: bool,
+    ) {
+        let all: Vec<(Tone, &str)> = match why {
+            Some(why) => vec![(Tone::Alert, why)],
+            None => notes.iter().map(|note| (Tone::Warning, &**note)).collect(),
+        };
+        if why.is_some() {
+            let edge = Stroke::new(2.0, palette.alert);
+            ui.painter().rect_stroke(rect, 2, edge, StrokeKind::Inside);
+        }
+        let mut whole = rect;
+        for (rank, (tone, text)) in all.iter().enumerate() {
+            ui.add_space(if rank == 0 { 5.0 } else { 3.0 });
+            let note = Note::new(*tone, (*text).to_owned()).show(ui, palette);
+            whole = whole.union(note.rect);
+        }
+        if all.is_empty() {
+            return;
+        }
+        let said: Vec<&str> = all.iter().map(|(_, text)| *text).collect();
+        let said = said.join(" ");
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_description(said.clone());
+        });
+        if !is_told {
+            ui.scroll_to_rect(whole.expand2(vec2(0.0, 6.0)), None);
+            self.said = said;
+        }
     }
 
     /// Le numéro, le nom et la couleur d'un VLAN de plus, et le bouton qui le déclare.

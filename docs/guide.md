@@ -67,7 +67,7 @@ Une erreur ? `Ctrl+Z`. Pour se déplacer : la molette zoome, le bouton du milieu
 
 « Configuration » est grisé : il n'existe pas encore. Plusieurs équipements choisis se règlent ensemble.
 
-**VLAN.** Un port est en « Accès », « Trunk » ou « Hybride ». Les VLAN tagués s'écrivent `10,20,30-40`. Cochez plusieurs ports pour les régler d'un coup. Depuis un câble, « VLAN du schéma… » donne à chaque VLAN un nom et une couleur. Sur le plan, `T` veut dire tagué et `U` non tagué.
+**VLAN.** Un port est en « Accès », « Trunk » ou « Hybride ». Les VLAN tagués s'écrivent `10,20,30-40`. Cochez plusieurs ports pour les régler d'un coup. Depuis un câble, « VLAN du schéma… » donne à chaque VLAN un nom, des sous-réseaux et une couleur. Sur le plan, `T` veut dire tagué et `U` non tagué.
 
 **Agrégats.** Choisissez au moins deux câbles entre les deux mêmes équipements, puis clic droit, « Réunir en agrégat… ». Sa négociation se choisit : LACP actif, LACP passif ou statique.
 
@@ -79,11 +79,13 @@ Une erreur ? `Ctrl+Z`. Pour se déplacer : la molette zoome, le bouton du milieu
 
 « Adressage… » est dans la liste « Physique », en haut à droite, et dans l'onglet « Réseau ». Il lit les adresses de toutes les pages et les range par plage : passerelle, adresses prises et libres, prochaine libre, doublons, adresses hors de leur plage. Un clic sur une plage donne son détail. « Chercher une adresse, un nom » dit si une adresse est prise, et par qui.
 
-**D'où viennent les plages.** D'une adresse écrite avec son masque, comme `10.0.10.21/24`. La plage est alors « Pas déclarée ». Les plages rattachées à un VLAN viennent d'un schéma importé de kyfRev : cette version ne permet pas encore d'en écrire une.
+**D'où viennent les plages.** Du champ « Sous-réseaux » de chaque VLAN, dans « VLAN du schéma… » (liste « Physique »). On peut en écrire plusieurs, en IPv4 ou en IPv6, séparés par une virgule : `10.0.20.0/24, 2001:db8:20::/64`. Sinon, d'une adresse écrite avec son masque, comme `10.0.10.21/24` : la plage est alors « Pas déclarée ».
 
 **Prendre une adresse.** La « Prochaine libre » de chaque plage se copie. Dans l'onglet « Réseau », kyfTopo la propose aussi à un équipement dont l'adresse est en double, et « La donner à… » l'écrit. Si le VLAN a sa plage, il la propose de même quand l'adresse manque ou n'est pas dans la bonne. `Ctrl+Z` annule.
 
 **« Libre » veut dire libre sur ce schéma.** Une adresse donnée par DHCP, ou jamais notée, n'y est pas : vérifiez sur le réseau avant de la prendre. Une adresse écrite dans un nom, une description, une note, une zone ou une relation n'est pas proposée : elle est « À vérifier ».
+
+**Une suite écrite en clair compte en entier.** Avec « 10.0.10.100 à 150 réservées », aucune adresse de 100 à 150 n'est proposée. Un lien entre deux réseaux, comme « 10.0.10.1 - 192.168.1.1 », ne retient que ses deux bouts. Une formule que kyfTopo ne comprend pas ne retient que les adresses écrites : relisez la ligne « À vérifier ».
 
 « Copier le tableau » copie les plages pour un tableur. Pour une ligne par adresse prise, exportez en « Tableau (.csv) », contenu « Adressage ».
 
