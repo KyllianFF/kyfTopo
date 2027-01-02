@@ -365,9 +365,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let fields = fields.count();
             addresses = fields
                 + mask::free_texts(original)
-                    .filter(|(place, text)| {
-                        probe.has_address(text) || *place == Some(Place::NoteText) && mask::has_card(text)
-                    })
+                    .filter(|(_, text)| probe.has_address(text))
                     .count();
             // Une adresse qui sert de nom, elle, se voit sur le plan.
             let is_unseen = !original.labels().addresses || mask::has_unseen_address(original);
@@ -397,7 +395,14 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                 let has_images = original.notes().iter().any(|note| note.image.is_some());
                 (
                     bytes,
-                    texts::kept(is_masked, has_more, hides, has_images, whole.page_count()),
+                    texts::kept(
+                        is_masked,
+                        has_more,
+                        hides,
+                        has_images,
+                        !original.ignored().is_empty(),
+                        whole.page_count(),
+                    ),
                 )
             }
         }
@@ -410,17 +415,14 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let mut count = 0;
             for (place, text) in drawn.texts() {
                 let is_field = place == Place::DeviceAddress;
-                let has_card = place == Place::NoteText && mask::has_card(text);
-                count += usize::from(is_field || has_card || probe.has_address(text));
+                count += usize::from(is_field || probe.has_address(text));
                 if !text.trim().is_empty() {
                     places.insert(place);
                 }
                 let is_whole =
                     is_field && wish.hidden.addresses || place == Place::DeviceName && wish.hidden.names;
-                if place == Place::AreaName {
+                if matches!(place, Place::AreaName | Place::NoteText) {
                     mask.replacing(|own| own.text(text));
-                } else if place == Place::NoteText {
-                    mask.replacing(|own| own.note(text));
                 } else if !is_whole {
                     mask.text(text);
                 }

@@ -97,11 +97,6 @@ impl Print {
     }
 }
 
-/// Une règle d'une version plus récente, pour un export masqué : sans ce qui suit les deux-points, peut-être une empreinte.
-pub fn bare(rule: &str) -> &str {
-    rule.split_once(MARK).map_or(rule, |(name, _)| name)
-}
-
 /// Combien de points ce schéma ignore, sans les lignes dont un objet n'est plus là : rien ne les montre.
 pub fn standing(document: &Document) -> usize {
     let is_there = present(document);

@@ -3,7 +3,7 @@
 //! L'image part de la copie masquée, étiquettes replacées d'après leurs nouveaux textes. Ce que l'on en dit se compte sur les étiquettes
 //! qu'elle écrit vraiment.
 
-use super::mask::{self, Mask};
+use super::mask::Mask;
 use super::{Backdrop, Format, Unmade, Wish, going, texts};
 use crate::following::Passing;
 use crate::session::Session;
@@ -283,8 +283,8 @@ impl Told {
         for note in notes.filter(|note| written.notes.contains(note.id.as_str())) {
             going(stops)?;
             self.places.insert(Place::NoteText);
-            self.others += usize::from(probe.has_address(&note.text) || mask::has_card(&note.text));
-            mask.replacing(|own| own.note(&note.text));
+            self.others += usize::from(probe.has_address(&note.text));
+            mask.replacing(|own| own.text(&note.text));
         }
         // Un renvoi écrit l'équipement et la page où il mène : ils ne sont pas sur celle-ci.
         let leads = original.beyond().into_iter();

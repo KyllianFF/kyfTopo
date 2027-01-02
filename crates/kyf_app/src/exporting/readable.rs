@@ -1,11 +1,9 @@
 //! Ce que l'on note des objets, et qui se lit encore dans un fichier masqué. La phrase sous les cases ne nomme que ce que ce schéma a et que
 //! ce format écrit.
 
-use crate::review::ignored::is_known;
 use crate::texts::count;
 use kyf_model::{
-    Criticality, DeviceDetails, Document, Ignored, LinkDetails, Member, PortDetails, Property, Status,
-    VlanDetails,
+    Criticality, DeviceDetails, Document, LinkDetails, Member, PortDetails, Property, Status, VlanDetails,
 };
 use std::collections::BTreeSet;
 
@@ -117,12 +115,6 @@ impl Readable {
             } = vlan;
             own.add(Sort::Description, [description]);
             own.add(Sort::Other, [usage]);
-        }
-        for Ignored { rule, objects: _ } in document.ignored() {
-            // Celles de la revue sont des mots de kyfTopo : elles ne disent rien du réseau.
-            if !is_known(rule) {
-                own.add(Sort::Other, [rule]);
-            }
         }
         own
     }

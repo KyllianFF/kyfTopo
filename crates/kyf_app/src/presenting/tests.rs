@@ -386,6 +386,31 @@ fn ce_qui_arrive_dit_s_il_faut_cadrer() {
     assert_eq!(next(&mut deck), (false, true));
     deck.mask(false);
     assert_eq!(next(&mut deck), (false, false));
+    // La même page, passée en premier, n'en est pas une autre.
+    let whole = document("198.51.100.8");
+    let mut pages = whole.pages().to_vec();
+    pages.swap(0, 1);
+    let (devices, links) = (whole.devices().to_vec(), whole.links().to_vec());
+    let moved = Document::paged("Essai", pages.clone(), devices.clone(), links.clone()).unwrap();
+    deck.follow(&opened(moved));
+    assert_eq!(next(&mut deck), (false, true));
+    assert_eq!(deck.page(), 0);
+    // Celle que l'on voyait n'existe plus : celle qui prend sa place en est une autre, même à son rang.
+    pages[0].id = id("p9");
+    let move_to = |own: &ObjectId| if *own == id("p2") { id("p9") } else { own.clone() };
+    let mut devices = devices;
+    for device in &mut devices {
+        device.page = device.page.as_ref().map(move_to);
+        for place in &mut device.elsewhere {
+            place.page = move_to(&place.page);
+        }
+    }
+    let mut links = links;
+    for link in &mut links {
+        link.page = link.page.as_ref().map(move_to);
+    }
+    deck.follow(&opened(Document::paged("Essai", pages, devices, links).unwrap()));
+    assert_eq!(next(&mut deck), (true, true));
 }
 
 /// Un calcul qui échoue laisse ce que l'on voit, et le dit : le bouton ne ment pas.

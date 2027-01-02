@@ -75,6 +75,9 @@ pub enum Stop {
     /// seconde installation n'est pas faite. Le rebrancher ; ou retirer ce dossier ([`crate::Engine::location`]) : ses raccourcis et son
     /// entrée partent, ses fichiers restent sur ce disque, et l'on peut réinstaller ailleurs.
     Away,
+    /// kyfTopo est installé dans un dossier qui ne convient plus : un autre compte peut maintenant y changer le programme. Rien n'a changé.
+    /// Choisir un autre dossier n'y fait rien : il faut retirer celui-là ([`crate::Engine::location`]), puis réinstaller.
+    Unfit(Refusal),
     /// kyfTopo n'est pas installé ici.
     NotInstalled,
     /// Pour tous les comptes : pas encore.

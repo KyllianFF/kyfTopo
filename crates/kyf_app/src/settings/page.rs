@@ -368,13 +368,18 @@ pub fn row_of(change: &Change) -> Option<Row> {
     })
 }
 
-/// Le même, au lancement.
-pub fn lost_notice() -> Phrase {
+/// Le même, au lancement. `is_all` : les autres réglages aussi sont perdus.
+pub fn lost_notice(is_all: bool) -> Phrase {
+    let text = if is_all {
+        "Vos réglages n'ont pas pu être relus\u{a0}: ceux de départ les remplacent, et tout est masqué à l'export, tant que vous \
+         n'avez pas choisi."
+    } else {
+        "Le réglage «\u{a0}Masqué d'office à l'export\u{a0}» n'a pas pu être relu\u{a0}: tout est masqué, tant que vous \
+         n'avez pas choisi."
+    };
     Phrase {
         name: None,
-        text: "Le réglage «\u{a0}Masqué d'office à l'export\u{a0}» n'a pas pu être relu\u{a0}: tout est masqué, tant que vous \
-               n'avez pas choisi."
-            .to_owned(),
+        text: text.to_owned(),
         button: None,
     }
 }

@@ -157,6 +157,14 @@ pub enum Glyph {
     Copy,
     /// Une liste de signes : la légende.
     List,
+    /// On attend.
+    Clock,
+    /// Une fenêtre ouverte, à l'écran.
+    Screen,
+    /// Un échec.
+    Alert,
+    /// Tout est revenu comme avant.
+    Reset,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -390,6 +398,24 @@ impl Glyph {
                 painter.add(Shape::closed_line(points.map(at).to_vec(), stroke));
                 line(&[(12.0, 10.0), (12.0, 14.5)]);
                 painter.circle_filled(at((12.0, 17.5)), 1.1 * scale.max(0.6), color);
+            }
+            Self::Clock => {
+                ring(12.0, 12.0, 9.0);
+                line(&[(12.0, 7.0), (12.0, 12.0), (15.5, 14.0)]);
+            }
+            Self::Screen => {
+                boxes(&[(2.5, 4.0, 19.0, 13.0)]);
+                line(&[(12.0, 17.0), (12.0, 21.0)]);
+                line(&[(8.0, 21.0), (16.0, 21.0)]);
+            }
+            Self::Alert => {
+                ring(12.0, 12.0, 9.0);
+                line(&[(12.0, 7.0), (12.0, 12.5)]);
+                painter.circle_filled(at((12.0, 16.0)), 1.1 * scale.max(0.6), color);
+            }
+            Self::Reset => {
+                trace(&mut arc(12.0, 12.0, 9.0, 180.0, -137.0).chain([(3.0, 8.0)]));
+                line(&[(3.0, 3.0), (3.0, 8.0), (8.0, 8.0)]);
             }
             Self::Lock => {
                 let place = Rect::from_min_max(at((4.5, 11.0)), at((19.5, 21.0)));

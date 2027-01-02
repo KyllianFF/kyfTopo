@@ -41,6 +41,8 @@ pub const SEE: &str = "Voir";
 pub const SEE_ALL: &str = "Les voir sur le plan";
 /// Quitter le plan.
 pub const GO_BACK: &str = "Revenir au compte rendu";
+/// Le plan que l'on regarde, pour un lecteur d'écran.
+pub const PLAN: &str = "Plan importé";
 /// D'un objet à l'autre.
 pub const AROUND: [&str; 2] = ["Précédent", "Suivant"];
 /// Le bouton qui coche toutes les pages.

@@ -1,6 +1,6 @@
 AVIS DE LICENCE
 
-kyfTopo est sous licence MIT : voir le fichier LICENSE. Son programme pour Windows contient aussi ce qui suit, chaque partie sous sa
+kyfTopo est sous licence MIT : voir le fichier LICENSE. Ses programmes pour Windows contiennent aussi ce qui suit, chaque partie sous sa
 propre licence. Quand plusieurs licences sont au choix, celle qui est retenue vient d'abord.
 
 Ce fichier est écrit par « cargo xtask licences ». Ne pas le corriger à la main.
