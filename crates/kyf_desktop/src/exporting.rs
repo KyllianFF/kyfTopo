@@ -27,6 +27,8 @@ use kyf_app::session::Insets;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+mod choice;
+mod fold;
 mod grid;
 mod paper;
 
@@ -121,8 +123,11 @@ struct Place {
     listed: f32,
     /// Jusqu'où elle peut descendre.
     lowest: f32,
-    /// La hauteur gardée en bas pour dire ce qui reste lisible, case cochée ou non : la cocher ne pousse rien.
+    /// La hauteur de la phrase sur ce qui reste lisible : en bas, toujours en vue, si une case est cochée ; sinon un vide après la
+    /// dernière case, qui défile avec elle. La cocher ne pousse donc rien.
     foot: f32,
+    /// L'avertissement du format montre tout.
+    fold: fold::Fold,
     /// La liste vient de s'ouvrir : le clavier y va. Ou de se refermer : il revient au bouton.
     calls: bool,
 }
@@ -400,6 +405,7 @@ impl Exporting {
             open,
             imported: self.imported.clone(),
             replaces: !is_added,
+            is_always_new: made.wish.format.is_always_new(),
             secrecy: *secrecy,
             in_clear: false,
         };
@@ -436,7 +442,7 @@ impl Exporting {
         ctx.request_repaint();
     }
 
-    /// Ce qui est demandé. Le fond n'est qu'à une image, les feuilles qu'à un PDF, et le VLAN suivi qu'à eux deux : les changer ne refait pas les autres formats.
+    /// Ce qui est demandé. Le fond n'est qu'à une image, les pages qu'à un PDF et à un dessin, et le VLAN suivi qu'à une image et à un PDF : les changer ne refait pas les autres formats.
     fn asked(&self) -> Wish {
         let own = &self.wish;
         let mut asked = Wish::new(own.format, own.hidden);
@@ -445,12 +451,14 @@ impl Exporting {
         }
         if own.format == Format::Pdf {
             asked.sheets = own.sheets.clone();
+        } else if own.format.has_pages() {
+            asked.sheets.apart = own.sheets.apart.clone();
         }
         if own.format.is_picture() || own.format == Format::Pdf {
             asked.following = own.following;
         }
         // Les autres n'ont pas ce champ, donc pas de case : un numéro cité dans un texte y suit les noms et les adresses.
-        if matches!(own.format, Format::Kyftopo | Format::Csv) {
+        if matches!(own.format, Format::Kyftopo | Format::KyfRev | Format::Csv) {
             asked.hides_numbers = own.hides_numbers;
         }
         asked
@@ -686,15 +694,23 @@ impl Exporting {
         })
     }
 
-    /// La place que laisse, au-dessus d'elle, la phrase sur ce qui n'est pas masqué : voir [`Self::stays`].
-    fn above_stays(&mut self, ui: &Ui, place: Rect) -> Rect {
-        let Some(Ok(made)) = &self.made else { return place };
-        if !made.wish.hides() && made.addresses + made.names + made.numbers == 0 {
-            return place;
+    /// La place que laisse, au-dessus d'elle, la phrase sur ce qui n'est pas masqué : voir [`Self::stays`]. Puis le vide à laisser après
+    /// la dernière case, tant que la phrase n'est pas là.
+    fn above_stays(&mut self, ui: &Ui, place: Rect) -> (Rect, f32) {
+        let Some(Ok(made)) = &self.made else {
+            return (place, 0.0);
+        };
+        let hides = made.wish.hides();
+        if !hides && made.addresses + made.names + made.numbers == 0 {
+            return (place, 0.0);
         }
         let height = lines(ui, &made.stays, place.width());
         self.place.foot = self.place.foot.max(height + STAYS);
-        place.with_max_y(place.bottom() - self.place.foot)
+        if hides {
+            (place.with_max_y(place.bottom() - self.place.foot), 0.0)
+        } else {
+            (place, self.place.foot)
+        }
     }
 
     /// Dès qu'une case est cochée, ce qui n'est pas masqué : juste sous les cases, et toujours en vue. `above` : la place au-dessus.
@@ -733,7 +749,7 @@ impl Exporting {
         before: impl FnOnce(&mut Self, &mut Ui),
     ) {
         let whole = place.size();
-        let place = self.above_stays(ui, place);
+        let (place, spare) = self.above_stays(ui, place);
         let mut notice = 0.0;
         if let Some(Ok(made)) = &self.made
             && !made.left.is_empty()
@@ -754,6 +770,8 @@ impl Exporting {
             if self.shows(Format::Pdf) {
                 self.sheets(ui, palette, preview);
             } else {
+                // Ce que l'on choisit passe avant ce qui en découle.
+                self.drawn_pages(ui, palette);
                 self.changes(ui, palette);
                 if self.shows(Format::Csv) {
                     self.table(ui, palette, preview);
@@ -762,7 +780,7 @@ impl Exporting {
                 }
                 self.backdrop(ui, palette);
             }
-            self.values(ui, palette, place.top());
+            self.values(ui, palette, place.top(), spare);
             let is_made = matches!(self.made, Some(Ok(_)));
             if is_made && self.place.preview.is_none_or(|(_, own)| own != whole) {
                 let room = under.height() - (ui.min_rect().height() - preview);
@@ -950,7 +968,7 @@ impl Exporting {
     fn changes(&mut self, ui: &mut Ui, palette: &Palette) {
         match &self.made {
             Some(Ok(made)) => {
-                told(ui, palette, made, made.warns);
+                fold::told(ui, palette, made, made.warns, &mut self.place.fold);
             }
             Some(Err(why)) => framed(ui, palette, &texts::unmade(why), &[], true),
             // Rien ne bouge pendant la première préparation : elle ne dure qu'un instant.
@@ -1039,6 +1057,7 @@ impl Exporting {
         }
         let whole = ui.available_width();
         let mut made = self.made.as_mut().and_then(|made| made.as_mut().ok());
+        let page = made.as_ref().and_then(|made| made.page);
         let mut is_part = false;
         if let Some(made) = &mut made {
             let session = &mut made.session;
@@ -1066,12 +1085,7 @@ impl Exporting {
             let all = session.scene().on_screen(&view);
             is_part = all.is_some_and(|all| all.width() > wanted.x || all.height() > wanted.y);
         }
-        title(
-            ui,
-            palette,
-            texts::PREVIEW,
-            if is_part { texts::PART } else { "" },
-        );
+        title(ui, palette, texts::PREVIEW, &texts::shown_page(page, is_part));
         let (rect, plan, by) = stage(ui, height, is_part);
         if ui.is_rect_visible(rect)
             && let Some(made) = made
@@ -1085,8 +1099,8 @@ impl Exporting {
     }
 
     /// Ce que le fichier montre, et ce qui s'y masque.
-    /// `top` : le haut de la partie droite.
-    fn values(&mut self, ui: &mut Ui, palette: &Palette, top: f32) {
+    /// `top` : le haut de la partie droite. `spare` : le vide à laisser dessous.
+    fn values(&mut self, ui: &mut Ui, palette: &Palette, top: f32, spare: f32) {
         let Some(Ok(made)) = &self.made else { return };
         title(ui, palette, texts::shows(made.wish.format), "");
         let mut wish = self.wish.clone();
@@ -1117,14 +1131,19 @@ impl Exporting {
                 self.place.rows[rank] = line.rect.top() - top;
                 // Une case que la souris touche se voit déjà, et une case tenue à sa place ne défile pas d'elle-même.
                 let by_mouse = ui.input(|input| input.pointer.any_down() || input.pointer.any_released());
-                if self.place.held.is_none() && !by_mouse {
-                    into_view(&line);
+                if self.place.held.is_none() && !by_mouse && line.gained_focus() {
+                    // Avec la place de la phrase : elle viendra dessous, sans la pousser.
+                    ui.scroll_to_rect(line.rect.with_max_y(line.rect.bottom() + spare), None);
                 }
                 if line.clicked() {
                     *is_hidden = !*is_hidden;
                     self.place.ticked = Some(rank);
                     pressed = Some(rank);
                 }
+            }
+            if spare > 0.0 {
+                // `add_space` n'agrandirait pas ce qui défile.
+                ui.allocate_exact_size(vec2(1.0, spare), Sense::hover());
             }
         });
         if is_empty {
@@ -1467,21 +1486,6 @@ fn framed(ui: &mut Ui, palette: &Palette, heading: &str, lines: &[String], warns
     let indent = if warns { WARNED } else { 0.0 };
     framed_with(ui, palette, heading, warns, |ui| {
         dotted(ui, palette, lines, indent)
-    });
-}
-
-/// Ce qui change dans ce format, puis ce qu'il ne porte pas. `warns` : avec le triangle.
-fn told(ui: &mut Ui, palette: &Palette, made: &Made, warns: bool) {
-    let indent = if warns { WARNED } else { 0.0 };
-    framed_with(ui, palette, texts::change(made.wish.format), warns, |ui| {
-        dotted(ui, palette, &made.changes, indent);
-        if let Some(lacks) = &made.lacks {
-            let node = dot(ui, palette, (&lacks.line, &lacks.whole), indent);
-            // La liste entière, au survol ; le lecteur d'écran la lit toujours.
-            if lacks.line != lacks.whole {
-                node.on_hover_text(&lacks.whole);
-            }
-        }
     });
 }
 

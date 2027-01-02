@@ -16,8 +16,9 @@ use hints::Hints;
 use inside::Inside;
 use kyf_exchange::to_drawio::Place;
 use kyf_model::{
-    Aggregate, Device, Document, End, Ignored, Interface, Link, MAX_KIND, MAX_LONG_DETAIL, MAX_NAME,
-    MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_TITLE, ModelError, ObjectId, Page, PortVlans, Vlan, one_line, shorten,
+    Aggregate, Area, Device, Document, End, Ignored, Interface, Link, MAX_KIND, MAX_LONG_DETAIL, MAX_NAME,
+    MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_TITLE, ModelError, Note, ObjectId, Page, PortVlans, Relation, Vlan,
+    one_line, shorten,
 };
 use lists::{is_listed, lists};
 use serials::Serials;
@@ -972,6 +973,28 @@ struct About {
     title: String,
     description: String,
     ignored: Vec<Ignored>,
+}
+
+/// Le même schéma, avec ces pages et ces objets : voir [`super::apart`].
+pub(super) fn rebuilt(
+    document: &Document,
+    pages: Vec<Page>,
+    objects: (Vec<Device>, Vec<Link>),
+    groups: Vec<Aggregate>,
+    vlans: Vec<Vlan>,
+    (areas, notes, relations): (Vec<Area>, Vec<Note>, Vec<Relation>),
+) -> Result<Document, ModelError> {
+    let about = About {
+        title: document.title().to_owned(),
+        description: document.description().to_owned(),
+        ignored: document.ignored().to_vec(),
+    };
+    let drawn = Drawn {
+        areas,
+        notes,
+        relations,
+    };
+    made(document, about, pages, objects, groups, vlans, drawn)
 }
 
 /// Le même schéma, avec ces objets.

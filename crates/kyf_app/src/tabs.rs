@@ -30,6 +30,7 @@ use crate::plan::Version;
 use crate::session::Session;
 use crate::settings::NewLook;
 use kyf_edit::MAX_WEIGHT;
+use kyf_format::Access;
 use kyf_model::{Cabling, Document};
 use kyf_storage::{Cause, Erased, Fingerprint, Secrecy, Step, StorageError, Weight, safe_stem};
 use std::collections::{HashSet, VecDeque};
@@ -209,6 +210,8 @@ pub enum Notice {
     ClosedUnsaved(String, Failure),
     /// Le fichier s'ouvre, mais un onglet fermé garde un travail qui n'y est pas : [`Tabs::reopen`] le rend.
     Waiting(String),
+    /// Le fichier qui s'ouvre a des réglages que cette version ne montre pas. Dit une fois par ouverture ; rien ne l'attend.
+    Unshown,
     /// Revenu, sans fichier.
     Back(String),
     /// Un dessin d'un autre programme est devenu ce schéma.
@@ -1365,8 +1368,13 @@ impl Tabs {
                 keeping.show_file(session.saving());
                 let place = keeping.path().map(Path::to_owned);
                 let print = keeping.known().map(ToOwned::to_owned);
+                // En lecture seule à cause de ce qu'il contient, son bandeau le dit déjà.
+                let has_unshown = session.has_unshown() && *session.access() == Access::Write;
                 self.add_tab(Tab::new(session, keeping));
                 self.announce(work, place.as_deref());
+                if has_unshown {
+                    self.say(work, Notice::Unshown);
+                }
                 // D'abord dans la liste : c'est là que l'autre ligne lui laisse son épingle.
                 self.follow(work, now);
                 if let (Some(home::From::Sought(id)), Some(place)) = (from, &place) {

@@ -134,11 +134,18 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - En présentant, les listes de VLAN et de ports ne sont plus effacées à tort.
 - Un numéro de série de quatre chiffres ne remplace plus un débit ; l'export signale qu'il reste lisible.
 - Une adresse MAC coupée par un retour à la ligne, ou aux séparateurs mêlés, se masque aussi. Un morceau resté lisible s'annonce.
+- En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
+- **Revue.** « Ignorer » met de côté un point accepté ; « Rétablir » le ramène. Il revient seul si ce qu'il signale change.
+- La Revue signale un agrégat dont les deux bouts ne s'accordent pas.
+- VLAN voix : sur un port, sur plusieurs à la fois, ou sur un câble.
+- À l'ouverture, kyfTopo dit si le fichier contient des réglages qu'il ne montre pas encore. Ils sont gardés.
 - Importer un fichier de plusieurs pages donne un seul schéma avec toutes ses pages, depuis kyfRev, draw.io ou Visio. On choisit celles que l'on garde.
 - Un schéma repris de kyfRev garde les équipements présents sur plusieurs pages, les câbles d'une page à une autre, ses zones, ses notes et son inventaire. Les zones et les notes ne se voient pas encore.
 - Une page illisible n'arrête plus l'import : le compte rendu la nomme, et les autres arrivent.
 - Les relations d'un schéma de kyfRev sont comptées et restent dans son fichier d'origine.
 - Une adresse IP ou MAC coupée par un retour à la ligne se masque aussi, et le texte garde ses lignes.
+- Exporter plusieurs pages d'un coup vers draw.io et Visio : vous cochez les pages, et les renvois d'une page à l'autre restent des liens.
+- Exporter vers kyfRev (.json), toujours dans un nouveau fichier. Ce que kyfRev ne sait pas garder est dit avant.
 
 ### Corrigé
 

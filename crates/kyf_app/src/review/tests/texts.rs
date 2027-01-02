@@ -6,12 +6,14 @@ use kyf_model::{Document, Interface};
 fn bare(outages: Outages) -> Review {
     Review {
         findings: Vec::new(),
+        ignored: Vec::new(),
+        unsaid: Vec::new(),
         outages,
         is_part: false,
     }
 }
 
-/// « Trois choses » quand les pannes sont vues, deux sinon, et l'explication avec.
+/// « Quatre choses » quand les pannes sont vues, trois sinon, et l'explication avec.
 #[test]
 fn une_liste_vide_dit_ce_qui_est_verifie() {
     for outages in [
@@ -22,7 +24,7 @@ fn une_liste_vide_dit_ce_qui_est_verifie() {
     ] {
         let (start, all) = checks(outages);
         let is_whole = outages == Outages::Checked;
-        let (count, word) = if is_whole { (3, "trois") } else { (2, "deux") };
+        let (count, word) = if is_whole { (4, "quatre") } else { (3, "trois") };
         assert_eq!(all.len(), count);
         assert_eq!(start, format!("kyfTopo vérifie {word} choses :"));
         assert!(all[count - 1].ends_with('.') && all[..count - 1].iter().all(|one| one.ends_with(';')));
@@ -40,6 +42,19 @@ fn une_liste_vide_dit_ce_qui_est_verifie() {
         assert!(!why.contains("Ajoutez"), "{why}");
         assert_eq!(why.contains("pas sur cette page"), outages == Outages::NoInternet);
     }
+}
+
+/// Un seul conseil, quel que soit le nombre d'agrégats, et jamais rien quand tout est dit.
+#[test]
+fn une_negociation_absente_n_est_qu_un_conseil() {
+    assert_eq!(unsaid(0), None);
+    assert_eq!(
+        unsaid(1).as_deref(),
+        Some(
+            "Négociation non précisée sur 1 agrégat : pour le vérifier aussi, choisissez-la dans « Agrégats »."
+        )
+    );
+    assert!(unsaid(4).unwrap().contains("sur 4 agrégats : pour les vérifier"));
 }
 
 #[test]
@@ -79,9 +94,9 @@ fn une_autre_page_se_dit() {
         assert_eq!(review.outages, outages);
         assert_eq!(review.is_part, internet || switch);
         let ends = if review.is_part {
-            "d'un câble, sur cette page."
+            "qui ne s'accordent pas, sur cette page."
         } else {
-            "d'un câble."
+            "qui ne s'accordent pas."
         };
         assert!(foot(&review).ends_with(ends));
     }

@@ -11,7 +11,7 @@ const DATE: &str = "Date";
 const TODAY: Duration = Duration::from_secs(1_798_804_800);
 
 /// Le siège, puis des pages de tant d'équipements.
-fn book(pages: &[(&str, usize)]) -> Document {
+pub(super) fn book(pages: &[(&str, usize)]) -> Document {
     let siege = samples::siege().unwrap();
     let names = ["Vue d'ensemble"]
         .into_iter()
@@ -57,7 +57,7 @@ fn book(pages: &[(&str, usize)]) -> Document {
         .with_labels(siege.labels())
 }
 
-const FOUR: [(&str, usize); 3] = [("Salle serveurs", 3), ("Étage 1", 3), ("Étage 2", 6)];
+pub(super) const FOUR: [(&str, usize); 3] = [("Salle serveurs", 3), ("Étage 1", 3), ("Étage 2", 6)];
 
 /// Ouvre la fenêtre sur ce schéma, dans ce format.
 fn open(builder: HarnessBuilder<App>, pages: &[(&str, usize)], card: &str) -> Bench {

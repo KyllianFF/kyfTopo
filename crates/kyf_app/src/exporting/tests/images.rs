@@ -531,7 +531,7 @@ fn une_etiquette_sans_place_se_dit() {
         (1, "1 étiquette sans place sur le plan n'y est pas"),
         (12, "12 étiquettes sans place sur le plan n'y sont pas"),
     ] {
-        assert_eq!(texts::pictured(None, true, waiting, 0)[1], wanted);
+        assert_eq!(texts::pictured(None, true, waiting, 0)[0], wanted);
     }
     assert_eq!(texts::pictured(None, true, 0, 0).len(), 1);
 }

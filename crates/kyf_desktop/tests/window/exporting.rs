@@ -18,8 +18,10 @@ const PNG: &str = "Image PNG. Pour un message ou un document.";
 const PDF: &str = "PDF. Une page par feuille. À imprimer, à archiver.";
 pub(super) const CSV: &str = "Tableau (.csv). Les équipements, pour un tableur.";
 const KYFTOPO: &str = "kyfTopo (.kyftopo). Tout, pour le rouvrir ici.";
+const KYFREV: &str = "kyfRev (.json). Pour le rouvrir dans kyfRev.";
 const REVEAL: &str = "Ouvrir le dossier";
 
+mod export_pages;
 mod export_sheets;
 pub(super) use export_sheets::inventory;
 
@@ -128,7 +130,7 @@ fn exporter_au_clavier_sans_rien_changer_au_schema() {
     ready(&mut bench);
     assert_eq!(focused(&bench.window).as_deref(), Some(KYFTOPO));
     // Bas passe au format suivant, et s'arrête au dernier.
-    for wanted in [DRAWIO, VISIO, SVG, PNG, PDF, CSV, CSV] {
+    for wanted in [KYFREV, DRAWIO, VISIO, SVG, PNG, PDF, CSV, CSV] {
         bench.key(Modifiers::NONE, Key::ArrowDown);
         bench.window.run();
         assert_eq!(focused(&bench.window).as_deref(), Some(wanted));
@@ -517,9 +519,9 @@ fn les_details_qui_restent_lisibles_se_nomment() {
 #[test]
 fn rien_ne_defile_tant_que_tout_tient() {
     for (size, cards) in [
-        ([1280.0, 800.0], &[KYFTOPO, DRAWIO, VISIO, SVG, PNG][..]),
+        ([1280.0, 800.0], &[KYFTOPO, KYFREV, DRAWIO, VISIO, SVG, PNG][..]),
         ([713.0, 640.0], &[KYFTOPO][..]),
-        ([3440.0, 1440.0], &[KYFTOPO, DRAWIO, VISIO, SVG, PNG][..]),
+        ([3440.0, 1440.0], &[KYFTOPO, KYFREV, DRAWIO, VISIO, SVG, PNG][..]),
     ] {
         for (card, format) in cards.iter().zip(Format::ALL) {
             let mut bench = siege(builder(Theme::Light, size, 1.0));
@@ -884,6 +886,7 @@ fn under(window: &Window, at: egui::Pos2) -> Option<(Role, String)> {
 fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
     for (card, name) in [
         (KYFTOPO, "Plan.kyftopo"),
+        (KYFREV, "Plan.json"),
         (DRAWIO, "Plan.drawio"),
         (VISIO, "Plan.vsdx"),
         (SVG, "Plan.svg"),
@@ -945,7 +948,7 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
                     KYFTOPO => assert_eq!(read(&to), document),
                     PNG => assert!(bytes.starts_with(b"\x89PNG") && bytes.len() > 5000, "{what}"),
                     PDF => assert!(bytes.starts_with(b"%PDF-1.7") && bytes.len() > 5000, "{what}"),
-                    DRAWIO | SVG | CSV => {
+                    KYFREV | DRAWIO | SVG | CSV => {
                         let text = String::from_utf8(bytes).unwrap();
                         assert_eq!(text.contains("SW-Core"), !is_masked, "{what}");
                         assert_eq!(text.contains("10.0.99.1"), !is_masked, "{what}");
@@ -1134,11 +1137,12 @@ fn la_fenetre_tient_a_toutes_les_tailles() {
         [3440.0, 1440.0],
     ]
     .into_iter()
-    .flat_map(|size| [VISIO, SVG, PNG, PDF, CSV].map(|card| (size, card)))
+    .flat_map(|size| [KYFREV, VISIO, SVG, PNG, PDF, CSV].map(|card| (size, card)))
     {
         let mut bench = siege(builder(Theme::Dark, size, 1.0));
         begin(&mut bench);
         let (name, title) = match card {
+            KYFREV => ("kyfRev (.json)", "Dans kyfRev, ceci change\u{a0}:"),
             VISIO => ("Visio (.vsdx)", "Dans Visio, ceci change\u{a0}:"),
             SVG => ("Image SVG", "Dans cette image\u{a0}:"),
             PDF => ("PDF", "Ce fichier montre"),

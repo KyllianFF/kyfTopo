@@ -7,6 +7,7 @@
 
 use kyf_format::{Access, NotYet, Opened};
 use kyf_model::Document;
+use std::sync::Arc;
 
 /// Ce fichier, en lecture seule s'il a des relations.
 pub fn only_shown(mut opened: Opened) -> Opened {
@@ -24,12 +25,16 @@ pub fn unseen(document: &Document) -> Option<String> {
     has.then(|| "Les relations entre équipements ne se montrent pas.".to_owned())
 }
 
-/// Ce qui manque à un dessin de cette page.
-pub fn left_out(document: &Document) -> Option<String> {
+/// Ce qui manque à un dessin de ces pages.
+pub fn left_out(pages: &[Arc<Document>]) -> Option<String> {
+    let has = |has: fn(&Document) -> bool| pages.iter().any(|page| has(page));
     let all = [
-        (!document.areas().is_empty(), "zones"),
-        (!document.notes().is_empty(), "notes"),
-        (!document.relations().is_empty(), "relations entre équipements"),
+        (has(|page| !page.areas().is_empty()), "zones"),
+        (has(|page| !page.notes().is_empty()), "notes"),
+        (
+            has(|page| !page.relations().is_empty()),
+            "relations entre équipements",
+        ),
     ];
     let all: Vec<&str> = all
         .iter()
