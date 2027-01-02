@@ -6,7 +6,7 @@ Je corrige la dernière version publiée et la branche `main`, pas les versions 
 
 ## Principes
 
-- **Vos fichiers d'abord.** Une écriture interrompue ne détruit jamais la version précédente. Supprimer un schéma passe par la Corbeille de Windows.
+- **Vos fichiers d'abord.** Une écriture interrompue ne détruit jamais la version précédente. Supprimer un schéma passe par la Corbeille de Windows, sauf « Supprimer pour de bon… », qui pose d'abord la question.
 - **Un fichier reçu n'est pas de confiance.** Taille, profondeur et nombre d'objets sont bornés ; rien n'est exécuté, rien n'est cherché sur le réseau.
 - **Aucune connexion.** L'application n'a ni code réseau, ni mise à jour automatique, ni mesure d'usage.
 - **Pas de droits inutiles.** L'installation se fait pour votre compte, sans mot de passe administrateur.

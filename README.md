@@ -12,7 +12,7 @@ Un éditeur de schémas réseau pour Windows, écrit en Rust et libre. Il foncti
 - **Adresser** : les plages du schéma, les adresses prises, et la prochaine libre sur ce schéma.
 - **Ranger** : aligner, redresser, ou placer chaque équipement selon son rôle, avec un aperçu avant de garder.
 - **Vérifier** : adresses en double, VLAN différents aux deux bouts d'un câble, agrégats qui ne s'accordent pas, points uniques de panne.
-- **Montrer** : en plein écran, en image ou en PDF, avec ou sans les noms et les adresses.
+- **Montrer** : en plein écran, avec ou sans les adresses ; en image ou en PDF, avec ou sans les noms et les adresses.
 
 ## Installer
 

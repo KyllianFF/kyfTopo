@@ -65,7 +65,7 @@ Une erreur ? `Ctrl+Z`. Pour se déplacer : la molette zoome, le bouton du milieu
 | Réseau | l'adresse de gestion, celles des ports, et la prochaine libre |
 | Inventaire | fabricant, modèle, numéros, emplacement, fin de garantie |
 
-« Configuration » est grisé : il n'existe pas encore. Plusieurs équipements choisis se règlent ensemble.
+Plusieurs équipements choisis se règlent ensemble.
 
 **VLAN.** Un port est en « Accès », « Trunk » ou « Hybride ». Les VLAN tagués s'écrivent `10,20,30-40`. Cochez plusieurs ports pour les régler d'un coup. Depuis un câble, « VLAN du schéma… » donne à chaque VLAN un nom, des sous-réseaux et une couleur. Sur le plan, `T` veut dire tagué et `U` non tagué.
 
@@ -183,10 +183,11 @@ Les adresses MAC sont masquées avec les adresses IP. Les noms et les adresses �
 - le titre et le nom du fichier ;
 - les noms des pages, des ports, des agrégats, des VLAN et des zones, et les numéros de VLAN ;
 - le reste du texte des notes ;
-- les modèles, les systèmes et les lieux, si le format les contient ;
+- les descriptions, les notes des équipements, les contacts, les liens, les modèles, les systèmes et les lieux, si le format les contient ;
+- l'auteur écrit dans le cartouche d'un PDF ;
 - la forme du réseau elle-même : combien d'équipements, de quel type, reliés comment.
 
-**Ce que kyfTopo peut manquer** : un nom abrégé ou mal écrit, un nombre de trois chiffres ou moins, une adresse écrite en un seul nombre. Une adresse MAC écrite en douze chiffres collés, sans lettre ni séparateur, reste lisible si rien ne la désigne : ni le mot « MAC » à côté, ni un port du schéma, ni un fabricant courant. « À vérifier » liste ce qui ressemble encore à une valeur masquée, mais ne voit pas tout.
+**Ce que kyfTopo peut manquer** dans ces textes : un nom abrégé ou mal écrit, un nom de moins de trois signes (« R1 ») ou un mot courant (« Core »), un nombre de trois chiffres ou moins, une adresse écrite en un seul nombre. Une adresse MAC écrite en douze chiffres collés, sans lettre ni séparateur, reste lisible si rien ne la désigne : ni le mot « MAC » à côté, ni un port du schéma, ni un fabricant courant. Une adresse MAC coupée en trois lignes peut aussi rester lisible. « À vérifier » liste ce qui ressemble encore à une valeur masquée, mais ne voit pas tout.
 
 Avant d'envoyer :
 
