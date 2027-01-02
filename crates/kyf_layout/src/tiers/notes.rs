@@ -12,6 +12,7 @@ use crate::{area_frame, note_frame};
 use kyf_model::{Area, Document, MAX_COORDINATE, MAX_SIDE, Position};
 use kyf_scene::path::Pen;
 use kyf_scene::{Point, Rect, Scene, Shape};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
@@ -85,12 +86,11 @@ pub fn notes(
             waits.push(slip);
         }
     }
-    // Celles qui ont une seule bonne place d'abord.
+    // D'abord celles de la zone la plus intérieure : posée avant, une note de la grande zone empêcherait la petite de s'agrandir. Puis
+    // celles qui ont un équipement, et donc une seule bonne place.
     waits.sort_by_key(|slip| {
-        (
-            page.slips[*slip].host.is_none(),
-            page.slips[*slip].homes.is_empty(),
-        )
+        let own = &page.slips[*slip];
+        (Reverse(own.homes.len()), own.host.is_none())
     });
     let around = if waits.is_empty() { Vec::new() } else { around() };
     for slip in waits {
@@ -269,8 +269,8 @@ impl Cables {
         all.filter(move |[from, to]| crosses(*from, *to, &place))
     }
 
-    /// Vrai si un câble longe un bord de ce cadre.
-    fn skims(&self, frame: &Rect) -> bool {
+    /// Sur quelle longueur des câbles longent les bords de ce cadre, en tout.
+    fn skimmed(&self, frame: &Rect) -> f64 {
         let (min, max) = (frame.min, frame.max);
         let edges = [
             [min, Point::new(max.x, min.y)],
@@ -278,21 +278,27 @@ impl Cables {
             [min, Point::new(min.x, max.y)],
             [Point::new(max.x, min.y), max],
         ];
-        edges.into_iter().any(|[from, to]| {
+        let along = edges.into_iter().flat_map(|[from, to]| {
             let edge = Rect::from_points(from, to).expand(SKIM.0);
-            self.index.at(&edge).any(|rank| {
+            let mut near: Vec<usize> = self.index.at(&edge).collect();
+            near.sort_unstable();
+            near.dedup();
+            near.into_iter().map(move |rank| {
                 let [a, b] = self.all[rank];
                 let shared = |low: f64, high: f64, one: f64, other: f64| {
-                    high.min(one.max(other)) - low.max(one.min(other)) > SKIM.1
+                    high.min(one.max(other)) - low.max(one.min(other))
                 };
                 let is_near = |one: f64, other: f64| (one - other).abs() < SKIM.0;
-                if from.y == to.y {
-                    is_near(a.y, from.y) && is_near(b.y, from.y) && shared(from.x, to.x, a.x, b.x)
+                if from.y == to.y && is_near(a.y, from.y) && is_near(b.y, from.y) {
+                    shared(from.x, to.x, a.x, b.x)
+                } else if from.x == to.x && is_near(a.x, from.x) && is_near(b.x, from.x) {
+                    shared(from.y, to.y, a.y, b.y)
                 } else {
-                    is_near(a.x, from.x) && is_near(b.x, from.x) && shared(from.y, to.y, a.y, b.y)
+                    0.0
                 }
             })
-        })
+        });
+        along.filter(|length| *length > SKIM.1).sum()
     }
 }
 
@@ -595,19 +601,21 @@ impl<'a> Page<'a> {
         let near = self.rooms.near(place, NEAR * self.wide + AIR);
         let is_close = |(rank, own): &(usize, f64)| *own <= NEAR * self.sides[*rank];
         let Some(host) = slip.host else {
-            // Ceux qui n'ont pas bougé par rapport à elle étaient déjà là.
+            // Elle ne suivait personne. Il suffit d'un nom qui change de côté, ou d'un voisin qui s'en va, pour qu'un seul reste près d'elle.
+            if self.rooms.host(place, &self.sides, self.wide).is_some() {
+                return Seems::Other;
+            }
+            // Ceux qui n'ont ni bougé par rapport à elle, ni un nom venu plus près, étaient déjà là.
             let by = (place.min.x - slip.was.min.x, place.min.y - slip.was.min.y);
-            let is_new = |rank: usize| {
-                let own = &self.bodies[rank];
+            let is_new = |(rank, now): &(usize, f64)| {
+                let own = &self.bodies[*rank];
                 let (x, y) = (own.is.x - own.was.x - by.0, own.is.y - own.was.y - by.1);
-                x.hypot(y) > HAIR
+                x.hypot(y) > HAIR || *now < gap(&self.old.all[*rank], &slip.was) - HAIR
             };
-            return if !near.iter().any(|own| is_close(own) && is_new(own.0)) {
-                Seems::Nobody
-            } else if self.rooms.host(place, &self.sides, self.wide).is_some_and(is_new) {
-                Seems::Other
-            } else {
+            return if near.iter().any(|own| is_close(own) && is_new(own)) {
                 Seems::Unsure
+            } else {
+                Seems::Nobody
             };
         };
         let own = gap(&self.rooms.all[host], place);
@@ -800,7 +808,7 @@ impl<'a> Page<'a> {
                 let before = self.zones[*zone].is;
                 let after = before.union(&inner.expand(INNER));
                 if after != before {
-                    if !self.can_be(*zone, &after) || self.cables[1].skims(&after) {
+                    if !self.can_be(*zone, &after) {
                         return None;
                     }
                     frames.push((*zone, after));
@@ -817,15 +825,22 @@ impl<'a> Page<'a> {
         Some(place)
     }
 
-    /// Vrai si cette zone peut prendre ce cadre sans couvrir personne de plus.
+    /// Vrai si cette zone peut prendre ce cadre sans couvrir personne de plus, ni s'en approcher à moins d'un air, ni longer un câble de
+    /// plus. Ce qui la serrait déjà ne l'empêche pas de grandir ailleurs.
     fn can_be(&self, zone: usize, after: &Rect) -> bool {
         let own = &self.zones[zone];
-        let covers = |frame: &Rect| frame.intersects(after) && !frame.intersects(&own.is);
-        let mut rooms = self.rooms.under(after);
+        let covers = |frame: &Rect| {
+            !frame.intersects(&own.is)
+                && (frame.intersects(after) || gap(after, frame) < AIR.min(gap(&own.is, frame)))
+        };
+        let airy = after.expand(AIR);
+        let mut rooms = self.rooms.under(&airy);
+        let cables = &self.cables[1];
         let mut zones = self.zones.iter();
         let mut notes = self.slips.iter();
         !own.area.locked
             && after.width().max(after.height()) <= MAX_SIDE
+            && cables.skimmed(after) <= cables.skimmed(&own.is) + HAIR
             && !rooms.any(|rank| covers(&self.rooms.all[rank]))
             && !zones.any(|other| covers(&other.is))
             && !notes.any(|slip| slip.is.is_some_and(|is| slip.is_drawn && covers(&is)))
