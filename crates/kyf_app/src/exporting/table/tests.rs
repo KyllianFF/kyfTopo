@@ -417,15 +417,22 @@ fn un_numero_ecrit_autrement_ne_passe_pas_en_silence() {
 
 /// Masquer les numéros de huit fois plus d'équipements prend à peu près huit fois plus de temps, pas soixante-quatre : tout ne se relit
 /// pas pour chacun. Un rapport, et non une durée : elle dépendrait de ce que fait la machine.
+///
+/// Chacun a sa place : empilés au même point, ce sont leurs étiquettes, qui s'évitent, que l'on mesurerait.
 #[test]
 fn beaucoup_de_numeros_se_masquent_vite() {
     let devices = (0..800).map(|rank| {
         let text = format!("remplace FCW{:07}AB", rank + 1);
-        device(
+        let mut own = device(
             rank,
             &format!("SW-{rank}"),
             numbered(&format!("FCW{rank:07}AB"), &format!("INV-{rank:06}"), &text),
-        )
+        );
+        own.position = Position {
+            x: f64::from(rank as u32 % 40) * 200.0,
+            y: f64::from(rank as u32 / 40) * 200.0,
+        };
+        own
     });
     let devices: Vec<Device> = devices.collect();
     let taken = |count: usize| {
@@ -434,11 +441,16 @@ fn beaucoup_de_numeros_se_masquent_vite() {
         assert!(!String::from_utf8_lossy(&made.bytes[..]).contains("remplace FCW0000001AB"));
         start.elapsed().as_secs_f64()
     };
-    // La plus courte de trois : un arrêt de la machine ne compte pas.
-    let least = |count: usize| (0..3).map(|_| taken(count)).fold(f64::INFINITY, f64::min);
-    let (few, many) = (least(100), least(800));
+    // La plus courte de trois, à tour de rôle, et huit petits pour un grand : une machine chargée ralentit les deux pareil.
+    let (mut few, mut many) = (f64::INFINITY, f64::INFINITY);
+    for _ in 0..3 {
+        (few, many) = (
+            few.min((0..8).map(|_| taken(100)).sum::<f64>() / 8.0),
+            many.min(taken(800)),
+        );
+    }
     eprintln!("100 : {few:.3} s, 800 : {many:.3} s");
-    assert!(many < 24.0 * few, "{few} puis {many}");
+    assert!(many < 16.0 * few, "{few} puis {many}");
 
     // Renoncer l'arrête, à chaque étape.
     let document = Document::new("Siège", devices, Vec::new()).unwrap();

@@ -8,13 +8,15 @@
 
 use super::cards::{Start, WORDS, is_card, run};
 use super::hints::Hints;
-use super::lists::{is_listed, is_told};
+use super::lists::{is_listed, is_named, is_told};
 use super::written::four_at;
 use std::ops::Range;
 
 /// Une adresse a six paires, une baie de stockage huit.
 const PAIRS: usize = 6;
 const LONG_PAIRS: usize = 8;
+/// Ses groupes de quatre.
+const QUADS: usize = 3;
 /// Jusqu'où une adresse peut commencer devant une suite, en signes.
 const REACH: usize = 120;
 /// Le mot « de », et ceux qui n'ont comme lui que deux lettres de « a » à « f ».
@@ -86,7 +88,7 @@ impl Groups {
         let (mut all, mut gaps) = (Vec::new(), Vec::new());
         let need = match size {
             2 => PAIRS,
-            4 => 3,
+            4 => QUADS,
             _ => 2,
         };
         let first = gap(text, start + 1).is_some_and(|(gap, _)| is_short(start, gap.mark));
@@ -227,8 +229,14 @@ impl Groups {
     /// suite annoncée n'en sont pas.
     fn split(&self, text: &[char]) -> Option<(usize, bool)> {
         let mark = self.gaps.first()?.mark;
-        let is_list_mark = mark == '-' || mark == '_' && self.need == PAIRS;
-        if self.need < 3 || !is_list_mark && !matches!(mark, ':' | '.') {
+        let is_list_mark = matches!(mark, '-' | '_');
+        // Un groupe de quatre est souvent un port, une année ou une taille : il lui faut le point de Cisco.
+        let is_fit = match self.need {
+            PAIRS => is_list_mark || matches!(mark, ':' | '.'),
+            QUADS => mark == '.',
+            _ => false,
+        };
+        if !is_fit {
             return None;
         }
         let is_cut = |at: usize| text[self.all[at].end..self.all[at + 1].start].contains(&'\n');
@@ -238,7 +246,8 @@ impl Groups {
         let signed = count(&is_signed);
         let (count, mut is_sure) = if signed >= self.need {
             (signed, signed == self.need || signed == LONG_PAIRS)
-        } else if count(&is_near) >= self.need
+        } else if self.need == PAIRS
+            && count(&is_near) >= self.need
             && !(self.gaps.get(self.need - 1)).is_some_and(|gap| gap.mark == mark)
         {
             (self.need, false)
@@ -249,22 +258,26 @@ impl Groups {
         let lines = own.lines(text);
         let is_told = || is_list_mark && is_list_told(text, own.all[0].start);
         let is_up = |own: &Self| own.go_up(text) || own.are_racks(text);
+        // Deux lignes d'heures sont un doute, une colonne non.
+        let are_times = lines.iter().all(|own| own.are_dates(text));
         let are_up = || is_up(&own) || lines.iter().all(|own| own.len() > 2 && is_up(own));
         if lines.len() == 1
             || lines.iter().any(|own| own.len() >= self.need)
             || own.are_dates(text)
+            || are_times && lines.len() > 2
             || is_told() && are_up()
         {
             return None;
         }
-        // Une colonne de nombres, ou deux années et un nombre à la ligne.
-        if signed < self.need && (lines.len() > 2 || self.need < PAIRS && is_list_mark) {
+        // Une colonne de nombres, ou la fin d'une suite à tirets et la ligne d'après.
+        let is_tail = is_list_mark && text[..own.all[0].start].ends_with(&[mark]);
+        if signed < self.need && (lines.len() > 2 || is_tail) {
             return None;
         }
         // Une adresse IPv6 peut continuer.
         let goes_on = text[own.end()..].starts_with(&[':'])
             && (text.get(own.end() + 1)).is_some_and(|sign| *sign == ':' || sign.is_ascii_hexdigit());
-        is_sure &= !goes_on && !lines.iter().all(|own| own.are_dates(text));
+        is_sure &= !goes_on && !are_times;
         Some((count, is_sure))
     }
 
@@ -407,11 +420,30 @@ impl Groups {
     }
 }
 
-/// Vrai si un mot annonce la suite à tirets où ce nombre est pris : il est devant elle, pas devant son milieu.
+/// Vrai si un mot annonce la suite à tirets où ce nombre est pris : il est devant elle, pas devant son milieu. Un retour à la ligne sans
+/// tiret en commence une autre.
 fn is_list_told(text: &[char], start: usize) -> bool {
-    let is_own = |sign: &&char| sign.is_ascii_digit() || matches!(sign, '-' | '_' | '\n');
-    let before = text[..start].iter().rev().take_while(is_own).count();
-    is_told(text, start - before)
+    let is_mark = |at: Option<usize>| {
+        at.and_then(|at| text.get(at))
+            .is_some_and(|sign| matches!(sign, '-' | '_'))
+    };
+    let is_own = |at: &usize| {
+        let is_joint = || is_mark(at.checked_sub(1)) || is_mark(Some(at + 1));
+        text[*at].is_ascii_digit() || is_mark(Some(*at)) || text[*at] == '\n' && is_joint()
+    };
+    let head = start - (0..start).rev().take_while(is_own).count();
+    // Sur la ligne d'avant, « Port 12 » et « 24 ports » n'annoncent rien ; « VLAN : », oui.
+    let line = text[..head]
+        .iter()
+        .rposition(|sign| *sign == '\n')
+        .map_or(0, |at| at + 1);
+    let before = text[..line]
+        .iter()
+        .rev()
+        .skip(1)
+        .take_while(|sign| **sign != '\n');
+    let has_number = before.into_iter().any(char::is_ascii_digit);
+    is_told(&text[line..], head - line) || !has_number && is_named(text, head)
 }
 
 /// La fin de l'adresse qui commence à ce signe, si elle n'est pas écrite d'un seul trait.
@@ -467,16 +499,22 @@ pub(super) fn end(
 
 /// Vrai si cette place touche une adresse qu'une lettre trahit, ou des chiffres qui pourraient en être une. Une suite n'en est alors pas une.
 pub(super) fn touches_card(text: &[char], own: &Range<usize>) -> bool {
-    let mut at = own.start.saturating_sub(REACH);
+    let (mut at, mut next) = (own.start.saturating_sub(REACH), 0);
     while at < own.end {
         let is_start = text[at].is_ascii_hexdigit() && (at == 0 || !text[at - 1].is_alphanumeric());
         let groups = Groups::read(text, if is_start { at } else { text.len() }, 2);
+        // Ce qui commence là n'est peut-être qu'un numéro, devant elle ou sur la ligne d'avant.
         let first = at;
-        at = groups.end().max(at + 1);
+        at += 1;
         let split = groups.split(text).map(|(count, _)| groups.all[count - 1].end);
         if split.is_some_and(|end| first < own.end && own.start < end) {
             return true;
         }
+        // Le milieu d'une ligne n'en commence pas une autre.
+        if first < next {
+            continue;
+        }
+        next = groups.before_break(text).end();
         let Some((range, _)) = groups.card() else {
             continue;
         };
@@ -519,7 +557,9 @@ pub(super) fn pieces(text: &[char], hints: &Hints, lists: &[Range<usize>]) -> Ve
         match found.filter(|end| !is_listed(lists, &(at..*end))) {
             Some(end) => {
                 all.push(at..end);
-                at = end;
+                // Un doute peut en chevaucher un autre : une heure, puis deux moitiés sur deux lignes.
+                let is_cut = text[at..end].contains(&'\n');
+                at = if is_cut { at + 1 } else { end };
             }
             None => at += 1,
         }

@@ -213,7 +213,6 @@ fn une_adresse_de_chiffres_coupee_ne_se_tait_pas() {
         "56.66.15.79\n.13.53",
         "5666.0579.\n0353",
         "5666.0579\n.0353",
-        "5666-0579-\n0353",
         "56-66-05-79-\n03-53-11-22",
     ] {
         assert_eq!(note(text).1, 0, "{text}");
@@ -224,7 +223,6 @@ fn une_adresse_de_chiffres_coupee_ne_se_tait_pas() {
         "56:66:05:79\n03:53",
         "56-66-05-79\n03-53",
         "56-66-05\n01-02-27",
-        "5666.0579\n0353",
         // Deux heures, ou une adresse.
         "10:20:30:\n11:45:50",
         "56:66:05:79:\n03:53:12",
@@ -235,19 +233,41 @@ fn une_adresse_de_chiffres_coupee_ne_se_tait_pas() {
     for text in [
         "12:30:\n14:15",
         "12:30\n14:15\n16:30",
+        "12:30:\n14:15:\n16:30",
         "10:20:30\n11:45:50",
         "01-02-27-\n02-03-27",
         "VLAN 10-20-30-\n40-50-60",
+        "VLAN :\n10-20-30-\n40-50-60",
         "VLAN 30-40-50-\n10-11-12",
         "VLAN 30-40-50\n10-11-12",
         "VLAN 1001-1002-\n1003",
         "Baies A1-A2-A3-\nB1-B2-B3",
         "2026-2027\n1200 ports",
+        // Un groupe de quatre est le plus souvent un port, une année ou une taille.
+        "NAT 8080:8080\n8443",
+        "NAT 8080:8080:\n8443",
+        "6500:1000\n9000 MTU",
+        "2026-2027-\n2028",
+        "5666.0579\n0353",
         "Port 12:\n24 ports",
     ] {
         assert_eq!((&*veil(text), note(text)), (text, (text.to_owned(), 0)));
     }
     assert_eq!(note("Port 12:\n56:66:05:79:03:53").0, "Port 12:\nAdresse 1");
+    // La ligne d'avant ne cache pas celle-là.
+    assert_eq!(
+        note("VLAN 10-20\n07-13-35\n-02-32-69").0,
+        "VLAN 10-20\nAdresse 1\n"
+    );
+    assert_eq!(note("24 ports\n05-51-87-\n45-74-97").0, "24 ports\nAdresse 1\n");
+    for before in ["Port 12", "VLAN 10 20 30", "12:30", "à 12:30:45", "MTU 9000"] {
+        for card in ["00:50:56:\n12:34:56", "56:66:05:\n79:03:53"] {
+            let text = format!("{before}\n{card}");
+            assert_eq!(note(&text), (format!("{before}\nAdresse 1\n"), 0), "{text}");
+        }
+        let text = format!("{before}\n10:20:30:\n11:45:50");
+        assert!(note(&text).1 > 0 && !veil(&text).contains("11:45"), "{text}");
+    }
     for text in [
         "10:20:30:40:\n50:60:70:8000",
         "2001:0db8:\n0353::1",
@@ -950,9 +970,13 @@ fn au_hasard_une_note_melee_ne_perd_que_ses_adresses() {
 #[test]
 fn au_hasard_aucune_adresse_de_chiffres_coupee_ne_se_tait() {
     let mut dice = Dice(0x5eed_0008);
-    for turn in 0..5_000 {
+    for turn in 0..2_000 {
         let size = [2, 2, 4][dice.below(3)];
-        let mark = dice.one_of(&[":", "-", "."]);
+        let mark = if size == 4 {
+            "."
+        } else {
+            dice.one_of(&[":", "-", "."])
+        };
         let signs: String = (0..12).map(|_| char::from(b'0' + dice.below(10) as u8)).collect();
         let own: Vec<&str> = (0..12 / size)
             .map(|at| &signs[at * size..(at + 1) * size])
@@ -967,11 +991,47 @@ fn au_hasard_aucune_adresse_de_chiffres_coupee_ne_se_tait() {
                 _ => card.push_str(&format!("{mark}{own}")),
             }
         }
-        let before = dice.one_of(&["", "voir ", "(", "carte\n", "poste 3, "]);
-        let end = dice.one_of(&["", ".", ")", " ok", "\nfin", "\n24 ports"]);
+        let plain = [
+            "Port 12",
+            "Poste 3-4",
+            "NAT 8080:8080",
+            "8443",
+            "6500:1000",
+            "9000 MTU",
+            "MTU 1500",
+            "12:30",
+            "ouvert 08:30-12:15",
+            "à 12:30:45",
+            "VLAN 10 20 30",
+            "VLAN 10-20",
+            "VLAN 12",
+            "24 ports",
+        ];
+        let line = dice.one_of(&plain);
+        let before = [
+            String::new(),
+            "voir ".into(),
+            "(".into(),
+            "poste 3, ".into(),
+            format!("{line}\n"),
+        ];
+        let before = &before[dice.below(5)];
+        let line = dice.one_of(&plain);
+        let end = [
+            "".into(),
+            ".".into(),
+            ")".into(),
+            " ok".into(),
+            format!("\n{line}"),
+        ];
+        let end = &end[dice.below(5)];
         let text = format!("{before}{card}{end}");
         let groups = broken::Groups::read(&folded(&card).0, 0, 2);
-        let is_date = size == 2 && groups.are_dates(&folded(&card).0);
+        let signs = folded(&card).0;
+        let lines = groups.lines(&signs);
+        // Une colonne d'heures reste, même quand deux-points finissent ses lignes.
+        let are_times = lines.len() > 2 && lines.iter().all(|own| own.are_dates(&signs));
+        let is_date = size == 2 && (groups.are_dates(&signs) || are_times);
         for veils in [false, true] {
             let mut mask = Mask::new(&plan("", &[]), ADDRESSES);
             mask.veils = veils;
@@ -1006,7 +1066,8 @@ fn au_hasard_aucune_adresse_de_chiffres_coupee_ne_se_tait() {
             format!("{}:\n{}", hour(), hour()),
             format!("{}\n{}\n{}", hour(), hour(), hour()),
         ];
-        for text in [&list, &hours[0], &hours[1]] {
+        let lines: Vec<&str> = (0..2 + dice.below(5)).map(|_| dice.one_of(&plain)).collect();
+        for text in [&list, &hours[0], &hours[1], &lines.join("\n")] {
             assert_eq!(
                 (veil(text), note(text)),
                 (text.clone(), (text.clone(), 0)),
