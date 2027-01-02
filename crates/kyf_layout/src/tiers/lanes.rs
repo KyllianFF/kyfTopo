@@ -394,7 +394,7 @@ impl Banner {
 impl<'a> Field<'a> {
     fn new(document: &Document, texts: &Texts, bodies: &'a [Body]) -> Self {
         let rooms = exits::rooms(document, texts);
-        let feet = named(document, texts, &rooms, false);
+        let feet = named(document, texts, &rooms, false, super::NAMED_AT);
         let all = bodies
             .iter()
             .map(|body| body.extent)

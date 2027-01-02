@@ -6,6 +6,7 @@
 //! Les places ne viennent que du schéma, jamais du hasard : le même donne toujours le même. Un plan déjà rangé ne bouge plus.
 
 mod astray;
+mod blocks;
 mod flaws;
 mod graph;
 mod lanes;
@@ -105,13 +106,14 @@ struct Foot {
 }
 
 impl Foot {
-    /// Le nom est gardé là où il se pose d'abord : à droite pour un équipement réseau, et si `aside`, dessous pour les autres.
-    fn of(device: &Device, address: Option<&str>, aside: bool) -> Self {
+    /// Le nom est gardé là où il se pose d'abord : à droite pour un équipement réseau, et si `aside`, dessous pour les autres. Il prend la
+    /// place qu'il a à ce zoom.
+    fn of(device: &Device, address: Option<&str>, aside: bool, zoom: f64) -> Self {
         let kind = kyf_catalog::find_or_generic(&device.kind);
         let half = side(device.size) / 2.0;
         let width = |text: &str, face, size| match text.trim() {
             "" => 0.0,
-            text => Line::new(text, face, size, Token::Text).width() * text_size(size, NAMED_AT) / NAMED_AT,
+            text => Line::new(text, face, size, Token::Text).width() * text_size(size, zoom) / zoom,
         };
         let widths = [
             width(&device.name, Face::Strong, NAME_SIZE),
@@ -119,8 +121,9 @@ impl Foot {
         ];
         let lines = widths.iter().filter(|width| **width > 0.0).count() as f64;
         let most = widths[0].max(widths[1]);
-        let cut = f64::from(u8::from(most > WIDEST_NAME));
-        let most = most.min(WIDEST_NAME);
+        let widest = WIDEST_NAME * NAMED_AT / zoom;
+        let cut = f64::from(u8::from(most > widest));
+        let most = most.min(widest);
         if aside || (matches!(kind.category, "reseau" | "contexte") && !kind.name_below) {
             Self {
                 left: half,
@@ -271,7 +274,7 @@ pub struct Places {
 
 /// Ce qu'occupe chaque équipement avec son nom et son adresse, sans signe ni renvoi. `aside` : tous les noms sont à droite. Un renvoi qui
 /// part vers le bas prend la place du nom : celui-ci va alors à droite aussi.
-fn named(document: &Document, texts: &Texts, rooms: &[exits::Room], aside: bool) -> Vec<Foot> {
+fn named(document: &Document, texts: &Texts, rooms: &[exits::Room], aside: bool, zoom: f64) -> Vec<Foot> {
     let falls: HashSet<usize> = rooms
         .iter()
         .filter(|room| room.down.is_some())
@@ -280,7 +283,7 @@ fn named(document: &Document, texts: &Texts, rooms: &[exits::Room], aside: bool)
     let address = |rank: usize| texts.addresses.get(rank).and_then(Option::as_deref);
     let devices = document.devices().iter().enumerate();
     devices
-        .map(|(rank, device)| Foot::of(device, address(rank), aside || falls.contains(&rank)))
+        .map(|(rank, device)| Foot::of(device, address(rank), aside || falls.contains(&rank), zoom))
         .collect()
 }
 
@@ -300,6 +303,8 @@ struct Scope<'a> {
     feet: Vec<Foot>,
     /// Les mêmes, avec leur nom à droite.
     aside: Vec<Foot>,
+    /// Ce qu'occupera chacun autour de son centre, à peu près, au zoom où les zones se règlent. Vide s'il n'y en a pas.
+    guess: Vec<Rect>,
     /// Les zones laissées en place.
     walls: Vec<Rect>,
     /// Voir [`Held::rooms`].
@@ -338,8 +343,8 @@ impl<'a> Scope<'a> {
             }
         });
         let rooms = exits::rooms(document, texts);
-        let feet = |aside: bool| {
-            let mut feet = named(document, texts, &rooms, aside);
+        let feet = |aside: bool, zoom: f64| {
+            let mut feet = named(document, texts, &rooms, aside, zoom);
             for room in &rooms {
                 for zone in [&room.up, &room.down].into_iter().flatten() {
                     feet[room.device] = feet[room.device].around(&document.devices()[room.device], zone);
@@ -353,8 +358,15 @@ impl<'a> Scope<'a> {
             chosen,
             aimed,
             yields,
-            feet: feet(false),
-            aside: feet(true),
+            feet: feet(false, NAMED_AT),
+            aside: feet(true, NAMED_AT),
+            guess: if document.areas().is_empty() {
+                Vec::new()
+            } else {
+                let feet = feet(false, TIDY_FROM).into_iter();
+                feet.map(|foot| place::area(foot, Point::default(), 0.0))
+                    .collect()
+            },
             walls: walls.collect(),
             rooms: held.rooms,
             frozen: held.frozen.clone(),
@@ -452,7 +464,7 @@ pub fn by_role(
     }
     let graph = graph::Graph::new(&scope);
     if document.areas().is_empty() {
-        let tile = sites::page(&graph, stop)?;
+        let tile = sites::page(&graph, 1.0, stop)?;
         let places = place::settle(&scope, &graph, &tile, &[], stop)?;
         return Some(scope.placed(&places));
     }

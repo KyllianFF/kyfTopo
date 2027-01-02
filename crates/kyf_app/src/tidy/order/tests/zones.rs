@@ -4,6 +4,8 @@ use super::*;
 use kyf_scene::Point;
 use kyf_scene::area::AreaTitle;
 
+mod shape;
+
 /// Entre les équipements du bord d'une zone et son cadre : à gauche et à droite, puis en haut et en bas.
 const AIR: (f64, f64) = (80.0, 90.0);
 
