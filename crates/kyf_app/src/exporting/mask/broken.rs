@@ -222,6 +222,52 @@ impl Groups {
         Some((own.unwrap_or(0..count), false))
     }
 
+    /// Des chiffres que des retours à la ligne coupent, avec le même signe partout : combien de ces groupes font une adresse. Vrai si ce
+    /// signe est aussi à chaque coupure : sans elles, l'adresse serait d'un seul trait. Faux pour un doute. Des dates, des heures et une
+    /// suite annoncée n'en sont pas.
+    fn split(&self, text: &[char]) -> Option<(usize, bool)> {
+        let mark = self.gaps.first()?.mark;
+        let is_list_mark = mark == '-' || mark == '_' && self.need == PAIRS;
+        if self.need < 3 || !is_list_mark && !matches!(mark, ':' | '.') {
+            return None;
+        }
+        let is_cut = |at: usize| text[self.all[at].end..self.all[at + 1].start].contains(&'\n');
+        let is_signed = |at: &usize| self.gaps[*at].mark == mark && (!self.gaps[*at].is_wide || is_cut(*at));
+        let is_near = |at: &usize| is_signed(at) || self.gaps[*at].is_break();
+        let count = |is_own: &dyn Fn(&usize) -> bool| (0..self.gaps.len()).take_while(is_own).count() + 1;
+        let signed = count(&is_signed);
+        let (count, mut is_sure) = if signed >= self.need {
+            (signed, signed == self.need || signed == LONG_PAIRS)
+        } else if count(&is_near) >= self.need
+            && !(self.gaps.get(self.need - 1)).is_some_and(|gap| gap.mark == mark)
+        {
+            (self.need, false)
+        } else {
+            return None;
+        };
+        let own = self.part(0..count);
+        let lines = own.lines(text);
+        let is_told = || is_list_mark && is_list_told(text, own.all[0].start);
+        let is_up = |own: &Self| own.go_up(text) || own.are_racks(text);
+        let are_up = || is_up(&own) || lines.iter().all(|own| own.len() > 2 && is_up(own));
+        if lines.len() == 1
+            || lines.iter().any(|own| own.len() >= self.need)
+            || own.are_dates(text)
+            || is_told() && are_up()
+        {
+            return None;
+        }
+        // Une colonne de nombres, ou deux années et un nombre à la ligne.
+        if signed < self.need && (lines.len() > 2 || self.need < PAIRS && is_list_mark) {
+            return None;
+        }
+        // Une adresse IPv6 peut continuer.
+        let goes_on = text[own.end()..].starts_with(&[':'])
+            && (text.get(own.end() + 1)).is_some_and(|sign| *sign == ':' || sign.is_ascii_hexdigit());
+        is_sure &= !goes_on && !lines.iter().all(|own| own.are_dates(text));
+        Some((count, is_sure))
+    }
+
     /// Une partie de ces groupes, comme ceux d'une adresse.
     fn of(&self, own: &Range<usize>) -> Self {
         self.part(own.clone())
@@ -307,7 +353,7 @@ impl Groups {
         // Une suite annoncée, coupée par des retours à la ligne, n'en est pas un : rien ne la protège, mais rien ne la dit.
         let is_cut_list = || {
             let is_plain = self.gaps.iter().all(|gap| !matches!(gap.mark, ':' | '.'));
-            is_plain && self.go_up(text) && self.all.first().is_some_and(|own| is_told(text, own.start))
+            is_plain && self.go_up(text) && self.all.first().is_some_and(|own| is_list_told(text, own.start))
         };
         if self.len() < PAIRS || !is_mixed || !is_number || self.are_dates(text) || is_cut_list() {
             return false;
@@ -361,6 +407,13 @@ impl Groups {
     }
 }
 
+/// Vrai si un mot annonce la suite à tirets où ce nombre est pris : il est devant elle, pas devant son milieu.
+fn is_list_told(text: &[char], start: usize) -> bool {
+    let is_own = |sign: &&char| sign.is_ascii_digit() || matches!(sign, '-' | '_' | '\n');
+    let before = text[..start].iter().rev().take_while(is_own).count();
+    is_told(text, start - before)
+}
+
 /// La fin de l'adresse qui commence à ce signe, si elle n'est pas écrite d'un seul trait.
 pub(super) fn end(
     text: &[char],
@@ -378,6 +431,9 @@ pub(super) fn end(
     let is_list = groups.are_racks(text) && is_told(text, own.at) && !own.is_told;
     if is_list && groups.before_break(text).len() < groups.len() {
         return None;
+    }
+    if let Some((count, true)) = groups.split(text).filter(|_| !own.is_glued()) {
+        return Some(groups.all[count - 1].end);
     }
     // Si l'adresse commence plus loin, elle se trouvera là-bas.
     let (range, is_plain) = groups.card()?;
@@ -415,7 +471,12 @@ pub(super) fn touches_card(text: &[char], own: &Range<usize>) -> bool {
     while at < own.end {
         let is_start = text[at].is_ascii_hexdigit() && (at == 0 || !text[at - 1].is_alphanumeric());
         let groups = Groups::read(text, if is_start { at } else { text.len() }, 2);
+        let first = at;
         at = groups.end().max(at + 1);
+        let split = groups.split(text).map(|(count, _)| groups.all[count - 1].end);
+        if split.is_some_and(|end| first < own.end && own.start < end) {
+            return true;
+        }
         let Some((range, _)) = groups.card() else {
             continue;
         };
@@ -449,7 +510,9 @@ pub(super) fn pieces(text: &[char], hints: &Hints, lists: &[Range<usize>]) -> Ve
         let found = match size {
             0 => None,
             1 | 2 => pairs_like(text, at, hints),
-            4 => quads(text, at).filter(|end| is_dotted(text, at, *end) || hints.may_have(&(at..*end))),
+            4 => quads(text, at)
+                .filter(|end| is_dotted(text, at, *end) || hints.may_have(&(at..*end)))
+                .or_else(|| split_end(text, at, 4)),
             12 | 16 => solid(text, at, size).filter(|end| hints.may_have(&(at..*end))),
             _ => alone(text, at, size).filter(|end| hints.may_have(&(at..*end))),
         };
@@ -464,7 +527,17 @@ pub(super) fn pieces(text: &[char], hints: &Hints, lists: &[Range<usize>]) -> Ve
     all
 }
 
+/// La fin d'une adresse de chiffres coupée par des retours à la ligne.
+fn split_end(text: &[char], at: usize, size: usize) -> Option<usize> {
+    let groups = Groups::read(text, at, size);
+    let (count, _) = groups.split(text)?;
+    Some(groups.all[count - 1].end)
+}
+
 fn pairs_like(text: &[char], at: usize, hints: &Hints) -> Option<usize> {
+    if let Some(end) = split_end(text, at, 2) {
+        return Some(end);
+    }
     let whole = Groups::read(text, at, 2);
     // Ce qui précède ou suit en fait une date plus longue : « 2027-01-02 10:20:30.45 ».
     let is_number_before = at > 1 && !text[at - 1].is_whitespace() && text[at - 2].is_ascii_digit();

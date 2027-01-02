@@ -197,6 +197,66 @@ fn une_adresse_coupee_par_une_ligne_se_masque() {
     }
 }
 
+/// Rien que des chiffres, sans indice : coupée à côté de son signe, elle se lit comme d'un seul trait. Sinon, elle s'annonce.
+#[test]
+fn une_adresse_de_chiffres_coupee_ne_se_tait_pas() {
+    for text in [
+        "56:66:05:79:\n03:53",
+        "56:66:05:79\n:03:53",
+        "56:66:05:79 :\n  03:53",
+        "56:\n66:05:\n79:03:53",
+        "56:66:5:79:\n3:53",
+        "56-66-05-79-\n03-53",
+        "56-66-05-79\n-03-53",
+        "56-66-05-\n01-02-27",
+        "56.66.05.79.\n03.53",
+        "56.66.15.79\n.13.53",
+        "5666.0579.\n0353",
+        "5666.0579\n.0353",
+        "5666-0579-\n0353",
+        "56-66-05-79-\n03-53-11-22",
+    ] {
+        assert_eq!(note(text).1, 0, "{text}");
+        assert_eq!(note(text).0.replace('\n', ""), "Adresse 1", "{text}");
+        assert_eq!(veil(text).replace('\n', ""), VEIL, "{text}");
+    }
+    for text in [
+        "56:66:05:79\n03:53",
+        "56-66-05-79\n03-53",
+        "56-66-05\n01-02-27",
+        "5666.0579\n0353",
+        // Deux heures, ou une adresse.
+        "10:20:30:\n11:45:50",
+        "56:66:05:79:\n03:53:12",
+    ] {
+        assert!(note(text).0 == text && note(text).1 > 0, "{text}");
+        assert_eq!(veil(text).replace('\n', ""), VEIL, "{text}");
+    }
+    for text in [
+        "12:30:\n14:15",
+        "12:30\n14:15\n16:30",
+        "10:20:30\n11:45:50",
+        "01-02-27-\n02-03-27",
+        "VLAN 10-20-30-\n40-50-60",
+        "VLAN 30-40-50-\n10-11-12",
+        "VLAN 30-40-50\n10-11-12",
+        "VLAN 1001-1002-\n1003",
+        "Baies A1-A2-A3-\nB1-B2-B3",
+        "2026-2027\n1200 ports",
+        "Port 12:\n24 ports",
+    ] {
+        assert_eq!((&*veil(text), note(text)), (text, (text.to_owned(), 0)));
+    }
+    assert_eq!(note("Port 12:\n56:66:05:79:03:53").0, "Port 12:\nAdresse 1");
+    for text in [
+        "10:20:30:40:\n50:60:70:8000",
+        "2001:0db8:\n0353::1",
+        "10:20:30:40:\n50:60:70:80",
+    ] {
+        assert_eq!(note(text), ("Adresse 1\n".to_owned(), 0), "{text}");
+    }
+}
+
 /// Pareil pour une adresse IP, son préfixe ou son masque.
 #[test]
 fn une_adresse_ip_coupee_par_une_ligne_se_masque() {
@@ -882,6 +942,82 @@ fn au_hasard_une_note_melee_ne_perd_que_ses_adresses() {
             }
             assert!(mask.left().is_empty(), "{told}");
         }
+    }
+}
+
+/// Une adresse matérielle qui n'a que des chiffres, sans indice, coupée à chaque signe : rien n'en reste lisible sans avis. Une adresse
+/// IPv6 reste une seule adresse, et une suite de VLAN ou des heures restent entières.
+#[test]
+fn au_hasard_aucune_adresse_de_chiffres_coupee_ne_se_tait() {
+    let mut dice = Dice(0x5eed_0008);
+    for turn in 0..5_000 {
+        let size = [2, 2, 4][dice.below(3)];
+        let mark = dice.one_of(&[":", "-", "."]);
+        let signs: String = (0..12).map(|_| char::from(b'0' + dice.below(10) as u8)).collect();
+        let own: Vec<&str> = (0..12 / size)
+            .map(|at| &signs[at * size..(at + 1) * size])
+            .collect();
+        let cuts = [1 + dice.below(own.len() - 1), 1 + dice.below(own.len() - 1)];
+        let mut card = own[0].to_owned();
+        for (rank, own) in own.iter().enumerate().skip(1) {
+            let is_cut = cuts[..1 + turn % 2].contains(&rank);
+            match dice.below(2) {
+                0 if is_cut => card.push_str(&format!("\n{mark}{own}")),
+                _ if is_cut => card.push_str(&format!("{mark}\n{own}")),
+                _ => card.push_str(&format!("{mark}{own}")),
+            }
+        }
+        let before = dice.one_of(&["", "voir ", "(", "carte\n", "poste 3, "]);
+        let end = dice.one_of(&["", ".", ")", " ok", "\nfin", "\n24 ports"]);
+        let text = format!("{before}{card}{end}");
+        let groups = broken::Groups::read(&folded(&card).0, 0, 2);
+        let is_date = size == 2 && groups.are_dates(&folded(&card).0);
+        for veils in [false, true] {
+            let mut mask = Mask::new(&plan("", &[]), ADDRESSES);
+            mask.veils = veils;
+            let shown = mask.lines(&text, 10_000);
+            let is_told = !veils && !mask.left().is_empty();
+            let has_all = card
+                .split('\n')
+                .any(|part| part.len() > 4 && shown.contains(part));
+            assert!(
+                !has_all || is_told || is_date,
+                "{turn} : {text:?} devient {shown:?}"
+            );
+            assert_eq!(
+                shown.matches('\n').count(),
+                text.matches('\n').count(),
+                "{text:?}"
+            );
+        }
+
+        // Dans l'autre sens.
+        let mut at = dice.below(20);
+        let list = (0..6 + dice.below(9)).map(|_| {
+            at += 1 + dice.below(9);
+            format!("{at:02}")
+        });
+        let list: Vec<String> = list.collect();
+        // Quatre nombres à tirets d'une même ligne peuvent être une adresse IP.
+        let lines: Vec<String> = list.chunks(2 + dice.below(2)).map(|own| own.join("-")).collect();
+        let list = format!("VLAN {}", lines.join("-\n"));
+        let mut hour = || format!("{:02}:{:02}", dice.below(24), dice.below(60));
+        let hours = [
+            format!("{}:\n{}", hour(), hour()),
+            format!("{}\n{}\n{}", hour(), hour(), hour()),
+        ];
+        for text in [&list, &hours[0], &hours[1]] {
+            assert_eq!(
+                (veil(text), note(text)),
+                (text.clone(), (text.clone(), 0)),
+                "{turn}"
+            );
+        }
+        let mut six: Vec<String> = (0..8).map(|_| format!("{}", 10 + dice.below(90))).collect();
+        six[0].insert_str(0, "20");
+        let cut = 3 + dice.below(4);
+        let six = format!("{}:\n{}", six[..cut].join(":"), six[cut..].join(":"));
+        assert_eq!(note(&six), ("Adresse 1\n".to_owned(), 0), "{turn} : {six:?}");
     }
 }
 
