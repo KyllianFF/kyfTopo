@@ -1,6 +1,6 @@
 //! « VLAN du schéma » (planche 2M), à la place du tiroir, comme la revue : l'application décide qui l'occupe.
 //!
-//! Le nom d'un VLAN s'écrit en quittant son champ, comme le reste du tiroir. Une déclaration a deux champs : elle ne s'écrit que par Entrée
+//! Le nom et les sous-réseaux d'un VLAN s'écrivent en quittant leur champ, comme le reste du tiroir. Une déclaration a deux champs : elle ne s'écrit que par Entrée
 //! ou « Déclarer » ; si le panneau s'en va avec un nom tapé, elle se garde quand elle est possible, et se dit perdue sinon.
 
 pub(super) mod panel;
@@ -29,6 +29,13 @@ pub enum Ask {
         work: Work,
         number: VlanId,
         name: String,
+    },
+    /// Écrire ces sous-réseaux. `stays` : refusés, ils restent dans leur champ.
+    Subnets {
+        work: Work,
+        number: VlanId,
+        text: String,
+        stays: bool,
     },
     /// Changer la couleur.
     Color(VlanId, Color),
@@ -66,33 +73,90 @@ enum Enter {
     Row(VlanId),
     /// Son nom.
     Name(VlanId),
+    /// Ses sous-réseaux.
+    Subnets(VlanId),
     /// Le bouton de ce VLAN qu'un câble porte.
     Carried(VlanId),
     /// La croix : rien d'autre ne se touche.
     Close,
 }
 
-/// Le nom qui se tape.
+/// Un champ de la fiche d'un VLAN.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    Name,
+    Subnets,
+}
+
+/// Ce qui se tape dans l'un de ces champs.
 struct Naming {
+    line: Line,
     work: Work,
     number: VlanId,
     text: String,
-    /// Celui du schéma.
+    /// Ce que dit le schéma.
     value: String,
     had_keyboard: bool,
+    /// Pourquoi ce texte est refusé. Il reste, jusqu'à ce qu'on le change.
+    why: Option<String>,
+    /// Ce qu'il y a à en dire a déjà été amené sous les yeux.
+    is_told: bool,
 }
 
 impl Naming {
     fn id(&self) -> Id {
-        Id::unique(("Nom d'un VLAN du schéma", self.work, self.number))
+        let field = match self.line {
+            Line::Name => "Nom d'un VLAN du schéma",
+            Line::Subnets => "Sous-réseaux d'un VLAN du schéma",
+        };
+        Id::unique((field, self.work, self.number))
     }
 
+    fn most(&self) -> usize {
+        match self.line {
+            Line::Name => MAX_SHORT_TEXT,
+            Line::Subnets => details::MOST_SUBNETS,
+        }
+    }
+
+    fn is_typed(&self) -> bool {
+        self.text != self.value
+    }
+
+    fn enter(&self) -> Enter {
+        match self.line {
+            Line::Name => Enter::Name(self.number),
+            Line::Subnets => Enter::Subnets(self.number),
+        }
+    }
+
+    /// Rend ce que dit le schéma.
+    fn give_up(&mut self) {
+        self.text.clone_from(&self.value);
+        self.why = None;
+    }
+
+    /// Ce qu'il faut écrire en le quittant.
     fn ask(self) -> Option<Ask> {
-        (self.text != self.value).then_some(Ask::Name {
-            work: self.work,
-            number: self.number,
-            name: self.text,
-        })
+        self.is_typed().then(|| self.written(false))
+    }
+
+    /// `stays` : on l'écrit sans le quitter.
+    fn written(&self, stays: bool) -> Ask {
+        let (work, number, text) = (self.work, self.number, self.text.clone());
+        match self.line {
+            Line::Name => Ask::Name {
+                work,
+                number,
+                name: text,
+            },
+            Line::Subnets => Ask::Subnets {
+                work,
+                number,
+                text,
+                stays,
+            },
+        }
     }
 }
 
@@ -110,6 +174,18 @@ struct Form {
 }
 
 impl Form {
+    fn new(work: Work, document: &Document) -> Self {
+        Self {
+            work,
+            number: String::new(),
+            name: String::new(),
+            color: details::next_color(document),
+            is_judged: false,
+            had_number: false,
+            is_told: false,
+        }
+    }
+
     fn ids(&self) -> [Id; 2] {
         ["numéro", "nom"].map(|field| Id::unique(("VLAN à déclarer", self.work, field)))
     }
@@ -135,6 +211,8 @@ impl Form {
 struct Place {
     cables: Option<String>,
     voice: Option<[String; 3]>,
+    /// Et ses sous-réseaux.
+    subnets: details::SubnetField,
 }
 
 /// Le panneau, d'une image à l'autre. Rien n'en est gardé d'un lancement à l'autre.
@@ -154,6 +232,8 @@ pub struct Vlans {
     search: String,
     form: Option<Form>,
     naming: Option<Naming>,
+    /// Les sous-réseaux qui se tapent.
+    subnets: Option<Naming>,
     enters: Option<Enter>,
     /// Cette ligne doit se voir, avec ce qui est déplié dessous.
     reveals: Option<VlanId>,
@@ -183,18 +263,34 @@ impl Vlans {
         self.own.contains(&id)
     }
 
+    fn fields(&self) -> impl Iterator<Item = &Naming> {
+        self.naming.iter().chain(&self.subnets)
+    }
+
+    /// Celui des deux champs où quelque chose est tapé.
+    fn typed(&mut self) -> Option<&mut Naming> {
+        let mut all = self.naming.iter_mut().chain(&mut self.subnets);
+        all.find(|own| own.is_typed())
+    }
+
+    fn slot(&mut self, line: Line) -> &mut Option<Naming> {
+        match line {
+            Line::Name => &mut self.naming,
+            Line::Subnets => &mut self.subnets,
+        }
+    }
+
     /// Vrai si une saisie n'est pas encore écrite.
     pub fn is_typing(&self) -> bool {
-        self.naming.as_ref().is_some_and(|own| own.text != own.value)
-            || self.form.as_ref().is_some_and(|form| !form.is_empty())
+        self.fields().any(Naming::is_typed) || self.form.as_ref().is_some_and(|form| !form.is_empty())
     }
 
     /// Vrai si le clavier est dans un champ où rien n'est tapé : Ctrl+Z est alors pour le schéma.
     pub fn is_intact(&self, ctx: &Context) -> bool {
         let has = |id| ctx.memory(|memory| memory.has_focus(id));
-        let naming = self.naming.as_ref().filter(|own| own.text == own.value);
+        let mut fields = self.fields().filter(|own| !own.is_typed());
         let form = self.form.as_ref().filter(|form| form.is_empty());
-        naming.is_some_and(|own| has(own.id())) || form.is_some_and(|form| form.ids().into_iter().any(has))
+        fields.any(|own| has(own.id())) || form.is_some_and(|form| form.ids().into_iter().any(has))
     }
 
     /// L'ouvre. Le clavier y va : resté au plan, Suppr y retirerait le câble d'où l'on vient.
@@ -202,10 +298,27 @@ impl Vlans {
         (self.is_open, self.enters) = (true, Some(Enter::First));
     }
 
+    /// L'ouvre où une plage s'écrit : dans la fiche d'un VLAN. Si le schéma n'en déclare aucun, et que rien n'en porte, c'est la
+    /// déclaration qui s'ouvre.
+    pub fn open_to_note(&mut self, work: Option<Work>, session: &Session) {
+        self.open();
+        let document = session.document();
+        if let Some(own) = details::first_to_note(document) {
+            (self.row, self.open, self.reveals) = (Some(own), Some(own), Some(own));
+            self.enters = Some(Enter::Subnets(own));
+        } else if let Some(work) = work
+            && session.changes()
+            && details::vlans(document).carried.is_empty()
+        {
+            self.form = Some(Form::new(work, document));
+            self.enters = Some(Enter::Number);
+        }
+    }
+
     /// Le ferme. Ce qui est tapé doit être gardé avant : voir [`Vlans::leave`] et [`Vlans::leave_form`].
     pub fn close(&mut self) {
         (self.is_open, self.enters) = (false, None);
-        (self.naming, self.form) = (None, None);
+        (self.naming, self.subnets, self.form) = (None, None, None);
     }
 
     /// Un clic ailleurs : le clavier y reste.
@@ -215,8 +328,8 @@ impl Vlans {
 
     /// Abandonne ce qui est tapé. Faux s'il n'y a rien.
     pub fn give_up(&mut self) -> bool {
-        if let Some(own) = self.naming.as_mut().filter(|own| own.text != own.value) {
-            own.text.clone_from(&own.value);
+        if let Some(own) = self.typed() {
+            own.give_up();
             return true;
         }
         self.form.take_if(|form| !form.is_empty()).is_some()
@@ -225,9 +338,10 @@ impl Vlans {
     /// Échap, le clavier étant à cet objet : ce qui est tapé s'en va, sinon ce qui est ouvert se referme. Faux s'il n'y a plus que le
     /// panneau à fermer.
     pub fn revert(&mut self, from: Id) -> bool {
-        if let Some(own) = self.naming.as_mut().filter(|own| own.text != own.value) {
-            own.text.clone_from(&own.value);
-            self.enters = Some(Enter::Name(own.number));
+        if let Some(own) = self.typed() {
+            own.give_up();
+            let enters = own.enter();
+            self.enters = Some(enters);
             return true;
         }
         if from == panel::search_id() && !self.search.is_empty() {
@@ -242,16 +356,29 @@ impl Vlans {
         let Some(open) = self.open.take() else {
             return false;
         };
-        self.naming = None;
+        (self.naming, self.subnets) = (None, None);
         (self.enters, self.reveals) = (Some(Enter::Row(open)), Some(open));
         true
     }
 
-    /// Quitte le nom qui se tape, avec ce qui vient d'arriver du clavier. Rend ce qu'il faut écrire.
-    pub fn leave(&mut self, ctx: &Context) -> Option<Ask> {
-        let mut own = self.naming.take()?;
-        take_typed(ctx, own.id(), &mut own.text, MAX_SHORT_TEXT);
-        own.ask()
+    /// Quitte la fiche, avec ce qui vient d'arriver du clavier. Rend ce qu'il faut écrire.
+    pub fn leave(&mut self, ctx: &Context) -> Vec<Ask> {
+        let all = self.naming.take().into_iter().chain(self.subnets.take());
+        all.filter_map(|mut own| {
+            let (id, most) = (own.id(), own.most());
+            take_typed(ctx, id, &mut own.text, most);
+            own.ask()
+        })
+        .collect()
+    }
+
+    /// Ces sous-réseaux sont refusés : leur champ les garde, et dit pourquoi. `value` : ceux du schéma.
+    pub fn refuse(&mut self, text: String, value: String, why: String) {
+        if let Some(own) = &mut self.subnets {
+            (own.text, own.value, own.is_told) = (text, value, false);
+            own.why = Some(why.clone());
+            self.said = why;
+        }
     }
 
     /// Le schéma s'enregistre, ou se quitte : une déclaration nommée se garde si elle est possible. Sinon, elle reste ouverte ; `closes` :
@@ -305,7 +432,7 @@ impl Vlans {
         });
         (self.row, self.reveals) = (beside, beside);
         self.enters = Some(beside.map_or(Enter::First, Enter::Row));
-        (self.open, self.naming) = (None, None);
+        (self.open, self.naming, self.subnets) = (None, None, None);
         self.said.clear();
     }
 
@@ -317,7 +444,7 @@ impl Vlans {
         room: Room,
         seen: Option<(Work, &Session)>,
         carries: bool,
-    ) -> Option<Ask> {
+    ) -> Vec<Ask> {
         let has_room = room.opens_alone || !carries;
         self.room = (self.is_open && has_room && seen.is_some()).then_some(room);
         if !self.is_open {
@@ -325,11 +452,11 @@ impl Vlans {
                 own: Vec::new(),
                 ..Self::default()
             };
-            return None;
+            return Vec::new();
         }
         let Some((work, session)) = seen else {
             self.own.clear();
-            return None;
+            return Vec::new();
         };
         let was = self.seen.as_ref().map(|(own, version, _)| (*own, *version));
         if was.is_some_and(|(own, _)| own != work) {
@@ -342,7 +469,7 @@ impl Vlans {
                 ..Self::default()
             };
             self.read(work, session);
-            return lost;
+            return Vec::from_iter(lost);
         }
         if was != Some((work, session.version())) {
             self.read(work, session);
@@ -356,18 +483,23 @@ impl Vlans {
             list.is_some_and(|list| list.iter().any(|line| line.number == number))
         };
         if self.open.is_some_and(|open| !has(open)) {
-            // Annulé, ou retiré : le nom qui se tapait n'a plus où aller.
+            // Annulé, ou retiré : ce qui se tapait n'a plus où aller.
             self.open = None;
-            let naming = self.naming.take().filter(|own| own.text != own.value);
-            return naming.map(|own| Ask::Lose(own.text));
+            return Vec::from_iter(self.lost_line().map(Ask::Lose));
         }
-        None
+        Vec::new()
+    }
+
+    /// Le texte qui se tapait dans la fiche.
+    fn lost_line(&mut self) -> Option<String> {
+        let all = [self.naming.take(), self.subnets.take()];
+        let mut all = all.into_iter().flatten().filter(Naming::is_typed);
+        all.next().map(|own| own.text)
     }
 
     fn lost(&mut self) -> Option<Ask> {
-        let naming = self.naming.take().filter(|own| own.text != own.value);
         let form = self.form.take().map(|form| one_line(&form.name));
-        let text = naming.map(|own| own.text).or(form);
+        let text = self.lost_line().or(form);
         text.filter(|text| !text.is_empty()).map(Ask::Lose)
     }
 

@@ -842,6 +842,69 @@ fn un_schema_sans_adresse_dit_quoi_faire() {
     }
 }
 
+/// Son bouton mène au champ où une plage s'écrit ; l'adressage la montre dès qu'on y revient.
+#[test]
+fn sans_plage_le_bouton_mene_ou_l_on_ecrit() {
+    let near = Device::new(object("a"), "pc", "PC-1", Position::default());
+    let empty = Document::new("Vide", vec![near], Vec::new()).unwrap();
+    let vlans = [30, 10].map(|own| Vlan {
+        id: object(&format!("v{own}")),
+        number: VlanId::new(own).unwrap(),
+        name: String::new(),
+        color: None,
+        details: None,
+    });
+    let known = empty.clone().with_vlans(vlans.to_vec()).unwrap();
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = sized(size, known.clone());
+        enter(&mut window);
+        press(&mut window, "VLAN du schéma…");
+        settle(&mut window);
+        assert!(!is_shown(&window, PANEL), "{size:?}");
+        assert_eq!(
+            focused(&window).as_deref(),
+            Some("Sous-réseaux du VLAN 10"),
+            "{size:?}"
+        );
+        retype(&mut window, "10.0.10.0/24");
+        key(&mut window, Key::Enter);
+        // À 470, la barre du bas est sous le panneau.
+        for _ in 0..2 {
+            key(&mut window, Key::Escape);
+            settle(&mut window);
+        }
+        enter(&mut window);
+        let all = lines(&window, TABLE);
+        assert!(
+            all.len() == 1 && all[0].contains("10.0.10.0/24"),
+            "{size:?} {all:?}"
+        );
+        // Annulée, la plage s'en va aussitôt du tableau ouvert.
+        window.state_mut().session_mut().undo().unwrap();
+        wait(&mut window);
+        assert!(read(&window).contains(texts::EMPTY), "{size:?}");
+
+        // Sans aucun VLAN, il faut d'abord en déclarer un.
+        let mut window = sized(size, empty.clone());
+        enter(&mut window);
+        press(&mut window, "VLAN du schéma…");
+        settle(&mut window);
+        assert_eq!(focused(&window).as_deref(), Some("Numéro"), "{size:?}");
+        // En lecture seule, rien ne s'écrit : on n'ouvre que la liste.
+        let mut window = sized(size, empty.clone());
+        window.state_mut().session_mut().freeze(true);
+        enter(&mut window);
+        press(&mut window, "VLAN du schéma…");
+        settle(&mut window);
+        assert!(window.query_by_label("Numéro").is_none(), "{size:?}");
+        assert_eq!(
+            focused(&window).as_deref(),
+            Some("Fermer les VLAN du schéma"),
+            "{size:?}"
+        );
+    }
+}
+
 /// Le texte à 150 % : la réserve et le champ tiennent, à toutes les tailles.
 #[test]
 fn a_150_pour_cent_tout_tient() {

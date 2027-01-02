@@ -110,7 +110,11 @@ impl Dice {
         let all = [1, 10, 30].map(|number| vlan(number).unwrap());
         let number = self.one(&all);
         let color = self.one(&[None, Some(Color([1, 2, 3]))]);
-        match self.roll(5) {
+        match self.roll(6) {
+            5 => Command::SetVlan {
+                number,
+                change: VlanChange::Subnets(vec![name; self.roll(3)]),
+            },
             0 => Command::DeclareVlans {
                 vlans: (0..self.roll(4)).map(|_| (self.one(&all), color)).collect(),
             },
