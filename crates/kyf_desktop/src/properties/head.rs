@@ -58,8 +58,10 @@ const PICTURE: f32 = 27.0;
 /// Le nom : sa taille, la hauteur d'une ligne, puis celle du type et de l'adresse.
 const NAME: f32 = 14.5;
 const LINES: (f32, f32) = (19.0, 18.0);
-/// Ce que le champ du nom ajoute autour du texte, qui ne bouge pas, et sa hauteur.
-pub(super) const FIELD: (f32, f32, f32) = (6.0, 3.0, 22.0);
+/// Ce que le champ du nom ajoute au-dessus du texte, qui ne bouge pas, et sa hauteur ; puis ce qui sépare ce champ de l'image, cadre du
+/// clavier compris.
+const FIELD: (f32, f32) = (3.0, 22.0);
+const BESIDE_PICTURE: f32 = 4.0;
 /// Côté d'un bouton, ce qui reste à leur droite, et entre le nom et eux.
 const BUTTON: f32 = 28.0;
 const RIGHT: f32 = 8.0;
@@ -104,6 +106,12 @@ fn lay(ui: &Ui, text: &str, (font, tall): (FontId, f32), color: Color32, width: 
 }
 
 impl Properties {
+    /// Ce que le champ du nom ajoute à gauche de son texte.
+    pub(super) fn beside_name(&self) -> f32 {
+        let is_below = self.room.is_some_and(|room| room.is_below);
+        if is_below { BELOW } else { ASIDE }.between - BESIDE_PICTURE
+    }
+
     /// Fait dire « Copié » une seule fois, et l'oublie quand son temps est passé.
     pub(super) fn say_copied(&mut self, ui: &Ui) {
         let now = ui.input(|input| input.time);
@@ -254,7 +262,7 @@ impl Properties {
         let stays = self.heading.is_open && self.enters != Some(Enter::First);
         self.heading.is_open = changes && (stays || comes);
         if self.heading.is_open {
-            let (aside, above, tall) = FIELD;
+            let (aside, (above, tall)) = (self.beside_name(), FIELD);
             let corner = at - vec2(aside, above);
             let place = Rect::from_min_max(corner, pos2(end, corner.y + tall));
             let row = Row {
@@ -280,7 +288,7 @@ impl Properties {
             }
             return notes;
         }
-        let place = Rect::from_min_size(at, name.size()).expand2(vec2(FIELD.1, 2.0));
+        let place = Rect::from_min_size(at, name.size()).expand2(vec2(FIELD.0, 2.0));
         if changes {
             let id = name_id();
             let response = ui.interact(place, id, Sense::click());
