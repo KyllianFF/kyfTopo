@@ -112,9 +112,22 @@ fn une_passerelle_hors_du_sous_reseau_se_dit() {
     }
     assert!(doubt(&one, "10.0.99.1, 10.0.98.1").is_some());
     assert!(doubt(&one, "10.0.99").is_some(), "ne se lit pas");
-    // Un de ses ports y est : rien n'étonne.
+    for near in ["fe80::1%eth0", "fe80::1%eth0/64"] {
+        assert_eq!(doubt(&one, near), None, "{near}");
+    }
+    // Seule l'adresse de gestion compte : un port ne dit rien de la passerelle.
     one.interfaces[0].address = Some("10.0.98.2/24".to_owned());
-    assert_eq!(doubt(&one, "10.0.98.1"), None);
+    assert!(doubt(&one, "10.0.98.1").is_some());
+    for unsure in [
+        "",
+        "10.0.99.2",
+        "10.0.99.2/24, 10.0.97.2/24",
+        "2001:db8::2/64",
+        "dhcp",
+    ] {
+        one.address = Some(unsure.to_owned());
+        assert_eq!(doubt(&one, "10.0.98.1"), None, "{unsure}");
+    }
     // `/32` ne dit que lui-même.
     one.interfaces[0].address = None;
     one.address = Some("10.0.99.2/32".to_owned());
@@ -210,11 +223,44 @@ fn donner_un_vlan_dit_ses_effets_et_s_annule_d_un_pas() {
     assert_eq!(
         access.effects,
         [
+            "1/2 a un VLAN voix qui ne compte plus.",
             "1/3 passe en accès.",
             "1/3 garde ses VLAN tagués dans le fichier, sans qu'ils comptent.",
             "1/1 et 1/2 quittent le VLAN 10.",
             "1/3 quitte le VLAN 1.",
         ]
+    );
+}
+
+/// Un trunk sans liste reste comme il est, et une voix gardée qui revient se dit.
+#[test]
+fn un_trunk_sans_liste_et_une_voix_gardee_se_disent() {
+    let mut voiced = vlans(PortMode::Trunk, None, Some("30"));
+    voiced.as_mut().unwrap().voice = Some(number(20));
+    let ports = vec![
+        port("1/1", 1_000, vlans(PortMode::Trunk, None, None)),
+        port("1/2", 1_000, vlans(PortMode::Hybrid, Some(1), None)),
+        port("1/3", 1_000, voiced),
+    ];
+    let whole = document(vec![device("sw", ports)], vec![], vec![]);
+    let weigh = |names: &[&str], is_tagged: bool| {
+        let ports: Vec<ObjectId> = names.iter().map(|name| id(name)).collect();
+        details::grant(&whole, own(&whole), &ports, number(99), is_tagged)
+    };
+    let bare = weigh(&["1/1", "1/2"], true);
+    assert!(bare.command.is_none());
+    assert_eq!(
+        bare.effects,
+        [
+            "1/1 et 1/2 n'ont pas de liste de VLAN : rien n'y change.",
+            "Rien à ajouter."
+        ]
+    );
+    let access = weigh(&["1/3"], false);
+    assert!(
+        access
+            .effects
+            .contains(&"1/3 a un VLAN voix qui compte de nouveau.".to_owned())
     );
 }
 

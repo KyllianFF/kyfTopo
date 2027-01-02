@@ -692,11 +692,9 @@ impl Properties {
             self.heading.is_open = false;
         }
         // Aller aux VLAN du schéma met le tiroir de côté : ce que l'on donnait attend son retour.
-        let (is_open, target) = (self.is_open, self.target.as_ref());
-        self.granted.form.take_if(|form| {
-            let is_there = target.is_some_and(|own| form.is_for(own.work, own.only()));
-            !is_open || !is_there
-        });
+        let target = self.target.as_ref().filter(|_| self.is_open);
+        self.granted
+            .follows(target.and_then(|own| Some((own.work, own.only()?))));
         let is_gone = |work: Work, objects: &[ObjectId]| {
             let own = self.target.as_ref().filter(|_| is_shown);
             own.is_none_or(|own| own.work != work || own.written() != objects)

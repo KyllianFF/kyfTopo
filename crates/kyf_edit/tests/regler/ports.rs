@@ -1,7 +1,7 @@
 //! Le nom, le débit, la coupure et les VLAN des ports.
 
 use crate::{done, id, idle, list, office, port, refused, set_ports, speed, trunk, vlan};
-use kyf_edit::{Command, PortSetting, Refusal, VlanSetting, vlan_owner};
+use kyf_edit::{Command, PortSetting, Refusal, VlanSetting, vlan_owner, vlans_after};
 use kyf_model::{MAX_SHORT_TEXT, PortMode, PortVlans};
 
 fn rename(port: &str, name: &str) -> Command {
@@ -198,4 +198,17 @@ fn une_liste_pleine_ne_perd_rien() {
         &vlans("p1", VlanSetting::Tagged(list(&full.join(",")))),
     );
     idle(&start, &vlans("p1", VlanSetting::AlsoTagged(vlan(4001).unwrap())));
+}
+
+/// Sans liste, un trunk porte peut-être tout : un VLAN de plus ne le réduit pas à lui seul.
+#[test]
+fn un_trunk_sans_liste_ne_se_reduit_pas() {
+    for mode in [PortMode::Trunk, PortMode::Hybrid] {
+        let before = PortVlans {
+            mode,
+            ..PortVlans::default()
+        };
+        let after = vlans_after(Some(&before), &VlanSetting::AlsoTagged(vlan(99).unwrap()));
+        assert_eq!(after, Some(before));
+    }
 }

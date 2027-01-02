@@ -262,11 +262,13 @@ impl<'a> Edit<'a> {
 }
 
 /// Ce VLAN tagué de plus. Déjà là, ou non tagué, il y passe : rien ne change. Une liste gardée par un port en accès compte de nouveau.
+///
+/// Un trunk sans liste ne dit pas ce qu'il porte : un oubli, ou tous. Lui en écrire une d'un seul VLAN lui retirerait les autres : il reste.
 fn also_tag(vlans: &mut Option<PortVlans>, vlan: VlanId) {
     let own = vlans.clone().unwrap_or_default();
-    let counts = own.mode != PortMode::Access;
+    let counts = vlans.as_ref().is_some_and(|own| own.mode != PortMode::Access);
     let has = own.tagged.as_ref().is_some_and(|list| lists(list, vlan));
-    if own.untagged == Some(vlan) || has && counts {
+    if own.untagged == Some(vlan) || counts && (has || own.tagged.is_none()) {
         return;
     }
     let tagged = if has {

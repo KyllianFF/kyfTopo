@@ -184,10 +184,12 @@ struct Effects<'a> {
     /// Leurs VLAN tagués gardés ne comptent plus, ou comptent de nouveau.
     kept: Vec<&'a str>,
     back: Vec<&'a str>,
-    /// Leur VLAN voix ne compte plus.
+    /// Leur VLAN voix ne compte plus, ou compte de nouveau.
     voice: Vec<&'a str>,
-    /// L'ont déjà, ou en ont trop.
+    heard: Vec<&'a str>,
+    /// L'ont déjà, sont des trunks sans liste, ou en ont trop.
     already: Vec<&'a str>,
+    bare: Vec<&'a str>,
     full: Vec<&'a str>,
     off: Vec<&'a str>,
 }
@@ -228,6 +230,8 @@ pub fn grant(
         if before == after.as_ref() {
             if carries(before, vlan) {
                 effects.already.push(name);
+            } else if before.is_some_and(|own| tagged(own).is_none()) {
+                effects.bare.push(name);
             } else {
                 effects.full.push(name);
             }
@@ -292,6 +296,11 @@ impl<'a> Effects<'a> {
     fn compare(&mut self, name: &'a str, before: Option<&PortVlans>, after: &PortVlans) {
         let was = before.map(|own| own.mode);
         let kept = before.and_then(|own| own.tagged.as_ref()).is_some();
+        match (before.and_then(voice), voice(after)) {
+            (Some(_), None) => self.voice.push(name),
+            (None, Some(_)) => self.heard.push(name),
+            _ => {}
+        }
         if after.mode == PortMode::Access {
             if was.is_some_and(|mode| mode != PortMode::Access) {
                 self.access.push(name);
@@ -317,9 +326,6 @@ impl<'a> Effects<'a> {
             }
             if kept {
                 self.back.push(name);
-            }
-            if before.is_some_and(|own| voice(own).is_some()) {
-                self.voice.push(name);
             }
         }
     }
@@ -369,6 +375,11 @@ impl<'a> Effects<'a> {
             "garde ses VLAN tagués dans le fichier, sans qu'ils comptent.",
             "gardent leurs VLAN tagués dans le fichier, sans qu'ils comptent.",
         );
+        say(
+            &self.heard,
+            "a un VLAN voix qui compte de nouveau.",
+            "ont un VLAN voix qui compte de nouveau.",
+        );
         for (left, names) in &self.left {
             say(
                 names,
@@ -381,6 +392,11 @@ impl<'a> Effects<'a> {
             format!("sont déjà dans le VLAN {vlan} : rien n'y change."),
         ];
         say(&self.already, &already[0], &already[1]);
+        say(
+            &self.bare,
+            "n'a pas de liste de VLAN : rien n'y change.",
+            "n'ont pas de liste de VLAN : rien n'y change.",
+        );
         say(
             &self.full,
             "a trop de VLAN pour un de plus : rien n'y change.",

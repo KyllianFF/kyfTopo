@@ -105,6 +105,65 @@ fn un_vlan_mene_a_ses_ports() {
         .unwrap();
     press(&mut window, &first);
     assert!(window.query_by_label("Ajouter un port").is_some(), "{first}");
+    // Le clavier arrive sur la ligne du port, et pas dans le vide.
+    let on = focused(&window).unwrap_or_default();
+    let ports = device(&window, "SW-Core").interfaces;
+    let own = ports.iter().find(|own| on.contains(&own.name));
+    assert!(own.is_some(), "{on:?}");
+    key(&mut window, Key::ArrowDown);
+    assert_ne!(focused(&window).unwrap_or_default(), on);
+}
+
+/// Choisir un autre équipement met le formulaire de côté ; il revient avec le sien, et lui seul.
+#[test]
+fn ce_que_l_on_donnait_attend_le_retour() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = sized(size, Sample::Siege);
+        network(&mut window, "SW-Core");
+        press(&mut window, GRANT);
+        pick(&mut window, "VLAN : Choisir…", "99 Gestion");
+        window.event(Event::Text("1/21-1/24".to_owned()));
+        window.run();
+        network(&mut window, "SW-Etage1");
+        assert!(
+            window.query_by_role_and_label(Role::Button, NOW).is_none(),
+            "{size:?}"
+        );
+        network(&mut window, "SW-Core");
+        assert!(reads(&window, "VLAN : 99 Gestion"), "{size:?}");
+        assert!(reads(&window, "1/21-1/24"), "{size:?}");
+    }
+}
+
+/// Collés et validés dans la même image, les ports attendent que leurs effets se soient lus.
+#[test]
+fn rien_ne_s_ecrit_avant_d_avoir_ete_dit() {
+    let mut window = wide();
+    network(&mut window, "SW-Core");
+    press(&mut window, GRANT);
+    pick(&mut window, "VLAN : Choisir…", "99 Gestion");
+    window
+        .get_by_role_and_label(Role::RadioButton, "Tagué")
+        .click_accesskit();
+    window.run();
+    window.get_by_role_and_label(Role::TextInput, "Ports").focus();
+    window.run();
+    let before = window.state().session().document().clone();
+    // `event` et `key_press` prennent une image chacun : ici, tout arrive dans la même.
+    let enter = Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let both = [Event::Text("1/21-1/24".to_owned()), enter];
+    window.input_mut().events.extend(both);
+    window.run();
+    assert_eq!(*window.state().session().document(), before);
+    assert!(reads(&window, "4 ports passent en trunk."));
+    key(&mut window, Key::Enter);
+    assert_ne!(*window.state().session().document(), before);
 }
 
 /// Au clavier, à toutes les tailles : le VLAN, les ports, comment, puis un seul Ctrl+Z.

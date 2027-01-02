@@ -20,7 +20,7 @@ use kyf_app::files::Work;
 use kyf_app::model::{Device, ObjectId, VlanId, one_line};
 use kyf_app::plan::Version;
 use kyf_scene::font::Face;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// Un VLAN : sa hauteur, autour de son numéro, puis entre lui et le bord, et entre deux.
@@ -56,8 +56,8 @@ impl Form {
         Id::unique(("VLAN à donner", self.work, &self.device, field))
     }
 
-    pub(super) fn is_for(&self, work: Work, device: Option<&ObjectId>) -> bool {
-        self.work == work && Some(&self.device) == device
+    fn is_for(&self, work: Work, device: &ObjectId) -> bool {
+        self.work == work && self.device == *device
     }
 
     fn is_empty(&self) -> bool {
@@ -69,6 +69,8 @@ impl Form {
 #[derive(Default)]
 pub(super) struct Granted {
     pub(super) form: Option<Form>,
+    /// Ce que l'on donnait ailleurs quand on a choisi autre chose : chacun revient avec son équipement.
+    aside: HashMap<(Work, ObjectId), Form>,
     /// Relus quand le schéma change.
     seen: Option<(Work, ObjectId, Version)>,
     list: Arc<PortsVlans>,
@@ -82,6 +84,20 @@ impl Granted {
     /// Vrai si quelque chose est noté dans le formulaire.
     pub(super) fn is_typing(&self) -> bool {
         self.form.as_ref().is_some_and(|form| !form.is_empty())
+    }
+
+    /// On regarde maintenant cet équipement, ou aucun : le formulaire d'un autre l'attend, et le sien revient.
+    pub(super) fn follows(&mut self, now: Option<(Work, &ObjectId)>) {
+        let is_other = |form: &mut Form| !now.is_some_and(|(work, device)| form.is_for(work, device));
+        if let Some(form) = self.form.take_if(is_other).filter(|form| !form.is_empty()) {
+            self.aside.insert((form.work, form.device.clone()), form);
+        }
+        if self.form.is_none()
+            && !self.aside.is_empty()
+            && let Some((work, device)) = now
+        {
+            self.form = self.aside.remove(&(work, device.clone()));
+        }
     }
 
     /// Vrai si le clavier est dans le champ des ports et que rien n'y est tapé : Ctrl+Z est alors pour le schéma.
@@ -212,8 +228,9 @@ impl Properties {
                 }
                 if response.clicked() {
                     self.granted.at = rank;
+                    // Le clavier arrive sur la ligne dépliée : aucun filtre ne la cache.
                     self.goes_to(ui, Tab::Ports, asks);
-                    self.enters = None;
+                    self.ports.empty_filter();
                     self.ports.unfold(one.first.clone());
                 }
                 response.on_hover_cursor(CursorIcon::PointingHand);
@@ -335,7 +352,9 @@ impl Properties {
             // Tout le formulaire se voit dès qu'il s'ouvre.
             ui.scroll_to_rect(all.expand2(vec2(0.0, 6.0)), None);
         }
-        if form.told != said {
+        // Tapés et validés dans la même image, les ports ne diraient leurs effets qu'une fois écrits : il faut les valider encore.
+        let was_told = form.told == said;
+        if !was_told {
             // Ce que cela change se voit avant de s'écrire : Entrée, dans le champ, suffit à le faire.
             if !said.is_empty() {
                 ui.scroll_to_rect(all.with_min_y(ports_top).expand2(vec2(0.0, 6.0)), None);
@@ -345,7 +364,7 @@ impl Properties {
         self.granted.form = Some(form);
         if is_left {
             self.fold_grant();
-        } else if let (true, Some(command), Some(grant)) = (goes, command, grant) {
+        } else if let (true, Some(command), Some(grant)) = (goes && was_told, command, grant) {
             asks.push(Ask::Grant(command, grant.done));
         }
     }
