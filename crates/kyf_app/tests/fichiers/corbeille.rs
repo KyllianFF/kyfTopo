@@ -292,6 +292,43 @@ fn un_travail_non_enregistre_retient_le_fichier() {
     assert_eq!(world.tabs.all().len(), 1);
 }
 
+/// Le disque tarde, et le schéma ouvert n'a jamais été modifié : rien ne part, mais on ne parle pas d'un travail non enregistré. Un peu plus
+/// tard, le même geste suffit.
+#[test]
+fn un_disque_lent_ne_fait_pas_croire_a_un_travail_perdu() {
+    // Le contrôle de ce fichier ne répond plus ; ou bien l'onglet d'avant, enregistré puis fermé, attend encore que sa copie de reprise parte.
+    for is_copy in [false, true] {
+        let mut world = listed(&[T]);
+        if is_copy {
+            let work = world.open(T);
+            world.edit(35.0);
+            world.pass(ms(700));
+            world.slow(ms(20), s(20));
+            world.tabs.close(work, world.now);
+            world.pass(s(1));
+            world.open(T);
+        } else {
+            world.tabs.open([T.into()]);
+            world.pass(ms(30));
+            world.mute(T, true);
+        }
+        let last = world.document();
+        assert!(holds(&world, T, &last), "tout son travail est dans son fichier");
+        world.said();
+        world.tabs.recycle(line(T), world.now);
+        world.pass(s(6));
+        let expected = Notice::NotRemoved("temoin-7f3".into(), Failure::Late);
+        assert_eq!(world.said(), [expected], "copie : {is_copy}");
+        assert!(holds(&world, T, &last) && binned(&world).is_empty());
+        assert_eq!(world.tabs.all().len(), 1);
+        world.mute(T, false);
+        world.pass(s(40));
+        recycle(&mut world, line(T));
+        assert_eq!(world.said(), [Notice::Recycled("temoin-7f3".into(), true)]);
+        assert!(holds(&world, &binned(&world)[0], &last));
+    }
+}
+
 /// Critère 51.
 #[test]
 fn sans_corbeille_rien_ne_s_efface_avant_la_reponse() {
