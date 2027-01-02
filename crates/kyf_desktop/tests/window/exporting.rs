@@ -880,6 +880,36 @@ fn under(window: &Window, at: egui::Pos2) -> Option<(Role, String)> {
     seek(window.root().accesskit_node(), at)
 }
 
+/// En tableau : les équipements, ou l'adressage. Le choix ne sort pas du tableau.
+#[test]
+fn le_tableau_liste_les_equipements_ou_l_adressage() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut bench = siege(builder(Theme::Light, size, 1.0));
+        crate::review::put(&mut bench.window, crate::addressing::planche());
+        begin(&mut bench);
+        choose(&mut bench, CSV, "Tableau (.csv)");
+        let read = crate::review::read(&bench.window);
+        assert!(read.contains("une ligne par équipement"), "{size:?} {read}");
+        press(&mut bench, "Contenu\u{a0}: Adressage");
+        ready(&mut bench);
+        let read = crate::review::read(&bench.window);
+        assert!(read.contains("une ligne par adresse prise"), "{size:?} {read}");
+        assert!(read.contains("2 adresses n'y sont pas"), "{size:?} {read}");
+        let to = bench.folder.at("Plan.csv");
+        bench.plan(&[&to]);
+        press(&mut bench, CHOOSE);
+        done(&mut bench, "exporté");
+        let text = std::fs::read_to_string(&to).unwrap();
+        let mut lines = text.lines();
+        let head = "\u{feff}VLAN;Nom;Plage;Passerelle;Adresse;Équipement;Port;Page";
+        assert_eq!(lines.next(), Some(head));
+        assert_eq!(
+            lines.next(),
+            Some("10;Bureaux;10.0.10.0/24;10.0.10.1;10.0.10.1;SW-Core;Vlan10;Page 1")
+        );
+    }
+}
+
 /// Tout le parcours jusqu'au fichier écrit, dans chaque format, avec et sans masque, à la souris puis par ce que Windows trouve sous un
 /// point, comme une loupe ou un lecteur d'écran.
 #[test]

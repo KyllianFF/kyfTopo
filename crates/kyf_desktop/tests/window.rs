@@ -25,6 +25,12 @@ mod add;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/addressing.rs"]
+mod addressing;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/arrange.rs"]
 mod arrange;
 #[allow(

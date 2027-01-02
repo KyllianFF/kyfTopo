@@ -12,6 +12,7 @@ pub mod panel;
 mod pieces;
 mod port_fields;
 mod ports;
+mod spare;
 mod union;
 pub mod vlans;
 mod voice;
@@ -209,6 +210,10 @@ pub enum Ask {
     Deed(Deed),
     /// Ouvrir « VLAN du schéma ».
     Vlans,
+    /// Ouvrir « Adressage ».
+    Addressing,
+    /// Donner cette adresse à l'équipement, ou à ce port.
+    Give(Option<ObjectId>, std::net::IpAddr),
     /// Revenir à la revue.
     Review {
         by_key: bool,
@@ -315,6 +320,7 @@ pub struct Properties {
     /// Quand il a commencé à monter du bas.
     opened: Option<f64>,
     network: addresses::Network,
+    spares: spare::Spares,
     ports: ports::Ports,
     inventory: inventory::Inventory,
     links: cable::Links,

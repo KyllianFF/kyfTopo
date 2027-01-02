@@ -1,0 +1,139 @@
+//! « Adressage » dans la fenêtre : l'ouvrir, aller à une adresse, la copier, en donner une, le fermer.
+
+use super::App;
+use crate::addressing::{Ask, Panel};
+use crate::bar::Bars;
+use crate::review::Travel;
+use crate::theme::Palette;
+use eframe::egui::{Context, Id, Ui};
+use kyf_app::Command;
+use kyf_app::addressing::texts;
+use kyf_app::model::ObjectId;
+use std::net::IpAddr;
+
+impl App {
+    /// Le panneau, en lecture.
+    pub fn addressing(&self) -> &Panel {
+        &self.addressing
+    }
+
+    /// « Adressage… », du menu des vues ou de l'onglet « Réseau ». Le tiroir garde son état : il revient avec sa place.
+    pub(super) fn open_addressing(&mut self, ui: &Ui) {
+        self.keep_typing(ui.ctx());
+        self.catalog.close();
+        self.insert.close();
+        // Dans une petite fenêtre, une tuile ou un câble en main lui prendrait sa place.
+        self.tools.disarm(self.open.session_mut());
+        self.review.close();
+        self.leave_vlans(ui.ctx());
+        let by_mouse = ui.input(|input| input.pointer.any_released());
+        self.addressing.open(!by_mouse);
+        ui.ctx().request_repaint();
+    }
+
+    /// Le ferme. `by_key` : le clavier va au plan.
+    fn close_addressing(&mut self, ui: &Ui, by_key: bool) {
+        self.addressing.close();
+        if by_key && !self.properties.back_to_addressing() {
+            self.leave_properties(ui, true);
+        }
+        ui.ctx().request_repaint();
+    }
+
+    /// Échap pour lui : le plus proche d'abord, puis il se ferme.
+    pub(super) fn escape_addressing(&mut self, ui: &Ui, focused: Option<Id>) {
+        if self.addressing.escape(focused) {
+            self.close_addressing(ui, true);
+        }
+        ui.ctx().request_repaint();
+    }
+
+    /// Ses touches, avant que le plan ne les voie.
+    pub(super) fn addressing_keys(&mut self, ui: &Ui, bars: &Bars) {
+        if let Some(ask) = self.addressing.listen(ui.ctx()) {
+            self.do_addressing(ui, ask, bars);
+        }
+    }
+
+    /// Le pose, et fait ce qu'il demande.
+    pub(super) fn show_addressing(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
+        let rises = match self.addressing.room() {
+            Some(_) => self.drawer.rises(ui),
+            None => 0.0,
+        };
+        for ask in self.addressing.show(ui, palette, rises) {
+            self.do_addressing(ui, ask, bars);
+        }
+    }
+
+    fn do_addressing(&mut self, ui: &Ui, ask: Ask, bars: &Bars) {
+        ui.ctx().request_repaint();
+        match ask {
+            Ask::Close { by_key } => self.close_addressing(ui, by_key),
+            Ask::Choose(device) => self.go_to_holder(ui, device, bars),
+            Ask::Copy(address) => {
+                ui.ctx().copy_text(address.to_string());
+                self.say(texts::copied(address));
+            }
+            Ask::CopyTable => {
+                if let Some(own) = self.addressing.known(self.open.session()).cloned() {
+                    ui.ctx().copy_text(own.table());
+                    self.say(texts::copied_table(&own));
+                }
+            }
+            Ask::Vlans => self.open_vlans(ui),
+        }
+    }
+
+    /// Choisit l'équipement qui a cette adresse, et y va, page comprise. Le panneau reste ouvert.
+    fn go_to_holder(&mut self, ui: &Ui, device: ObjectId, bars: &Bars) {
+        self.addressing.went();
+        if self.session().document().device(&device).is_none() {
+            // Retiré depuis le dernier calcul.
+            return;
+        }
+        self.keep_typing(ui.ctx());
+        let all = [device];
+        if let Some(page) = self.session().best_page(&all) {
+            self.turn_page(page, ui.ctx());
+        }
+        let session = self.open.session_mut();
+        session.select_only(all.iter().cloned());
+        self.pointed = session.selection().to_vec();
+        let to = session.view_of(&all, bars.insets());
+        let from = session.view();
+        self.travel = self.open.shown().and_then(|work| Travel::new(work, from, to));
+    }
+
+    /// « La donner à… » : l'adresse libre remplace celle de l'équipement, ou de ce port. Un seul pas, que « Annuler » défait.
+    pub(super) fn give_address(&mut self, port: Option<ObjectId>, address: IpAddr, ctx: &Context) {
+        self.keep_typing(ctx);
+        let Some(device) = self.session().selected() else {
+            return;
+        };
+        let (id, name) = (device.id.clone(), device.name.clone());
+        let before = match &port {
+            Some(port) => {
+                let mut all = device.interfaces.iter();
+                all.find(|own| own.id == *port)
+                    .and_then(|own| own.address.clone())
+            }
+            None => device.address.clone(),
+        };
+        let prefix = self
+            .addressing
+            .known(self.open.session())
+            .and_then(|own| own.ranges.get(own.range_of(address)?))
+            .map(|range| range.subnet.prefix());
+        let command = Command::SetAddress {
+            device: id,
+            port,
+            address: texts::written(address, prefix, before.as_deref()),
+        };
+        match self.session_mut().play(&command) {
+            Ok(Some(_)) => self.say(texts::given(address, &name, self.session().version())),
+            Ok(None) => {}
+            Err(refused) => self.refuse(&refused, ctx),
+        }
+    }
+}

@@ -99,7 +99,7 @@ pub fn read(text: &str) -> Result<Written, Unread> {
 
 impl Written {
     /// Vrai pour l'adresse d'une seule machine.
-    fn is_one_host(self) -> bool {
+    pub(crate) fn is_one_host(self) -> bool {
         match self.address {
             IpAddr::V4(own) => {
                 let bits = own.to_bits();

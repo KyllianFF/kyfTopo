@@ -3,6 +3,7 @@
 use super::mask::Left;
 use super::picture::Told;
 use super::sheets::{PageLine, Paper, Remedy};
+use super::table::Listing;
 use super::{Done, Format, MAX_SIDE, Unmade, Unwritten};
 use crate::file_texts::{self, Asked, Button, Phrase};
 use crate::files::{Failure, shown_name};
@@ -156,6 +157,31 @@ pub fn numbers(number: usize) -> String {
 
 /// Dans un tableau.
 pub(super) const LISTED: &str = "une ligne par équipement, toutes pages confondues";
+
+/// Le choix de ce qu'il liste.
+pub const CONTENT: &str = "Contenu";
+/// Ce choix.
+pub const LISTINGS: [(&str, Listing); 2] = [
+    ("Équipements", Listing::Devices),
+    ("Adressage", Listing::Addresses),
+];
+
+/// Dans un tableau de l'adressage : ce qu'est une ligne, puis ce qui n'y est pas.
+pub(super) fn ranges(devices: usize, uncounted: usize) -> Vec<String> {
+    let mut all = vec![
+        "une ligne par adresse prise\u{a0}: VLAN, nom, plage, passerelle, adresse, équipement, port, page"
+            .to_owned(),
+    ];
+    if devices > 0 {
+        let own = many(devices, "équipement n'y est pas", "équipements n'y sont pas");
+        all.push(format!("{own}\u{a0}: sans adresse qui compte dans une plage"));
+    }
+    if uncounted > 0 {
+        let own = many(uncounted, "adresse n'y est pas", "adresses n'y sont pas");
+        all.push(format!("{own}\u{a0}: DHCP, sans masque ou illisible"));
+    }
+    all
+}
 
 /// Ce qu'un tableur changerait dans ces colonnes, et comment l'éviter. `None` s'il n'y a rien à craindre.
 pub(super) fn risky((columns, [cuts, rounds]): (Vec<&'static str>, [bool; 2])) -> Option<String> {

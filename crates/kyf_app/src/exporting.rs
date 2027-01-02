@@ -10,6 +10,7 @@ mod gravity;
 mod lacks;
 pub mod mask;
 mod picture;
+mod ranges;
 mod readable;
 pub mod sheets;
 pub mod table;
@@ -37,7 +38,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use table::Table;
+pub(crate) use table::guarded;
+use table::{Listing, Table};
 
 /// Dans quoi l'on exporte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -142,6 +144,8 @@ pub struct Wish {
     pub sheets: Sheets,
     /// Vrai si les numéros de série et d'inventaire ne doivent pas sortir non plus, ceux des membres d'une pile compris.
     pub hides_numbers: bool,
+    /// Ce que liste un tableau. Les autres formats n'en tiennent pas compte.
+    pub listing: Listing,
 }
 
 impl Wish {
@@ -155,6 +159,7 @@ impl Wish {
             following: None,
             sheets: Sheets::default(),
             hides_numbers: hidden.any(),
+            listing: Listing::default(),
         }
     }
 
@@ -465,6 +470,17 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             closer = (told.has_ports, told.has_speeds);
             (printed.bytes, texts::lacking(told.waiting, told.cut))
         }
+        Format::Csv if wish.listing == Listing::Addresses => {
+            let probes = (&mut mask, &mut probe);
+            let own = ranges::list(whole, &document, wish.hidden, probes, stops)?;
+            (names, addresses, places) = (own.names, own.addresses, own.places);
+            (has_numbers, warns) = (own.has_numbers, false);
+            let bytes = own.table.bytes();
+            let mut all = own.changes;
+            all.extend(texts::risky(own.table.risky()));
+            table = Some(Arc::new(own.table));
+            (bytes, all)
+        }
         Format::Csv => {
             mask.forget();
             let probes = (&mut mask, &mut probe);
@@ -497,7 +513,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     // Avant tout le reste : c'est ce que l'on montrerait sans le vouloir.
     let named = texts::named_apart(named_apart, wish.format.is_picture());
     changes.splice(0..0, named);
-    let lacks = Lacks::of(original, wish.format, closer);
+    // L'adressage dit lui-même ce qui n'y est pas.
+    let has_lacks = wish.format != Format::Csv || wish.listing == Listing::Devices;
+    let lacks = Lacks::of(original, wish.format, closer).filter(|_| has_lacks);
     // Le nom proposé est un texte comme un autre : ce qui y reste se dit aussi.
     let name = safe_stem(&mask.text(&subject.name));
     let mut left = mask.left();

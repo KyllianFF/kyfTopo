@@ -28,6 +28,7 @@ impl App {
         }
         self.keep_typing(ui.ctx());
         self.leave_vlans(ui.ctx());
+        self.addressing.close();
         self.catalog.close();
         self.insert.close();
         // Dans une petite fenêtre, une tuile ou un câble en main lui prendrait sa place.

@@ -138,7 +138,7 @@ pub(super) fn heading(ui: &mut Ui, palette: &Palette, text: &str) {
 }
 
 /// Un nom souligné, qui mène ailleurs. Trop long, il se coupe.
-fn link(ui: &Ui, palette: &Palette, rect: Rect, (id, text, spoken): (Id, &str, &str)) -> Response {
+pub(super) fn link(ui: &Ui, palette: &Palette, rect: Rect, (id, text, spoken): (Id, &str, &str)) -> Response {
     let font = strong(TEXT);
     let galley = ui
         .painter()

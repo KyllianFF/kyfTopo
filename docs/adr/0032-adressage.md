@@ -1,0 +1,27 @@
+# 32. L'adressage, lu sur le schéma
+
+**Statut :** accepté, 2 janvier 2027. Le panneau « Adressage », l'onglet « Réseau » et l'export en tableau s'en servent.
+
+**Décision.** `kyf_app::addressing` lit les adresses de tout le schéma, toutes pages confondues, et rend des plages : ce qui y est pris, ce qui est libre, la prochaine libre, et ce qui est à vérifier. Rien ne s'écrit dans le fichier : le format ne change pas.
+
+**D'où vient une plage.** Des sous-réseaux notés sur les VLAN. Sinon, d'une adresse avec son masque qui n'est dans aucune d'elles : la plage est alors « pas déclarée ». Une adresse seule (/32, /128) n'en fait pas une.
+
+**La plus petite l'emporte.** Une adresse compte dans la plus petite plage qui la contient. L'espace d'une petite plage est retiré des libres de la grande : sinon, la grande proposerait une adresse qui est déjà à quelqu'un d'autre. Deux plages déclarées qui se recouvrent s'annoncent.
+
+**Rien ne s'énumère.** Une plage est un intervalle, et les trous se lisent entre les adresses prises, triées. Un /8 ou un /64 coûte autant qu'un /30. Au-delà d'un million, en IPv6, le nombre exact n'aide plus : « plus d'un million ».
+
+**Une seule vérité.** Les doublons sont ceux de la Revue, calculés par le même code, avec les mêmes exceptions : paires en haute disponibilité, adresses virtuelles, clusters. L'adressage n'en trouve aucun de son côté.
+
+**La passerelle** est celle que l'on a notée ; sinon, celle du seul équipement qui relie les réseaux par ses interfaces de VLAN ou ses sous-interfaces, dans plusieurs plages. Dans le doute, « pas notée ». Notée mais posée nulle part, elle compte comme prise.
+
+**Hors de leur plage.** Le câble, ou l'interface, dit un VLAN ; l'adresse est dans la plage d'un autre. Un trunk en porte plusieurs et ne dit rien ; un VLAN sans plage non plus.
+
+**Ce qui ne compte pas se dit.** DHCP, une adresse sans masque que rien ne situe, une adresse de réseau ou de diffusion sont listées à part, avec leur raison. La réserve « D'après ce schéma… » reste toujours en vue : une adresse libre ici peut être prise sur le vrai réseau.
+
+**Le calcul se garde** tant que le schéma n'a pas changé. Il se fait sur un autre fil, après un court repos, et le tableau d'avant reste affiché en attendant. Les listes ne dessinent que ce qui se voit.
+
+**Donner une adresse** est une commande ordinaire, que Ctrl+Z reprend. Elle garde le masque de la plage. En lecture seule, tout se lit et rien ne se donne.
+
+**À l'export,** le calcul se fait sur le vrai schéma, puis chaque valeur passe par le masque : une fois les adresses masquées, il n'y aurait plus de plage à trouver. Le fichier suit les règles du tableau des équipements (décision 26), formules comprises. Le tableau copié aussi.
+
+**À revoir** si le schéma apprend un jour les étendues DHCP : la prochaine libre devra les éviter.

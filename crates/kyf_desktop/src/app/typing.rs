@@ -32,8 +32,14 @@ impl App {
         let lost = self
             .vlans
             .settle(ui.ctx(), properties::room(ui, whole), seen, hands.carries);
+        self.addressing.settle(
+            ui,
+            whole,
+            seen,
+            (hands.carries, self.properties.reads_addresses()),
+        );
         self.properties
-            .step_aside(self.review.is_open() || self.vlans.is_open());
+            .step_aside(self.review.is_open() || self.vlans.is_open() || self.addressing.is_open());
         let typed = self.properties.settle(ui, whole, (work, session), hands);
         let changes = session.changes();
         // En fermant kyfTopo, plus rien ne se dit : la sortie n'attend pas. Et un schéma qui vient de changer efface les messages à l'image
@@ -65,7 +71,7 @@ impl App {
     /// La place de ce qui est ouvert à côté du plan : la revue, les VLAN du schéma, ou les propriétés.
     pub(super) fn side_room(&self) -> Option<Room> {
         let own = self.review.room().or(self.vlans.room());
-        own.or(self.properties.room())
+        own.or(self.addressing.room()).or(self.properties.room())
     }
 
     /// Les touches et le clic qui quittent un champ du tiroir, avant que le plan ne les voie.
@@ -114,7 +120,7 @@ impl App {
 
     /// Un clic sur un équipement ouvre le tiroir, sauf si la revue a sa place.
     pub(super) fn follow(&mut self, ui: &Ui, whole: &Bars, before: Version) {
-        if self.review.is_open() || self.vlans.is_open() {
+        if self.review.is_open() || self.vlans.is_open() || self.addressing.is_open() {
             return;
         }
         let is_writing = self.rename.is_open() || self.insert.is_open() || self.meter.running();
@@ -156,6 +162,7 @@ impl App {
         });
         self.review.close();
         self.leave_vlans(ui.ctx());
+        self.addressing.close();
         self.properties.open(!by_mouse);
         ui.ctx().request_repaint();
     }
@@ -216,6 +223,8 @@ impl App {
         };
         self.properties
             .set_swap(self.tools.swaps().map(|(link, side)| (link.clone(), side)));
+        let known = self.addressing.known(self.open.session()).cloned();
+        self.properties.set_addressing(known);
         let asks = self.properties.show(ui, &see);
         for ask in asks {
             ui.ctx().request_repaint();
@@ -238,6 +247,8 @@ impl App {
                 Ask::Erase => self.erase(ui.ctx()),
                 Ask::Deed(deed) => self.do_deed(ui, deed, bars),
                 Ask::Vlans => self.open_vlans(ui),
+                Ask::Addressing => self.open_addressing(ui),
+                Ask::Give(port, address) => self.give_address(port, address, ui.ctx()),
                 Ask::Review { by_key } => self.back_to_review(ui, by_key),
                 Ask::Go(id) => {
                     self.keep_field(ui.ctx());

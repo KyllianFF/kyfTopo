@@ -60,6 +60,13 @@ pub(super) struct Network {
     list: Option<List>,
 }
 
+impl Network {
+    /// Vrai si la liste des ports est ouverte.
+    pub(super) fn has_list(&self) -> bool {
+        self.list.is_some()
+    }
+}
+
 /// Ce qui était posé à l'image d'avant.
 ///
 /// Rien n'y change tant qu'un bouton est enfoncé. Un appui ailleurs garde ce qui est tapé, et cela ajoute ou retire une phrase, parfois une
@@ -118,7 +125,10 @@ impl Properties {
             },
             font: letters(Face::Mono, TEXT),
         };
+        let top = ui.cursor().top();
         self.entry(ui, see, row, notes, asks);
+        self.addressing_link(ui, see.palette, top, asks);
+        self.spare(ui, see, (device, None), asks);
 
         ui.add_space(AROUND_RULE);
         let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -145,6 +155,9 @@ impl Properties {
             let address = own.port_addresses.iter().find(|one| one.port == port);
             let address = address.map(|one| one_line(one.address)).unwrap_or_default();
             self.port(ui, see, (device, port), (&known.name, &address, column), asks);
+            if !address.is_empty() {
+                self.spare(ui, see, (device, Some(port)), asks);
+            }
             ui.add_space(BETWEEN);
         }
         let empty = match (ports_of.is_empty(), ports.is_empty()) {

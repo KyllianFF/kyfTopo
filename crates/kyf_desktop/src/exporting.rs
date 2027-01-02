@@ -461,6 +461,9 @@ impl Exporting {
         if matches!(own.format, Format::Kyftopo | Format::KyfRev | Format::Csv) {
             asked.hides_numbers = own.hides_numbers;
         }
+        if own.format == Format::Csv {
+            asked.listing = own.listing;
+        }
         asked
     }
 
@@ -772,6 +775,7 @@ impl Exporting {
             } else {
                 // Ce que l'on choisit passe avant ce qui en découle.
                 self.drawn_pages(ui, palette);
+                self.listing(ui, palette);
                 self.changes(ui, palette);
                 if self.shows(Format::Csv) {
                     self.table(ui, palette, preview);

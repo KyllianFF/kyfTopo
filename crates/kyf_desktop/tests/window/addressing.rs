@@ -1,0 +1,873 @@
+//! « Adressage » : le tableau des plages, la plage ouverte, la recherche, et ce qu'ils font au plan.
+
+use super::add::message;
+use super::display::press;
+use super::follow::show as show_views;
+use super::modify::{at, click, focused, names_chosen};
+use super::ports::{click_on, id, key};
+use super::properties::{alt_enter, calm, is_open as has_drawer, retype, show, tab, undo};
+use super::review::put;
+use super::*;
+use kyf_app::addressing::texts;
+use kyf_app::model::{
+    Device, Document, End, Interface, Link, Medium, Page, PortMode, PortNature, PortVlans, Position, Vlan,
+    VlanDetails, VlanId,
+};
+use std::sync::Arc;
+
+const PANEL: &str = "Adressage";
+const CLOSE: &str = texts::CLOSE;
+const BACK: &str = texts::BACK;
+const TABLE: &str = "Plages de l'adressage";
+const DETAIL: &str = "Adresses d'une plage";
+
+fn object(text: &str) -> ObjectId {
+    ObjectId::new(text)
+}
+
+fn device<'a>(all: &'a mut [Device], name: &str) -> &'a mut Device {
+    all.iter_mut().find(|own| own.name == name).unwrap()
+}
+
+/// Une interface virtuelle de ce VLAN.
+fn virtual_port(vlan: u16, address: &str) -> Interface {
+    let name = format!("Vlan{vlan}");
+    Interface {
+        nature: PortNature::Vlan,
+        address: Some(address.to_owned()),
+        ..Interface::new(object(&name), name.as_str())
+    }
+}
+
+/// Le schéma de la planche 2R : le siège, et un deuxième étage sur une autre page.
+pub(crate) fn planche() -> Document {
+    let siege = kyf_app::samples::siege().unwrap();
+    let mut devices = siege.devices().to_vec();
+    device(&mut devices, "PC-201").interfaces[0].address = Some("10.0.10.101/24".to_owned());
+    let core = device(&mut devices, "SW-Core");
+    for vlan in [10, 20, 30] {
+        core.interfaces
+            .push(virtual_port(vlan, &format!("10.0.{vlan}.1/24")));
+    }
+    // Un poste du VLAN 10 qui a une adresse du 20.
+    let mut own = device(&mut devices, "PC-101").clone();
+    (own.id, own.name) = (object("pc-104"), "PC-104".to_owned());
+    own.position.x += 60.0;
+    own.position.y += 110.0;
+    own.interfaces[0].address = Some("10.0.20.77/24".to_owned());
+    own.interfaces[0].vlans = Some(PortVlans {
+        mode: PortMode::Access,
+        untagged: VlanId::new(10),
+        ..own.interfaces[0].vlans.clone().unwrap()
+    });
+    devices.push(own);
+    let switch = device(&mut devices, "SW-Etage1");
+    let access = switch.interfaces[0].vlans.clone();
+    switch.interfaces[2].vlans = access;
+    let plugged = |own: &Device, port: usize| End {
+        device: own.id.clone(),
+        interface: Some(own.interfaces[port].id.clone()),
+    };
+    let ends = (plugged(switch, 2), plugged(device(&mut devices, "PC-104"), 0));
+    let mut links = siege.links().to_vec();
+    links.push(Link::new(object("cable-104"), ends.0, ends.1, Medium::Copper));
+    let floor = [
+        ("PC-102", "pc", "10.0.10.102/24"),
+        ("PC-103", "pc", "10.0.10.103/24"),
+        ("Tel-202", "telephone-ip", "DHCP"),
+        ("Imprimante-2", "imprimante", "10.0.60.5"),
+        ("FW-3", "pare-feu", "192.168.50.1/30"),
+        ("RT-3", "routeur", "192.168.50.2/30"),
+    ];
+    for (rank, (name, kind, address)) in floor.into_iter().enumerate() {
+        let place = Position {
+            x: 200.0 * rank as f64,
+            y: 0.0,
+        };
+        let mut own = Device::new(object(name), kind, name, place);
+        own.address = Some(address.to_owned());
+        own.page = Some(object("etage-3"));
+        devices.push(own);
+    }
+    let pages = [("page-1", "Page 1"), ("etage-3", "Étage 3")].map(|(id, name)| Page {
+        id: object(id),
+        name: name.to_owned(),
+    });
+    let vlans = siege.vlans().iter().map(|own| {
+        let size = if own.number.number() == 40 { 23 } else { 24 };
+        Vlan {
+            details: Some(Arc::new(VlanDetails {
+                subnets: vec![format!("10.0.{}.0/{size}", own.number)],
+                ..VlanDetails::default()
+            })),
+            ..own.clone()
+        }
+    });
+    Document::paged("Siège", pages.to_vec(), devices, links)
+        .unwrap()
+        .with_vlans(vlans.collect())
+        .unwrap()
+}
+
+/// De très grands réseaux, de l'IPv6, des chevauchements, et trente VLAN.
+fn grand() -> Document {
+    let mut devices = Vec::new();
+    let mut put = |name: String, kind: &str, address: &str| {
+        let rank = devices.len();
+        let place = Position {
+            x: 120.0 * (rank % 12) as f64,
+            y: 120.0 * (rank / 12) as f64,
+        };
+        let mut own = Device::new(object(&name), kind, name.as_str(), place);
+        own.address = Some(address.to_owned());
+        devices.push(own);
+    };
+    put("RT-1".to_owned(), "routeur", "10.0.0.1/8");
+    put("RT-2".to_owned(), "routeur", "172.16.4.0/31");
+    put("RT-3".to_owned(), "routeur", "172.16.4.1/31");
+    for rank in 1..40 {
+        put(format!("PC-{rank}"), "pc", &format!("10.0.10.{rank}/23"));
+        put(
+            format!("SRV-{rank}"),
+            "serveur",
+            &format!("fd12:3456:10::{rank:x}/64"),
+        );
+    }
+    let mut vlans = vec![
+        (12, "Ateliers", "10.0.10.0/23".to_owned()),
+        (10, "Bureaux", "10.0.10.0/24".to_owned()),
+        (11, "Bureaux en IPv6", "fd12:3456:10::/64".to_owned()),
+        (60, "Opérateur", "172.16.4.0/31".to_owned()),
+    ];
+    vlans.extend((100..130).map(|number| (number, "Étage", format!("10.1.{number}.0/24"))));
+    let vlans = vlans.into_iter().map(|(number, name, subnet)| Vlan {
+        id: object(&format!("v{number}")),
+        number: VlanId::new(number).unwrap(),
+        name: name.to_owned(),
+        color: None,
+        details: Some(Arc::new(VlanDetails {
+            subnets: vec![subnet],
+            ..VlanDetails::default()
+        })),
+    });
+    let document = Document::new("Grand", devices, Vec::new()).unwrap();
+    document.with_vlans(vlans.collect()).unwrap()
+}
+
+fn with(builder: HarnessBuilder<App>, document: Document) -> Window {
+    let app = App::open(document, "Carte d'essai".to_owned());
+    let mut window = fresh(builder, app);
+    settle(&mut window);
+    window
+}
+
+fn sized(size: [f32; 2], document: Document) -> Window {
+    with(builder(Theme::Light, size, 1.0), document)
+}
+
+/// Attend que le panneau montre bien ce document.
+#[track_caller]
+fn wait(window: &mut Window) {
+    window.run_steps(25);
+    let start = Instant::now();
+    while !window.state().addressing().is_settled(window.state().session()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "l'adressage n'arrive pas"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        window.step();
+    }
+    settle(window);
+}
+
+/// L'ouvre par le menu des vues, au clavier.
+#[track_caller]
+fn enter(window: &mut Window) {
+    show_views(window);
+    window.get_by_role_and_label(Role::MenuItem, texts::OPEN).focus();
+    window.run();
+    key(window, Key::Enter);
+    wait(window);
+    assert!(is_shown(window, PANEL));
+}
+
+/// Le panneau ouvert sur la planche, dans une fenêtre de cette taille.
+fn opened(size: [f32; 2]) -> Window {
+    let mut window = sized(size, planche());
+    enter(&mut window);
+    window
+}
+
+/// Ce que dit chaque ligne d'une liste, dans l'ordre.
+fn lines(window: &Window, list: &str) -> Vec<String> {
+    let lists = window.query_all_by_role(Role::ListBox).filter(|own| {
+        let label = own.accesskit_node().label().unwrap_or_default();
+        label.starts_with("Adressage,") == (list == TABLE)
+    });
+    let rows = lists.flat_map(|list| {
+        let rows: Vec<String> = list
+            .query_all_by_role(Role::ListBoxOption)
+            .filter_map(|row| row.accesskit_node().label())
+            .collect();
+        rows
+    });
+    rows.collect()
+}
+
+/// La ligne choisie d'une liste.
+fn held(window: &Window) -> Option<String> {
+    let mut all = window.query_all_by_role(Role::ListBoxOption);
+    let row = all.find(|row| row.accesskit_node().is_selected() == Some(true))?;
+    row.accesskit_node().label()
+}
+
+/// Tout ce qui se lit hors des listes.
+fn read(window: &Window) -> String {
+    let labels = window.query_all_by_role(Role::Label);
+    let labels: Vec<String> = labels.filter_map(|node| node.accesskit_node().value()).collect();
+    labels.join(" ")
+}
+
+fn page(window: &Window) -> usize {
+    window.state().session().page()
+}
+
+fn has_focus(window: &Window, name: &str) -> bool {
+    window.ctx.memory(|memory| memory.focused()) == Some(egui::Id::unique(name))
+}
+
+/// Le texte donné au presse-papiers à cette image.
+fn copied(window: &Window) -> Option<String> {
+    let commands = &window.output().platform_output.commands;
+    commands.iter().find_map(|command| match command {
+        egui::OutputCommand::CopyText(text) => Some(text.clone()),
+        _ => None,
+    })
+}
+
+/// Cherche ce texte, depuis le panneau.
+#[track_caller]
+fn search(window: &mut Window, text: &str) {
+    let name = if window
+        .query_by_role_and_label(Role::TextInput, texts::SEARCH)
+        .is_some()
+    {
+        texts::SEARCH
+    } else {
+        press(window, texts::SEARCH);
+        texts::SEARCH
+    };
+    window.get_by_role_and_label(Role::TextInput, name).focus();
+    window.run();
+    retype(window, text);
+    window.run();
+}
+
+#[test]
+fn le_menu_des_vues_l_ouvre_et_le_tableau_dit_la_planche() {
+    for size in [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+        let mut window = sized(size, planche());
+        let before = Arc::clone(window.state().session().shared());
+        enter(&mut window);
+        let rows = lines(&window, TABLE);
+        assert_eq!(
+            rows[0],
+            "VLAN 10, Bureaux, 10.0.10.0/24, passerelle 10.0.10.1, 4 prises, 250 libres, prochaine libre 10.0.10.2, 1 en double",
+            "{size:?}"
+        );
+        assert!(
+            window.query_by_label_contains(texts::RESERVE).is_some(),
+            "{size:?}"
+        );
+        assert!(has_focus(&window, TABLE));
+        // L'ouvrir ne change rien et ne choisit rien.
+        assert!(Arc::ptr_eq(&before, window.state().session().shared()));
+        assert!(names_chosen(&window).is_empty());
+    }
+}
+
+/// Entrée ouvre la plage ; une flèche choisit l'équipement, et y va, page comprise.
+#[test]
+fn les_fleches_vont_aux_equipements_page_comprise() {
+    let mut window = opened([900.0, 700.0]);
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    assert!(lines(&window, TABLE).is_empty());
+    assert!(has_focus(&window, DETAIL));
+    // L'ouvrir ne fait pas bouger le plan.
+    assert!(names_chosen(&window).is_empty());
+    let mut seen = Vec::new();
+    for pressed in [Key::Enter].into_iter().chain([Key::ArrowDown; 6]) {
+        key(&mut window, pressed);
+        settle(&mut window);
+        seen.extend(names_chosen(&window));
+    }
+    seen.dedup();
+    assert_eq!(seen, ["SW-Core", "PC-101", "PC-201", "PC-102", "PC-103"]);
+    assert_eq!(page(&window), 1);
+    assert!(is_shown(&window, PANEL));
+    assert!(has_focus(&window, DETAIL));
+    // « ← » revient au tableau, sur la même plage.
+    key(&mut window, Key::ArrowLeft);
+    assert!(has_focus(&window, TABLE));
+    assert!(held(&window).unwrap().starts_with("VLAN 10"));
+}
+
+#[test]
+fn un_clic_ouvre_la_plage_puis_va_a_l_equipement() {
+    let mut window = opened([1280.0, 800.0]);
+    let row = |window: &Window, text: &str| {
+        let mut rows = window.query_all_by_role(Role::ListBoxOption);
+        let row = rows.find(|row| {
+            let label = row.accesskit_node().label().unwrap_or_default();
+            label.contains(text)
+        });
+        row.unwrap().rect().center()
+    };
+    let place = row(&window, "Téléphonie");
+    click(&mut window, place, Modifiers::NONE);
+    window.run();
+    // À côté du tableau, il reste là.
+    assert!(!lines(&window, TABLE).is_empty());
+    let place = row(&window, "Tel-201");
+    click(&mut window, place, Modifiers::NONE);
+    settle(&mut window);
+    assert_eq!(names_chosen(&window), ["Tel-201"]);
+    assert!(is_shown(&window, PANEL));
+    assert!(!has_drawer(&window));
+}
+
+/// Étroit : « ← » revient au tableau, la croix ferme, et « Toute la hauteur » se reprend.
+#[test]
+fn les_boutons_de_sa_tete() {
+    for size in [[470.0, 540.0], [900.0, 700.0]] {
+        let mut window = opened(size);
+        let half = area(&window, PANEL);
+        key(&mut window, Key::Enter);
+        press(&mut window, texts::EXPAND);
+        settle(&mut window);
+        let full = area(&window, PANEL);
+        assert!(full.height() > half.height() + 100.0, "{size:?}");
+        press(&mut window, texts::SHRINK);
+        settle(&mut window);
+        assert_eq!(area(&window, PANEL), half);
+        press(&mut window, BACK);
+        settle(&mut window);
+        assert_eq!(lines(&window, TABLE).len(), lines(&opened(size), TABLE).len());
+        press(&mut window, CLOSE);
+        settle(&mut window);
+        assert!(!is_shown(&window, PANEL));
+    }
+}
+
+/// « Hors de leur plage » dit pourquoi, et ce qui n'est pas compté le dit aussi.
+#[test]
+fn hors_de_leur_plage_dit_pourquoi() {
+    let mut window = opened([900.0, 700.0]);
+    key(&mut window, Key::End);
+    key(&mut window, Key::Enter);
+    let all = lines(&window, DETAIL).join("\n");
+    assert!(all.contains("10.0.20.77") && all.contains("PC-104"), "{all}");
+    assert!(all.contains("DHCP") && all.contains("sans masque"), "{all}");
+    let said = read(&window);
+    assert!(
+        said.contains("Branché sur le VLAN 10, dont la plage est 10.0.10.0/24."),
+        "{said}"
+    );
+}
+
+/// Échap : la recherche, la plage ouverte, la hauteur, puis le panneau. Le clavier ne se perd jamais.
+#[test]
+fn echap_remonte_d_un_pas_a_la_fois() {
+    let mut window = opened([900.0, 700.0]);
+    press(&mut window, texts::EXPAND);
+    settle(&mut window);
+    let full = area(&window, PANEL).height();
+    window.get_by_role(Role::ListBox).focus();
+    window.run();
+    key(&mut window, Key::Enter);
+    search(&mut window, "PC-201");
+    // Son adresse est en double : les deux équipements se montrent.
+    assert_eq!(lines(&window, DETAIL).len(), 2);
+    key(&mut window, Key::Escape);
+    assert!(lines(&window, DETAIL).len() > 4);
+    key(&mut window, Key::Escape);
+    assert!(!lines(&window, TABLE).is_empty());
+    key(&mut window, Key::Escape);
+    settle(&mut window);
+    assert!(area(&window, PANEL).height() < full - 100.0);
+    assert!(is_shown(&window, PANEL));
+    key(&mut window, Key::Escape);
+    settle(&mut window);
+    assert!(!is_shown(&window, PANEL));
+}
+
+#[test]
+fn chercher_une_adresse_libre_le_dit() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = opened(size);
+        search(&mut window, "10.0.10.50");
+        let said = lines(&window, DETAIL).join(" ") + &read(&window);
+        assert!(said.contains("Libre sur ce schéma"), "{said}");
+        search(&mut window, "10.0.10.101");
+        let found = lines(&window, DETAIL).join("\n");
+        assert!(found.contains("PC-101") && found.contains("PC-201"), "{found}");
+        // Entrée, du champ : le premier, choisi sur le plan.
+        key(&mut window, Key::Enter);
+        settle(&mut window);
+        assert_eq!(names_chosen(&window).len(), 1, "{size:?}");
+    }
+}
+
+/// Ctrl+C : la prochaine libre d'une plage, l'adresse d'une ligne. Le bouton : tout le tableau.
+#[test]
+fn copier_une_adresse_ou_le_tableau() {
+    let mut window = opened([1280.0, 800.0]);
+    window.event(Event::Copy);
+    window.step();
+    assert_eq!(copied(&window).as_deref(), Some("10.0.10.2"));
+    window.run();
+    assert!(message(&window).contains("10.0.10.2 copiée."));
+    key(&mut window, Key::Enter);
+    key(&mut window, Key::End);
+    key(&mut window, Key::ArrowUp);
+    window.event(Event::Copy);
+    window.step();
+    assert!(copied(&window).unwrap().starts_with("10.0.10.10"));
+    window.run();
+    window
+        .get_by_role_and_label(Role::Button, texts::COPY_TABLE)
+        .focus();
+    window.run();
+    window.key_press(Key::Enter);
+    window.step();
+    window.step();
+    let table = copied(&window);
+    window.run();
+    assert!(message(&window).contains("6 plages copiées, à coller dans un tableur."));
+    if let Some(table) = table {
+        assert!(table.starts_with("VLAN\t"), "{table}");
+    }
+}
+
+/// Dans le panneau, aucune touche n'efface ni ne déplace ce qui est choisi sur le plan.
+#[test]
+fn ses_touches_ne_modifient_rien() {
+    let mut window = opened([1280.0, 800.0]);
+    key(&mut window, Key::Enter);
+    key(&mut window, Key::ArrowDown);
+    settle(&mut window);
+    let before = Arc::clone(window.state().session().shared());
+    for (modifiers, pressed) in [
+        (Modifiers::NONE, Key::Delete),
+        (Modifiers::NONE, Key::Backspace),
+        (Modifiers::COMMAND, Key::D),
+        (Modifiers::NONE, Key::F2),
+        (Modifiers::SHIFT, Key::ArrowUp),
+    ] {
+        window.key_press_modifiers(modifiers, pressed);
+        window.run();
+    }
+    window.event(Event::Cut);
+    window.event(Event::Paste("PC-9".to_owned()));
+    window.run();
+    settle(&mut window);
+    assert!(Arc::ptr_eq(&before, window.state().session().shared()));
+}
+
+/// Le calcul se garde tant que le schéma ne change pas, et se refait quand il change, sans perdre la plage.
+#[test]
+fn le_calcul_se_garde_et_suit_le_schema() {
+    let mut window = opened([1280.0, 800.0]);
+    key(&mut window, Key::ArrowDown);
+    let runs = window.state().addressing().runs();
+    for _ in 0..5 {
+        wheel(&window, MouseWheelUnit::Line, 0.0, -1.0);
+        window.run_steps(20);
+    }
+    wait(&mut window);
+    assert_eq!(window.state().addressing().runs(), runs);
+    let device = id(&window, "SRV-Web");
+    let command = kyf_app::Command::SetAddress {
+        device,
+        port: None,
+        address: "10.0.20.2/24".to_owned(),
+    };
+    window.state_mut().session_mut().play(&command).unwrap();
+    wait(&mut window);
+    assert_eq!(window.state().addressing().runs(), runs + 1);
+    let row = held(&window).unwrap();
+    assert!(
+        row.starts_with("VLAN 20") && row.contains("prochaine libre 10.0.20.3"),
+        "{row}"
+    );
+}
+
+/// Dans « Réseau » : un doublon propose la prochaine libre, un clic la donne, un seul Ctrl+Z la reprend.
+#[test]
+fn le_reseau_donne_la_prochaine_libre() {
+    let mut window = sized([1280.0, 800.0], planche());
+    show(&mut window, "PC-201");
+    tab(&mut window, "Réseau");
+    window.run_steps(30);
+    wait(&mut window);
+    window.run_steps(30);
+    let said = read(&window);
+    assert!(said.contains("Prochaine libre dans Bureaux"), "{said}");
+    assert!(said.contains("10.0.10.2"), "{said}");
+    press(&mut window, "La donner à PC-201");
+    calm(&mut window);
+    let port = |window: &Window| {
+        super::properties::device(window, "PC-201").interfaces[0]
+            .address
+            .clone()
+    };
+    assert_eq!(port(&window).as_deref(), Some("10.0.10.2/24"));
+    assert!(message(&window).contains("10.0.10.2 est à PC-201."));
+    window.run_steps(30);
+    calm(&mut window);
+    assert!(window.query_by_label("La donner à PC-201").is_none());
+    undo(&mut window);
+    assert_eq!(port(&window).as_deref(), Some("10.0.10.101/24"));
+}
+
+/// « Adressage… », de l'onglet Réseau : le tiroir laisse la place, et revient avec le clavier sur le lien.
+#[test]
+fn le_lien_du_reseau_l_ouvre_et_rend_le_clavier() {
+    let mut window = sized([1280.0, 800.0], planche());
+    show(&mut window, "PC-101");
+    tab(&mut window, "Réseau");
+    window.get_by_label(texts::OPEN).focus();
+    window.run();
+    key(&mut window, Key::Enter);
+    wait(&mut window);
+    assert!(is_shown(&window, PANEL) && !has_drawer(&window));
+    key(&mut window, Key::Escape);
+    settle(&mut window);
+    assert!(!is_shown(&window, PANEL) && has_drawer(&window));
+    assert_eq!(focused(&window).as_deref(), Some(texts::OPEN));
+}
+
+/// En lecture seule, tout se lit et rien ne se donne.
+#[test]
+fn en_lecture_seule_rien_ne_se_donne() {
+    let mut window = sized([1280.0, 800.0], planche());
+    window.state_mut().session_mut().freeze(true);
+    show(&mut window, "PC-201");
+    tab(&mut window, "Réseau");
+    window.run_steps(30);
+    wait(&mut window);
+    window.run_steps(30);
+    assert!(read(&window).contains("Prochaine libre dans Bureaux"));
+    assert!(window.query_by_label("La donner à PC-201").is_none());
+    enter(&mut window);
+    assert_eq!(lines(&window, TABLE).len(), 7);
+    window.event(Event::Copy);
+    window.step();
+    assert_eq!(copied(&window).as_deref(), Some("10.0.10.2"));
+}
+
+/// Présenter ferme le panneau ; la revue et lui ne se montrent pas ensemble.
+#[test]
+fn presenter_et_la_revue_le_ferment() {
+    let mut window = opened([1280.0, 800.0]);
+    press(&mut window, "Revue");
+    settle(&mut window);
+    assert!(!is_shown(&window, PANEL) && is_shown(&window, "Revue"));
+    enter(&mut window);
+    assert!(!is_shown(&window, "Revue"));
+    press(&mut window, "Présenter");
+    settle(&mut window);
+    assert!(window.state().presenting().is_some());
+    assert!(!is_shown(&window, PANEL) && !window.state().addressing().is_open());
+}
+
+/// Ses places : le plan et la barre du bas restent au-dessus de lui, et il ne dépasse pas 1 600 de large.
+#[test]
+fn le_plan_reste_au_dessus() {
+    for size in [
+        [470.0, 540.0],
+        [620.0, 540.0],
+        [900.0, 700.0],
+        [1280.0, 800.0],
+        [3440.0, 1440.0],
+    ] {
+        let window = opened(size);
+        let panel = area(&window, PANEL);
+        assert!(panel.bottom() <= size[1] + 0.5, "{size:?} {panel:?}");
+        assert!(panel.top() > size[1] * 0.4, "{size:?} {panel:?}");
+        assert!(panel.width() <= 1600.5, "{size:?} {panel:?}");
+        if size[0] >= 900.0 {
+            let tools = area(&window, "Outils");
+            assert!(tools.bottom() <= panel.top(), "{size:?} {tools:?} {panel:?}");
+        }
+        if size[0] > 3000.0 {
+            assert!((panel.center().x - size[0] / 2.0).abs() < 1.0);
+        }
+        // Tout le schéma se voit encore, au-dessus.
+        for name in ["PC-104", "Internet", "SRV-Web"] {
+            assert!(at(&window, name).y < panel.top(), "{size:?} {name}");
+        }
+    }
+}
+
+/// Sans adresse ni plage, il dit quoi faire, et mène aux VLAN.
+#[test]
+fn un_schema_sans_adresse_dit_quoi_faire() {
+    let near = Device::new(object("a"), "pc", "PC-1", Position::default());
+    let document = Document::new("Vide", vec![near], Vec::new()).unwrap();
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = sized(size, document.clone());
+        enter(&mut window);
+        assert!(read(&window).contains(texts::EMPTY), "{size:?}");
+        assert!(read(&window).contains(texts::RESERVE));
+        key(&mut window, Key::Escape);
+        settle(&mut window);
+        assert!(!is_shown(&window, PANEL));
+    }
+}
+
+/// Le texte à 150 % : la réserve et le champ tiennent, à toutes les tailles.
+#[test]
+fn a_150_pour_cent_tout_tient() {
+    // À ce réglage, la fenêtre a moins d'unités : 1 280 par 800 en font 853 par 533.
+    for size in [[470.0, 540.0], [600.0, 540.0], [853.0, 540.0]] {
+        let mut window = with(builder(Theme::Light, size, 1.5), planche());
+        enter(&mut window);
+        let panel = area(&window, PANEL);
+        for name in [texts::RESERVE, texts::CLOSE, texts::EXPAND] {
+            let own = window.query_all_by_label(name).next();
+            let own = own.or_else(|| window.query_by_value(name));
+            let own = own.map(|node| node.rect());
+            assert!(
+                own.is_some_and(|own| panel.expand(0.5).contains_rect(own)),
+                "{size:?} {name} {own:?} {panel:?}"
+            );
+        }
+        assert!(!lines(&window, TABLE).is_empty());
+    }
+}
+
+/// 2 000 équipements et 400 plages : ce que prend chaque image, du premier calcul à une recherche. À lancer en version finale.
+#[test]
+#[ignore = "une mesure : à lancer avec --release et --ignored"]
+fn mesurer_les_images() {
+    let base = kyf_app::samples::generated(2000).unwrap();
+    let mut devices = base.devices().to_vec();
+    for (rank, own) in devices.iter_mut().enumerate() {
+        let zone = rank % 400;
+        own.address = Some(format!("10.{}.{}.{}/24", zone / 250, zone % 250, rank / 400 + 10));
+    }
+    let vlans = (0..400_usize).map(|rank| Vlan {
+        id: object(&format!("v{rank}")),
+        number: VlanId::new(rank as u16 + 1).unwrap(),
+        name: format!("Zone {rank}"),
+        color: None,
+        details: Some(Arc::new(VlanDetails {
+            subnets: vec![format!("10.{}.{}.0/24", rank / 250, rank % 250)],
+            ..VlanDetails::default()
+        })),
+    });
+    let document = Document::new("Grand", devices, base.links().to_vec()).unwrap();
+    let document = document.with_vlans(vlans.collect()).unwrap();
+    let builder = builder(Theme::Light, [1920.0, 1080.0], 1.0).with_step_dt(1.0 / 60.0);
+    let mut window = with(builder, document);
+    let image = |window: &mut Window| {
+        let start = Instant::now();
+        window.step();
+        let shapes = window.output().shapes.clone();
+        let _ = window.ctx.tessellate(shapes, 1.0);
+        start.elapsed().as_secs_f64() * 1000.0
+    };
+    let report = |name: &str, mut times: Vec<f64>| {
+        times.sort_by(f64::total_cmp);
+        let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
+        println!("{name:<24} {:>7.2} {:>7.2} {:>7.2}", at(0.5), at(0.95), at(1.0));
+    };
+    println!("{:<24} {:>7} {:>7} {:>7}", "ms", "médiane", "95 %", "pire");
+    report("sans panneau", (0..120).map(|_| image(&mut window)).collect());
+    show_views(&mut window);
+    window.get_by_role_and_label(Role::MenuItem, texts::OPEN).focus();
+    window.run();
+    window.key_press(Key::Enter);
+    let mut opening = Vec::new();
+    while !window.state().addressing().is_settled(window.state().session()) || opening.len() < 60 {
+        opening.push(image(&mut window));
+    }
+    report("ouverture et calcul", opening);
+    settle(&mut window);
+    let mut keys = |name: &str, pressed: Key| {
+        let times = (0..120).map(|_| {
+            window.key_press(pressed);
+            image(&mut window)
+        });
+        report(name, times.collect());
+        settle(&mut window);
+    };
+    keys("flèche, plages", Key::ArrowDown);
+    keys("page, plages", Key::PageDown);
+    keys("entrée", Key::Enter);
+    keys("flèche, adresses", Key::ArrowDown);
+    let at = area(&window, PANEL).left_center() + vec2(200.0, 0.0);
+    window.hover_at(at);
+    let times = (0..120).map(|rank| {
+        wheel(
+            &window,
+            MouseWheelUnit::Line,
+            0.0,
+            if rank % 60 < 30 { -5.0 } else { 5.0 },
+        );
+        image(&mut window)
+    });
+    report("molette", times.collect());
+    window
+        .get_by_role_and_label(Role::TextInput, texts::SEARCH)
+        .focus();
+    window.run();
+    let times = "10.0.1".chars().chain("zone 12".chars()).flat_map(|sign| {
+        typed(&window, &sign.to_string());
+        (0..4).map(|_| image(&mut window)).collect::<Vec<_>>()
+    });
+    report("recherche", times.collect());
+}
+
+#[cfg(windows)]
+mod images {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::PoisonError;
+
+    /// La planche 2R. Écrit dans le dossier que nomme `KYFTOPO_CAPTURES`.
+    #[test]
+    #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]
+    fn ecrire_l_adressage() {
+        let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
+        let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::create_dir_all(&folder).unwrap();
+        type Act = fn(&mut Window);
+        let scenes: [(&str, Act); 14] = [
+            ("1-tableau", |window| {
+                enter(window);
+            }),
+            ("2-plage", |window| {
+                enter(window);
+                key(window, Key::Enter);
+                for _ in 0..3 {
+                    key(window, Key::ArrowDown);
+                }
+            }),
+            ("3-hors-plage", |window| {
+                enter(window);
+                key(window, Key::End);
+                key(window, Key::Enter);
+            }),
+            ("4-libre", |window| {
+                enter(window);
+                search(window, "10.0.10.57");
+            }),
+            ("5-nom", |window| {
+                enter(window);
+                search(window, "srv");
+            }),
+            ("6-menu", |window| {
+                show_views(window);
+                let place = window.get_by_role_and_label(Role::MenuItem, texts::OPEN).rect();
+                window.hover_at(place.center());
+            }),
+            ("7-reseau", |window| {
+                click_on(window, "PC-201");
+                calm(window);
+                if !has_drawer(window) {
+                    alt_enter(window);
+                }
+                tab(window, "Réseau");
+                window.run_steps(30);
+                wait(window);
+                window.run_steps(30);
+                window.get_by_label("La donner à PC-201").scroll_to_me();
+            }),
+            ("8-export", |window| {
+                let tap = |window: &mut Window, start: &str| {
+                    let mut all = window.query_all_by(|node| {
+                        let label = node.label().unwrap_or_default();
+                        label.starts_with(start) && !node.is_disabled()
+                    });
+                    let found = all.next().map(|node| node.click_accesskit());
+                    drop(all);
+                    window.run();
+                    found.is_some()
+                };
+                if !tap(window, "Exporter") {
+                    tap(window, "Autres commandes");
+                    tap(window, "Exporter");
+                }
+                if !tap(window, "Tableau (.csv)") {
+                    tap(window, "Format\u{a0}:");
+                    tap(window, "Tableau (.csv)");
+                }
+                for _ in 0..200 {
+                    std::thread::sleep(Duration::from_millis(5));
+                    window.step();
+                    if tap(window, "Contenu\u{a0}: Adressage") {
+                        break;
+                    }
+                }
+                for _ in 0..40 {
+                    std::thread::sleep(Duration::from_millis(5));
+                    window.step();
+                }
+            }),
+            ("9-grand", |window| {
+                put(window, grand());
+                enter(window);
+            }),
+            ("10-vide", |window| {
+                let near = Device::new(object("a"), "pc", "PC-1", Position::default());
+                put(window, Document::new("Vide", vec![near], Vec::new()).unwrap());
+                enter(window);
+            }),
+            ("11-hauteur", |window| {
+                enter(window);
+                key(window, Key::Enter);
+                press(window, texts::EXPAND);
+            }),
+            ("12-copiee", |window| {
+                enter(window);
+                window.event(Event::Copy);
+                window.step();
+            }),
+            ("14-texte-150", enter),
+            ("13-lecture-seule", |window| {
+                window.state_mut().session_mut().freeze(true);
+                enter(window);
+            }),
+        ];
+        let only = std::env::var("KYFTOPO_SCENE").unwrap_or_default();
+        for (theme, tone) in [
+            (Theme::Light, "clair"),
+            (Theme::Dark, "fonce"),
+            (Theme::Dark, "contraste"),
+        ] {
+            for size in [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+                for (name, act) in scenes {
+                    let file = format!("{name}-{tone}-{}x{}.png", size[0], size[1]);
+                    if !only.split(',').all(|part| file.contains(part)) {
+                        continue;
+                    }
+                    // Le texte à 150 % : autant d'unités, plus de pixels.
+                    let density = if name.starts_with("14") { 1.5 } else { 1.0 };
+                    let mut window = with(builder(theme, size, density).wgpu(), planche());
+                    window.state_mut().draw_window(true);
+                    if tone == "contraste" {
+                        theme::set_contrast(&window.ctx, true);
+                    }
+                    settle(&mut window);
+                    act(&mut window);
+                    settle(&mut window);
+                    window.render().unwrap().save(folder.join(file)).unwrap();
+                }
+            }
+        }
+    }
+}
