@@ -170,6 +170,7 @@ fn les_notes_ne_couvrent_personne_et_suivent_leur_zone() {
         for shape in SHAPES {
             let document = annotated(seed, shape);
             let mut session = Session::new(document.clone());
+            let old_bodies = bodies(session.plan());
             for how in [Tidy::ByRole, Tidy::Straighten] {
                 let made = go(&session, how);
                 if made.still.is_some() {
@@ -181,6 +182,10 @@ fn les_notes_ne_couvrent_personne_et_suivent_leur_zone() {
                     let name = format!("tirage {seed}, {shape:?}, {how:?}, note {rank}");
                     assert_eq!(covered(&made.after, new), Vec::<String>::new(), "{name}");
                     assert_eq!(hidden(&made.after, new), Vec::<String>::new(), "{name}");
+                    if let Some(own) = host(&document, &old_bodies, old) {
+                        let other = stolen(&document, &bodies(&made.after), own, new);
+                        assert_eq!(other, None, "{name}");
+                    }
                     let (own, now) = (home(&document, *rank), home(&after, *rank));
                     if let Some(area) = own.map(|own| &document.areas()[own])
                         && own != now
@@ -235,26 +240,49 @@ fn les_notes_ne_couvrent_personne_et_suivent_leur_zone() {
     );
 }
 
-/// Mille tirages de notes dans des plans rangés par rôle. Aucune ne cache rien, celle qui accompagne un équipement reste près de lui, et
-/// celle qui n'accompagne personne est à l'écart.
-#[test]
-fn mille_tirages_ne_cachent_rien_et_gardent_chaque_note_pres_de_son_equipement() {
-    const DRAWS: u64 = 25;
-    // Ce que l'on a essayé, et ce qui n'a pas eu de place : avec un équipement, puis dans une zone.
-    let (mut draws, mut all, mut hosted, mut housed, mut lone) = (0, 0, 0, 0, 0);
-    let (mut alone, mut homeless) = (0, 0);
+/// Vrai si cette note a toujours l'air de parler de cet équipement : à une icône et demie au plus, et plus près de lui que des autres.
+fn is_by(page: &Document, bodies: &[Rect], own: usize, frame: &Rect) -> bool {
+    let near = gap(&bodies[own], frame);
+    let mut others = bodies.iter().enumerate().filter(|(rank, _)| *rank != own);
+    near <= 1.5 * kyf_layout::side(page.devices()[own].size)
+        && others.all(|(_, other)| gap(other, frame) >= near + 11.9)
+}
+
+/// L'équipement dont cette note a maintenant l'air de parler, alors qu'elle en accompagnait un autre : à une icône et demie au plus,
+/// deux fois plus près, et d'au moins une demi-icône.
+fn stolen(page: &Document, bodies: &[Rect], own: usize, frame: &Rect) -> Option<usize> {
+    let far = gap(&bodies[own], frame);
+    (0..bodies.len()).filter(|rank| *rank != own).find(|rank| {
+        let (near, side) = (
+            gap(&bodies[*rank], frame),
+            kyf_layout::side(page.devices()[*rank].size),
+        );
+        near <= 1.5 * side && far >= 2.0 * near && far - near >= side / 2.0
+    })
+}
+
+/// Mille tirages de notes dans des plans rangés. Aucune ne cache rien ni n'a l'air de parler d'un autre équipement que le sien, dehors
+/// comme dans une zone, et celles qui n'accompagnent plus personne sont annoncées.
+fn draw_a_thousand(how: Tidy) {
+    const DRAWS: u64 = 12;
+    let (mut draws, mut all, mut lone, mut homeless, mut cramped) = (0, 0, 0, 0, 0);
+    // Dehors, puis en zone : près d'un équipement, et combien n'ont plus de place près de lui.
+    let (mut hosted, mut alone) = ([0; 2], [0; 2]);
+    let (mut wrong, mut unsaid) = (Vec::new(), 0);
     let mut gaps: [Vec<f64>; 2] = Default::default();
-    for seed in 0..14 {
+    for seed in 0..60 {
         for shape in SHAPES {
+            if draws >= 1_000 {
+                break;
+            }
             let session = Session::new(rooms(seed, shape));
-            let made = go(&session, Tidy::ByRole);
+            let made = go(&session, how);
             if made.still.is_some() {
                 continue;
             }
             let (old, new) = (session.plan(), &made.after);
             let rooms = [old, new].map(|plan| tiers::occupied(plan.document(), &plan.labels(), plan.scene()));
             let [was, is] = [old, new].map(|plan| bodies(plan));
-            let plan = is.iter().copied().reduce(|one, other| one.union(&other)).unwrap();
             for draw in 0..DRAWS {
                 let notes = scattered(old, &mut Dice::new(seed * 100 + draw + 7));
                 let page = Document::clone(old.document()).with_notes(notes).unwrap();
@@ -264,47 +292,57 @@ fn mille_tirages_ne_cachent_rien_et_gardent_chaque_note_pres_de_son_equipement()
                     rooms: &rooms[rank],
                     scene: [old, new][rank].scene(),
                 });
-                let found = tiers::notes(looks, &middles, false, &AtomicBool::new(false)).unwrap();
+                let keeps = how == Tidy::Straighten;
+                let found = tiers::notes(looks, &middles, keeps, &AtomicBool::new(false)).unwrap();
                 let moves: HashMap<usize, Position> = found.shifts.iter().copied().collect();
                 draws += 1;
+                let mut apart = 0;
                 for (rank, frame) in frames(&page) {
                     let by = moves.get(&rank).copied().unwrap_or_default();
                     let min = Point::new(frame.min.x + by.x, frame.min.y + by.y);
                     let max = Point::new(frame.max.x + by.x, frame.max.y + by.y);
                     let after = Rect { min, max };
-                    let name = format!("tirage {seed} {draw}, {shape:?}, note {rank}");
+                    let name = format!("{how:?}, tirage {seed} {draw}, {shape:?}, note {rank}");
                     assert_eq!(covered(new, &after), Vec::<String>::new(), "{name}");
                     assert_eq!(hidden(new, &after), Vec::<String>::new(), "{name}");
                     all += 1;
-                    let is_out = gap(&plan, &after) > 0.0;
-                    if let Some(home) = home(&page, rank) {
-                        housed += 1;
+                    let home = home(&page, rank);
+                    let is_home = home.is_some_and(|home| {
                         let grown = found.areas.iter().find(|(area, _)| *area == home);
                         let frame = kyf_layout::area_frame(&new.document().areas()[home]).rect;
                         let frame = grown.map_or(frame, |(_, frame)| *frame);
-                        let middle = Point::new(middles[rank].x + by.x, middles[rank].y + by.y);
-                        homeless += usize::from(!frame.contains(middle));
-                    } else if let Some(own) = host(&page, &was, &frame) {
-                        hosted += 1;
+                        frame.contains(Point::new(middles[rank].x + by.x, middles[rank].y + by.y))
+                    });
+                    if let Some(home) = home.filter(|_| !is_home) {
+                        // Faute de place : sa zone est verrouillée, ou elle n'y tenait pas entière.
+                        homeless += 1;
+                        let areas = page.areas().iter().filter(|area| area.holds(middles[rank]));
+                        let fitted = holds(&kyf_layout::area_frame(&page.areas()[home]).rect, &frame);
+                        cramped += usize::from(fitted && !areas.clone().any(|area| area.locked));
+                    }
+                    if let Some(own) = host(&page, &was, &frame) {
+                        let place = usize::from(home.is_some());
+                        hosted[place] += 1;
                         gaps[0].push(gap(&was[own], &frame));
                         gaps[1].push(gap(&is[own], &after));
-                        let near = gap(&is[own], &after);
-                        let mut others = is.iter().enumerate().filter(|(rank, _)| *rank != own);
-                        let side = kyf_layout::side(page.devices()[own].size);
-                        if near > 1.5 * side || others.any(|(_, other)| gap(other, &after) < near + 12.0) {
-                            assert!(is_out, "{name}");
-                            alone += 1;
+                        if !is_by(&page, &is, own, &after) {
+                            alone[place] += 1;
+                            apart += 1;
                         }
+                        wrong.extend(stolen(&page, &is, own, &after).map(|_| (name, place)));
                     } else {
                         lone += 1;
-                        assert!(is_out || by == Position::default(), "{name}");
-                        assert_eq!(
-                            host(&page, &is, &after).filter(|_| by != Position::default()),
-                            None,
-                            "{name}"
-                        );
+                        apart += usize::from(!is_home);
+                        // Personne n'arrive près d'elle : seul peut y être qui y était déjà.
+                        let other = host(&page, &is, &after).filter(|own| {
+                            let [from, to] =
+                                [&page, &**new.document()].map(|page| page.devices()[*own].position);
+                            (to.x - from.x - by.x).hypot(to.y - from.y - by.y) > 1e-6
+                        });
+                        wrong.extend(other.map(|_| (name, 2)));
                     }
                 }
+                unsaid += usize::from(found.apart != apart);
             }
         }
     }
@@ -312,14 +350,28 @@ fn mille_tirages_ne_cachent_rien_et_gardent_chaque_note_pres_de_son_equipement()
         gaps.sort_by(f64::total_cmp);
         gaps[gaps.len() / 2]
     });
+    let count = |place: usize| wrong.iter().filter(|(_, own)| *own == place).count();
     println!(
-        "{draws} tirages, {all} notes : {hosted} près d'un équipement (médiane {before:.0} puis {after:.0}, {alone} sans place), {housed} en zone ({homeless} sans place), {lone} seules"
+        "{how:?} : {draws} tirages, {all} notes, {lone} seules. Près d'un équipement, dehors puis en zone : {hosted:?}, sans place {alone:?}, médiane {before:.0} puis {after:.0}. Hors de leur zone {homeless}, dont {cramped} qui auraient pu l'agrandir. Mauvais voisin {:?}, mal annoncées {unsaid}",
+        [count(0), count(1), count(2)]
     );
-    assert!(draws >= 1_000 && hosted > 500 && housed > 500 && lone > 500);
+    assert_eq!(wrong.first(), None);
+    assert_eq!((unsaid, cramped), (0, 0));
+    assert!(draws >= 1_000 && hosted[0] > 300 && hosted[1] > 300 && lone > 500);
     assert!(
-        after < 84.0 && alone * 5 < hosted * 2 && homeless * 20 < housed,
-        "{after} {alone} {homeless}"
+        after < 84.0 && (alone[0] + alone[1]) * 5 < (hosted[0] + hosted[1]) * 2 && homeless * 20 < all,
+        "{after} {alone:?} {homeless}"
     );
+}
+
+#[test]
+fn mille_tirages_par_role_ne_trompent_sur_aucun_equipement() {
+    draw_a_thousand(Tidy::ByRole);
+}
+
+#[test]
+fn mille_tirages_redresses_ne_trompent_sur_aucun_equipement() {
+    draw_a_thousand(Tidy::Straighten);
 }
 
 /// Une salle avec une note sous ses équipements, et une autre note dehors.

@@ -31,7 +31,9 @@ const STEP: f64 = GRID / 2.0;
 const REACH: i32 = 60;
 /// Le même le long du plan, puis ce que l'on ouvre de plus dans une zone.
 const ALONG: i32 = 400;
-const DEEPER: i32 = 4;
+const DEEPER: i32 = 8;
+/// En deçà, deux déplacements sont les mêmes.
+const HAIR: f64 = 1e-3;
 /// Le bord d'une zone ne suit pas un câble de plus près, ni sur plus de cette longueur.
 const SKIM: (f64, f64) = (8.0, 16.0);
 
@@ -84,7 +86,12 @@ pub fn notes(
         }
     }
     // Celles qui ont une seule bonne place d'abord.
-    waits.sort_by_key(|slip| page.slips[*slip].is_lone());
+    waits.sort_by_key(|slip| {
+        (
+            page.slips[*slip].host.is_none(),
+            page.slips[*slip].homes.is_empty(),
+        )
+    });
     let around = if waits.is_empty() { Vec::new() } else { around() };
     for slip in waits {
         if is_stopped(stop) {
@@ -160,36 +167,32 @@ impl Frames {
         found.filter(move |rank| self.all[*rank].intersects(area))
     }
 
-    /// Celui que cette place accompagne : assez près, et sans aucun doute sur le deuxième. `wide` : la plus large icône du plan.
-    fn host(&self, place: &Rect, sides: &[f64], wide: f64) -> Option<usize> {
-        let (mut near, mut next) = ((f64::INFINITY, 0), f64::INFINITY);
-        let far = NEAR * wide;
-        let mut seen: Vec<usize> = self
-            .index
-            .at(&place.expand((SURE.0 * far).max(far + SURE.1 * wide)))
-            .collect();
+    /// Ceux qui sont à `air` au plus de cette place, et à quelle distance.
+    fn near(&self, place: &Rect, air: f64) -> Vec<(usize, f64)> {
+        let mut seen: Vec<usize> = self.index.at(&place.expand(air)).collect();
         seen.sort_unstable();
         seen.dedup();
-        for rank in seen {
-            let own = gap(&self.all[rank], place);
-            if own < near.0 {
-                (near, next) = ((own, rank), near.0);
-            } else {
-                next = next.min(own);
-            }
-        }
-        let (own, rank) = near;
-        let side = sides.get(rank)?;
-        (own <= NEAR * side && next >= SURE.0 * own && next - own >= SURE.1 * side).then_some(rank)
+        let all = seen.into_iter().map(|rank| (rank, gap(&self.all[rank], place)));
+        all.filter(|(_, own)| *own <= air).collect()
     }
 
-    /// Vrai si celui-ci reste, d'un air entier, le plus proche de cette place. Un plan rangé est plus serré : en demander autant qu'à
-    /// [`Self::host`] écarterait la moitié des notes.
-    fn is_by(&self, host: usize, place: &Rect, side: f64) -> bool {
-        let own = gap(&self.all[host], place);
-        let mut near = self.index.at(&place.expand(own + AIR));
-        own <= NEAR * side && !near.any(|rank| rank != host && gap(&self.all[rank], place) < own + AIR)
+    /// Celui que cette place accompagne : assez près, et sans aucun doute sur le deuxième. `wide` : la plus large icône du plan.
+    fn host(&self, place: &Rect, sides: &[f64], wide: f64) -> Option<usize> {
+        let far = NEAR * wide;
+        let near = self.near(place, (SURE.0 * far).max(far + SURE.1 * wide));
+        let (rank, own) = near
+            .iter()
+            .copied()
+            .min_by(|one, other| one.1.total_cmp(&other.1))?;
+        let side = sides[rank];
+        let mut others = near.iter().filter(|(other, _)| *other != rank);
+        (own <= NEAR * side && others.all(|(_, next)| is_clear(own, *next, side))).then_some(rank)
     }
+}
+
+/// Vrai si le premier est nettement plus près que le deuxième. `side` : la largeur de l'icône du premier.
+fn is_clear(own: f64, next: f64, side: f64) -> bool {
+    next >= SURE.0 * own && next - own >= SURE.1 * side
 }
 
 /// Les traits d'un plan, tels que dessinés : courbes, coins et ponts compris.
@@ -306,6 +309,19 @@ fn titles(scene: &Scene) -> Vec<Rect> {
     all.collect()
 }
 
+/// De qui une note a l'air de parler, du mieux au pire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Seems {
+    /// De l'équipement qu'elle accompagnait.
+    Own,
+    /// De personne : aucun équipement arrivé près d'elle.
+    Nobody,
+    /// On ne sait pas : quelqu'un est près, sans l'être nettement plus qu'un autre.
+    Unsure,
+    /// D'un autre : jamais.
+    Other,
+}
+
 /// Un équipement.
 struct Body {
     was: Position,
@@ -325,18 +341,17 @@ struct Slip {
     rank: usize,
     /// Les zones qui la contiennent, la plus petite d'abord.
     homes: Vec<usize>,
-    /// L'équipement qu'elle accompagne, hors de toute zone.
+    /// L'équipement qu'elle accompagne.
     host: Option<usize>,
-    /// Son cadre avant, celui où elle arrive en suivant, et celui qu'elle prend.
+    /// Son cadre avant, celui où elle arrive en suivant son équipement, celui où elle irait sans lui, et celui qu'elle prend.
     was: Rect,
     start: Rect,
+    rest: Rect,
     is: Option<Rect>,
     /// Son milieu, compté depuis son coin.
     middle: Point,
     /// Faux pour une flèche ou une image, qui ne se dessinent pas : elles suivent leur zone, et c'est tout.
     is_drawn: bool,
-    /// Vrai si elle n'a plus de place auprès de qui elle accompagnait.
-    is_lost: bool,
 }
 
 impl Slip {
@@ -346,11 +361,6 @@ impl Slip {
             x: frame.min.x + self.middle.x,
             y: frame.min.y + self.middle.y,
         }
-    }
-
-    /// Vrai si elle n'accompagne personne.
-    fn is_lone(&self) -> bool {
-        self.homes.is_empty() && self.host.is_none()
     }
 }
 
@@ -428,26 +438,24 @@ impl<'a> Page<'a> {
                 .collect();
             let surface = |zone: usize| page.zones[zone].was.width() * page.zones[zone].was.height();
             homes.sort_by(|one, other| surface(*one).total_cmp(&surface(*other)));
-            let host = frame.filter(|_| homes.is_empty());
-            let host = host.and_then(|frame| page.old.host(&frame, &page.sides, page.wide));
-            let start = if let Some(home) = homes.first() {
-                page.follow(*home, &was, *middle)
-            } else if let Some(host) = host {
+            let host = frame.and_then(|frame| page.old.host(&frame, &page.sides, page.wide));
+            let rest = homes
+                .first()
+                .map_or(was, |home| page.follow(*home, &was, *middle));
+            let start = host.map_or(rest, |host| {
                 let own = &page.bodies[host];
                 shifted(&was, own.is.x - own.was.x, own.is.y - own.was.y)
-            } else {
-                was
-            };
+            });
             page.slips.push(Slip {
                 rank,
                 homes,
                 host,
                 was,
                 start,
+                rest,
                 is: None,
                 middle: Point::new(middle.x - corner.x, middle.y - corner.y),
                 is_drawn: frame.is_some(),
-                is_lost: false,
             });
         }
         page
@@ -565,11 +573,12 @@ impl<'a> Page<'a> {
             .iter()
             .all(|home| self.zones[*home].was == self.zones[*home].is)
             && stays;
-        let is_near = self.keeps
-            || match own.host {
-                Some(host) => self.rooms.is_by(host, start, self.bodies[host].side),
-                None => !own.is_lone() || self.is_apart(start),
-            };
+        let seems = self.seems(own, start);
+        let is_near = match own.host {
+            Some(_) => seems == Seems::Own,
+            None if self.keeps => seems != Seems::Other,
+            None => seems == Seems::Nobody,
+        };
         let mut others = self.slips.iter();
         is_near
             && (is_home || self.is_home(own, start))
@@ -580,13 +589,39 @@ impl<'a> Page<'a> {
             })
     }
 
-    /// Vrai si cette place est loin de chacun de ceux qui ont bougé.
-    fn is_apart(&self, place: &Rect) -> bool {
-        let mut near = self.rooms.index.at(&place.expand(NEAR * self.wide));
-        !near.any(|rank| {
-            let body = &self.bodies[rank];
-            body.was != body.is && gap(&self.rooms.all[rank], place) <= NEAR * body.side
-        })
+    /// De qui cette note aurait l'air de parler, posée là. Toute place passe par ici, et le bandeau compte d'après ce que rend celle
+    /// que chaque note a prise.
+    fn seems(&self, slip: &Slip, place: &Rect) -> Seems {
+        let near = self.rooms.near(place, NEAR * self.wide + AIR);
+        let is_close = |(rank, own): &(usize, f64)| *own <= NEAR * self.sides[*rank];
+        let Some(host) = slip.host else {
+            // Ceux qui n'ont pas bougé par rapport à elle étaient déjà là.
+            let by = (place.min.x - slip.was.min.x, place.min.y - slip.was.min.y);
+            let is_new = |rank: usize| {
+                let own = &self.bodies[rank];
+                let (x, y) = (own.is.x - own.was.x - by.0, own.is.y - own.was.y - by.1);
+                x.hypot(y) > HAIR
+            };
+            return if !near.iter().any(|own| is_close(own) && is_new(own.0)) {
+                Seems::Nobody
+            } else if self.rooms.host(place, &self.sides, self.wide).is_some_and(is_new) {
+                Seems::Other
+            } else {
+                Seems::Unsure
+            };
+        };
+        let own = gap(&self.rooms.all[host], place);
+        let others = || near.iter().filter(|(rank, _)| *rank != host);
+        if own <= NEAR * self.sides[host] && others().all(|(_, next)| *next >= own + AIR) {
+            // Un plan rangé est plus serré : en demander autant qu'à l'arrivée écarterait la moitié des notes.
+            Seems::Own
+        } else if !near.iter().any(is_close) {
+            Seems::Nobody
+        } else if others().any(|other| is_close(other) && is_clear(other.1, own, self.sides[other.0])) {
+            Seems::Other
+        } else {
+            Seems::Unsure
+        }
     }
 
     /// Vrai si une note se lit là sans rien cacher.
@@ -601,28 +636,35 @@ impl<'a> Page<'a> {
             && !self.meets(slip, place)
     }
 
-    /// Une place libre pour cette note : là où elle se comprend encore, ou à l'écart du plan.
+    /// Une place libre pour cette note : près de son équipement, sinon dans sa zone, sinon à l'écart du plan.
     fn search(&mut self, slip: usize, around: &[(f64, f64)]) -> Rect {
         let own = &self.slips[slip];
-        let found = if let Some(home) = own.homes.first().copied() {
-            self.inside(own, home).or_else(|| self.widen(slip, home))
-        } else {
-            let mut near = around.iter().map(|(x, y)| shifted(&own.start, *x, *y));
-            if let Some(host) = own.host {
-                let side = self.bodies[host].side;
-                near.find(|place| self.rooms.is_by(host, place, side) && self.is_free(own, place))
-            } else if self.keeps {
-                near.find(|place| {
-                    self.is_free(own, place) && self.rooms.host(place, &self.sides, self.wide).is_none()
-                })
-            } else {
-                None
+        let home = own.homes.first().copied();
+        let near = |from: Rect| around.iter().map(move |(x, y)| shifted(&from, *x, *y));
+        if let Some(host) = own.host {
+            let most = NEAR * self.sides[host];
+            let found = near(own.start).find(|place| {
+                gap(&self.rooms.all[host], place) <= most
+                    && self.seems(own, place) == Seems::Own
+                    && self.is_home(own, place)
+                    && self.is_free(own, place)
+            });
+            if let Some(place) = found.or_else(|| self.widen(slip, home?, Seems::Own)) {
+                return place;
             }
+        }
+        let own = &self.slips[slip];
+        let found = if let Some(home) = home {
+            let inside = self.inside(own, home);
+            inside.or_else(|| self.widen(slip, home, Seems::Unsure))
+        } else if self.keeps {
+            let is_right =
+                |seems: Seems| seems == Seems::Nobody || own.host.is_none() && seems == Seems::Unsure;
+            near(own.start).find(|place| is_right(self.seems(own, place)) && self.is_free(own, place))
+        } else {
+            None
         };
-        found.unwrap_or_else(|| {
-            self.slips[slip].is_lost = true;
-            self.aside(slip)
-        })
+        found.unwrap_or_else(|| self.aside(slip))
     }
 
     /// La place la plus proche hors du plan, assez loin pour n'accompagner personne.
@@ -655,21 +697,23 @@ impl<'a> Page<'a> {
             (at(x, plan.max.y), 1.0, 0.0),
         ];
         let far = |place: &Rect| (place.min.x - corner.x).hypot(place.min.y - corner.y);
+        let is_right = |place: &Rect| self.seems(own, place) <= Seems::Nobody && self.is_free(own, place);
         let found = sides.iter().filter_map(|(place, right, down)| {
             let steps = (0..=ALONG).flat_map(|step| [step, -step]).map(f64::from);
             let mut places = steps.map(|step| shifted(place, step * right * STEP, step * down * STEP));
-            places.find(|place| self.is_free(own, place))
+            places.find(is_right)
         });
         let found = found.min_by(|one, other| far(one).total_cmp(&far(other)));
         found.unwrap_or_else(|| {
             // Des milliers de notes : à droite, de plus en plus bas.
             let lower = (0..).map(|step| at(plan.max.x, plan.min.y + f64::from(step) * STEP));
             let mut lower = lower.take_while(|place| place.max.y <= MAX_COORDINATE);
-            lower.find(|place| self.is_free(own, place)).unwrap_or(own.start)
+            lower.find(is_right).unwrap_or(own.start)
         })
     }
 
-    /// La place libre la plus proche dans sa zone. Une note qui en dépassait peut encore en dépasser.
+    /// La place libre la plus proche dans sa zone. Une note qui en dépassait peut encore en dépasser. Si le plan change de forme, ou si elle
+    /// a perdu son équipement, d'abord le long d'un bord et loin de tous : au milieu d'eux, elle aurait l'air de parler de l'un.
     fn inside(&self, slip: &Slip, home: usize) -> Option<Rect> {
         let zone = &self.zones[home];
         let (width, height) = (slip.was.width(), slip.was.height());
@@ -686,24 +730,48 @@ impl<'a> Page<'a> {
         if wide < 0.0 || high < 0.0 {
             return None;
         }
-        let corner = slip.start.min;
+        let corner = slip.rest.min;
         let far = |place: &Rect| (place.min.x - corner.x).hypot(place.min.y - corner.y);
-        [GRID, STEP].into_iter().find_map(|step| {
+        let scan = |step: f64| {
             let steps = |side: f64| {
                 let count = (side / step).floor() as usize;
                 (0..=count).map(move |rank| rank as f64 * step).chain([side])
             };
             let (left, top) = (room.min.x - slip.was.min.x, room.min.y - slip.was.min.y);
             let places = steps(wide).flat_map(|x| steps(high).map(move |y| (x, y)));
-            let places = places.map(|(x, y)| shifted(&slip.was, x + left, y + top));
-            let free = places.filter(|place| self.is_home(slip, place) && self.is_free(slip, place));
-            free.min_by(|one, other| far(one).total_cmp(&far(other)))
-        })
+            let free = places.filter_map(|(x, y)| {
+                let place = shifted(&slip.was, x + left, y + top);
+                if !self.is_home(slip, &place) || !self.is_free(slip, &place) {
+                    return None;
+                }
+                let seems = self.seems(slip, &place);
+                let is_edge = x == 0.0 || y == 0.0 || x == wide || y == high;
+                let rank = match seems {
+                    Seems::Other => return None,
+                    _ if self.keeps && slip.host.is_none() => 0,
+                    Seems::Unsure => 2,
+                    _ => usize::from(!is_edge),
+                };
+                Some((rank, far(&place), place))
+            });
+            free.min_by(|one, other| one.0.cmp(&other.0).then(one.1.total_cmp(&other.1)))
+        };
+        let coarse = scan(GRID);
+        // Un pas plus fin peut trouver mieux qu'une place où l'on hésite.
+        let best = match coarse {
+            Some(own) if own.0 < 2 => coarse,
+            _ => coarse
+                .into_iter()
+                .chain(scan(STEP))
+                .min_by_key(|(rank, ..)| *rank),
+        };
+        best.map(|(.., place)| place)
     }
 
     /// Agrandit une zone pleine, vers le bas ou vers la droite, et rend la place ouverte. Celles qui l'entourent s'agrandissent avec
     /// elle. `None` : l'une est verrouillée, ou couvrirait quelqu'un de plus.
-    fn widen(&mut self, slip: usize, home: usize) -> Option<Rect> {
+    /// `most` : de qui elle peut avoir l'air de parler, au pire.
+    fn widen(&mut self, slip: usize, home: usize, most: Seems) -> Option<Rect> {
         let own = &self.slips[slip];
         let (room, frame) = (self.room(home), self.zones[home].is);
         let (wide, high) = (own.was.width(), own.was.height());
@@ -724,7 +792,8 @@ impl<'a> Page<'a> {
             let beside = down.iter().map(move |y| at(frame.max.x + more, *y));
             below.chain(beside)
         });
-        let opened = places.filter(|place| self.is_free(own, place)).find_map(|place| {
+        let mut places = places.filter(|place| self.seems(own, place) <= most && self.is_free(own, place));
+        let opened = places.find_map(|place| {
             let mut inner = place;
             let mut frames = Vec::new();
             for zone in &own.homes {
@@ -772,7 +841,13 @@ impl<'a> Page<'a> {
             (by != Position::default()).then_some((slip.rank, by))
         });
         let drawn = || self.slips.iter().filter(|slip| slip.is_drawn);
-        let is_apart = |slip: &&Slip| slip.is_lone() || slip.is_lost;
+        let is_apart = |slip: &&Slip| {
+            let is = slip.is.unwrap_or(slip.was);
+            match slip.host {
+                Some(_) => self.seems(slip, &is) != Seems::Own,
+                None => slip.homes.is_empty() || !self.is_home(slip, &is) && is != slip.was,
+            }
+        };
         let follow = drawn().filter(|slip| !is_apart(slip) && slip.is != Some(slip.was));
         let mut grown = self.grown.clone();
         grown.sort_unstable();
