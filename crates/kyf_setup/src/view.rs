@@ -8,8 +8,8 @@ mod plan;
 
 use crate::sheet::{Block, Press, Sheet, Tone};
 use eframe::egui::{
-    self, Align, Color32, Context, CornerRadius, Event, Key, Layout, Rect, RichText, ScrollArea, Sense, Ui,
-    UiBuilder, WidgetInfo, WidgetText, accesskit::Role, pos2, vec2,
+    self, Align, Color32, Context, CornerRadius, Event, Key, Layout, Rect, Response, RichText, ScrollArea,
+    Sense, Ui, UiBuilder, WidgetInfo, WidgetText, accesskit::Role, pos2, vec2,
 };
 use kyf_scene::theme::Theme as Scene;
 use kyf_ui::theme::{self, Palette, TEXT, regular, strong};
@@ -276,7 +276,8 @@ impl View {
         }
         // Plus le texte de Windows est grand, moins le titre a besoin de le dépasser.
         let size = 23.0 * (1.0 + (scale - 1.0) / 2.0) / scale;
-        let title = RichText::new(tidy(&sheet.title))
+        let name = tidy(&sheet.title);
+        let title = RichText::new(&name)
             .font(strong(size))
             .line_height(Some((size * 1.26).round()))
             .color(palette.ink);
@@ -293,9 +294,17 @@ impl View {
                 .inner
             }
         };
-        ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_role(Role::Heading));
+        heading(ui, &response, &name);
     }
+}
+
+/// Fait de ce texte un titre, pour un lecteur d'écran. Un simple texte a son nom dans sa valeur ; un titre, non : il faut le lui donner.
+fn heading(ui: &Ui, text: &Response, name: &str) {
+    ui.ctx().accesskit_node_builder(text.id, |node| {
+        node.set_role(Role::Heading);
+        node.set_label(name);
+        node.clear_value();
+    });
 }
 
 fn bar_height(ctx: &Context) -> f32 {

@@ -1,6 +1,6 @@
 //! Chaque bloc d'une page.
 
-use super::{tidy, tint};
+use super::{heading, tidy, tint};
 use crate::sheet::{Block, Check, State, Tone, Word};
 use eframe::egui::{
     Align, Color32, CornerRadius, FontId, Frame, Label, Margin, Rect, Response, RichText, Sense, Stroke,
@@ -145,10 +145,10 @@ fn follow(ui: &Ui, response: &Response) {
 
 fn head<A: Copy>(ui: &mut Ui, palette: &Palette, text: &str, aside: Option<&(String, A)>) -> Option<A> {
     let name = |ui: &mut Ui| {
-        let text = RichText::new(tidy(text)).font(strong(BODY)).color(palette.ink);
+        let name = tidy(text);
+        let text = RichText::new(&name).font(strong(BODY)).color(palette.ink);
         let title = ui.label(text.line_height(Some(LINE)));
-        ui.ctx()
-            .accesskit_node_builder(title.id, |node| node.set_role(Role::Heading));
+        heading(ui, &title, &name);
     };
     let Some((link_name, act)) = aside else {
         // Seul, il passe à la ligne.
@@ -203,7 +203,7 @@ fn path(ui: &mut Ui, palette: &Palette, folder: &str, wrong: Option<&str>) {
     } else {
         palette.border
     };
-    let shown = Frame::new()
+    Frame::new()
         .fill(palette.field)
         .stroke(Stroke::new(1.0, edge))
         .corner_radius(CornerRadius::same(RADIUS_TOUCH))
@@ -220,8 +220,8 @@ fn path(ui: &mut Ui, palette: &Palette, folder: &str, wrong: Option<&str>) {
             let (place, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
             ui.painter().galley(place.min, galley, palette.ink);
             response.widget_info(|| WidgetInfo::labeled(Role::Label, true, folder));
+            clip_node(ui, &response);
         });
-    clip_node(ui, &shown.response);
     if let Some(wrong) = wrong {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 7.0;

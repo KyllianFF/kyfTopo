@@ -854,22 +854,44 @@ mod poste {
             || {
                 let (note, new) = (bench.note(), std::fs::read(program).unwrap());
                 let old = [&new[..], b"ancien"].concat();
+                let set_back = || bench.replace(&new, &note, &old, "version 0.0.1\n");
+                set_back();
+                let clock = Instant::now();
+                assert_eq!(bench.install(), 0);
+                let whole = clock.elapsed();
+                // Lu dans la liste du dossier : ouvrir le programme pourrait gêner son remplacement.
+                let is_new = || {
+                    let mut all = std::fs::read_dir(folder).unwrap().flatten();
+                    all.any(|entry| {
+                        entry.file_name() == "kyftopo.exe"
+                            && entry.metadata().is_ok_and(|now| now.len() == new.len() as u64)
+                    })
+                };
+                // Douze arrêts sur toute la durée, puis douze juste après le remplacement : il ne reste alors qu'un instant.
                 let (mut olds, mut news) = (0, 0);
-                for at in 0..12u32 {
-                    bench.replace(&new, &note, &old, "version 0.0.1\n");
+                for at in 0..24u32 {
+                    set_back();
                     let mut cut = start(installer, &["--silencieux"]);
-                    std::thread::sleep(bench.whole.get() * at / 12);
+                    if at < 12 {
+                        std::thread::sleep(whole * at / 12);
+                    } else {
+                        while !is_new() && cut.try_wait().unwrap().is_none() {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        std::thread::sleep(Duration::from_millis(4) * (at - 12));
+                    }
                     let _ = cut.kill();
-                    cut.wait().unwrap();
+                    // Fini avant l'arrêt, il ne prouve rien.
+                    let is_cut = !cut.wait().unwrap().success();
                     let found = std::fs::read(program).unwrap();
-                    olds += usize::from(found == old);
-                    news += usize::from(found == new);
-                    assert_eq!(olds + news, at as usize + 1, "au {at}e arrêt, ni l'un ni l'autre");
+                    assert!(found == old || found == new, "au {at}e arrêt, ni l'un ni l'autre");
+                    olds += usize::from(is_cut && found == old);
+                    news += usize::from(is_cut && found == new);
                     assert!(comes(|| bench.install() == 0), "au {at}e arrêt");
                     bench.is_installed();
                 }
-                println!("l'ancien {olds} fois, le nouveau {news} fois");
-                assert!(olds > 2, "{olds}");
+                println!("en {whole:?} ; arrêtée sur l'ancien {olds} fois, sur le nouveau {news} fois");
+                assert!(olds > 2 && news > 2, "{olds}, {news}");
             },
         );
 

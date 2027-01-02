@@ -47,6 +47,8 @@ Les deux programmes viennent de System32 : ni `cmd`, ni PowerShell, ni tâche, n
 
 Il reste trois cas où une clé vide, sans danger, demeure. Rien ne peut les voir : elle disparaît entre ce dernier regard et sa création ; le retrait est coupé entre `Uninstall\kyfTopo` et `Uninstall` ; un autre programme occupe la clé à l'instant où nous la retirons. Elle est à lui, et nous ne la retirons plus ensuite.
 
+À l'inverse, une valeur qu'un autre programme écrirait dans une de ces clés entre « est-elle vide ? » et son effacement partirait avec elle. Windows refuse d'effacer une clé qui a des sous-clés, mais pas une clé qui a des valeurs, et n'offre pas d'effacement « si elle est vide ». Seules les transactions du registre fermeraient cet instant : trop lourd pour un cas si rare. Le regard est juste avant l'effacement.
+
 Un contrôle chez GitHub a montré une fois cette clé déjà là, donc absente de l'inventaire. Le troisième cas donne exactement ce résultat sur le faux registre ; sa cause réelle n'est pas prouvée. `vrai_poste` voit maintenant les clés vides, et note chaque geste du moteur : le prochain échec dira si nous l'avons oubliée, ou si un autre l'occupait ou l'a recréée.
 
 **Écarté.**

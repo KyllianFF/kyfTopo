@@ -3,6 +3,8 @@
 
 #[path = "fenetres/scenes.rs"]
 mod scenes;
+#[path = "../../kyf_desktop/tests/window/spoken.rs"]
+mod spoken;
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, Theme, accesskit::Role};
 use egui_kittest::{Harness, HarnessBuilder, kittest::NodeT, kittest::Queryable};
@@ -44,6 +46,7 @@ fn builder<A: Copy + 'static>(
         .with_context_setup(move |ctx| {
             theme::install(ctx);
             ctx.set_zoom_factor(scale);
+            spoken::listen(ctx);
         })
 }
 
@@ -199,7 +202,10 @@ fn live(setup: Setup) -> Harness<'static, Live> {
         .with_size([710.0, 520.0])
         .with_theme(Theme::Light)
         .with_step_dt(STEP)
-        .with_context_setup(theme::install)
+        .with_context_setup(|ctx| {
+            theme::install(ctx);
+            spoken::listen(ctx);
+        })
         .build_ui_state(
             |ui, live: &mut Live| {
                 let sheet = kyf_setup::installing::sheet(&live.setup, &scenes::home());
@@ -401,7 +407,10 @@ fn un_lancement_rate_vient_sous_les_yeux() {
     let mut window = Harness::builder()
         .with_size([470.0, 420.0])
         .with_step_dt(STEP)
-        .with_context_setup(theme::install)
+        .with_context_setup(|ctx| {
+            theme::install(ctx);
+            spoken::listen(ctx);
+        })
         .build_ui_state(
             |ui, (view, leaving): &mut (View, Leaving)| {
                 let sheet = kyf_setup::removing::sheet(leaving, &scenes::home());
@@ -492,7 +501,10 @@ fn la_case_des_donnees_se_recoche_aussitot() {
     let mut window = Harness::builder()
         .with_size([710.0, 520.0])
         .with_step_dt(STEP)
-        .with_context_setup(theme::install)
+        .with_context_setup(|ctx| {
+            theme::install(ctx);
+            spoken::listen(ctx);
+        })
         .build_ui_state(
             |ui, (view, leaving, acts): &mut (View, Leaving, Vec<Act>)| {
                 let sheet = kyf_setup::removing::sheet(leaving, &scenes::home());

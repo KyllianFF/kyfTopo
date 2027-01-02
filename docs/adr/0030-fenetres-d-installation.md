@@ -6,6 +6,7 @@
 
 - **« Pour tous » n'est pas dans la fenêtre**, même grisé, tant que sa partie élevée n'existe pas. Une installation « Pour tous » déjà là est reconnue, et rien n'est fait.
 - **Chaque programme est une machine sans fenêtre** (`setup`, `leaving`) : elle demande des tâches et écoute des réponses. Les essais y jouent le moteur. Le texte de chaque page est une feuille (`sheet`), que `view` dessine, la même pour les deux.
+- **Rien ne se montre sans se dire.** Un texte changé en titre perdait son nom pour un lecteur d'écran. Chaque essai de fenêtre, ici comme dans kyfTopo, refuse maintenant un élément sans nom (`spoken`).
 - **Le moteur a son fil.** La fenêtre ne l'attend jamais. La croix annule puis attend que tout soit remis ; un retrait commencé va au bout.
 - **kyfTopo ouvert.** La fenêtre attend et reprend seule. Personne n'est fermé de force.
 - **Une phrase de fin vient de ce qui a été constaté**, jamais de ce qui a été demandé. Le moteur dit si le programme est là, entier, et si le raccourci y est. Sans réponse, la page ne l'affirme pas.
@@ -23,7 +24,7 @@
   - Rien n'est signé, envoyé ni publié.
 - **La CI garde l'installateur et son empreinte** dans son cache, sous le numéro du passage. Le dépôt n'emploie pas d'action pour les offrir sur la page du contrôle.
 
-**Exigences de sécurité, pour « Pour moi ».** « Chez GitHub » : l'essai installe ou ouvre une fenêtre, et ne tourne que là. Il refuse ailleurs : il faut qu'il y ait été compilé, sous le compte de ces machines. `vrai_installateur` et `les_vrais_programmes` n'y ont pas encore tourné : rien n'est prouvé par eux avant leur premier passage. « Pas encore » : écrit, sans essai qui le prouve.
+**Exigences de sécurité, pour « Pour moi ».** « Chez GitHub » : l'essai installe ou ouvre une fenêtre, et ne tourne que là. Il refuse ailleurs : il faut qu'il y ait été compilé, sous le compte de ces machines. Une partie qui n'y est pas encore passée au vert ne prouve rien. « Pas encore » : écrit, sans essai qui le prouve.
 
 | | Exigence | Essai |
 | --- | --- | --- |

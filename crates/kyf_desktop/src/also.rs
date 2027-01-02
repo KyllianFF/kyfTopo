@@ -5,7 +5,7 @@ use crate::bar::{EDGE, MEDIUM};
 use crate::theme::Palette;
 use crate::widgets::{Glyph, Line, menu_rule, scroll_edge, scroll_style};
 use eframe::egui::{
-    AreaState, Context, Id, PopupCloseBehavior, Pos2, ScrollArea, Style, Ui,
+    AreaState, Context, Id, PopupCloseBehavior, Pos2, ScrollArea, Style, Ui, UiKind,
     accesskit::Role,
     containers::menu::{MenuConfig, MenuState, SubMenu},
     pos2,
@@ -129,9 +129,15 @@ pub fn line(
         style.spacing.menu_margin = 4.0.into();
         style.spacing.item_spacing.y = 0.0;
     });
-    let shown = SubMenu::new()
-        .config(config)
-        .show(ui, &response, |ui| pages(ui, palette, session, target, WIDTH));
+    let shown = SubMenu::new().config(config).show(ui, &response, |ui| {
+        // egui ne lui donne pas de nom : c'est celui de sa ligne.
+        let menu = ui.stack().iter().find(|above| above.kind() == Some(UiKind::Menu));
+        if let Some(menu) = menu {
+            ui.ctx()
+                .accesskit_node_builder(menu.unique_id, |node| node.set_label(texts::ALSO));
+        }
+        pages(ui, palette, session, target, WIDTH)
+    });
     shown.and_then(|shown| shown.inner)
 }
 
