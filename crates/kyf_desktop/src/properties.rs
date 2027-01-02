@@ -41,6 +41,7 @@ use kyf_app::model::{DeviceSize, ObjectId, one_line};
 use kyf_app::plan::Version;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action, Chord};
+use std::collections::HashSet;
 
 /// Sa hauteur, en bas, quand plusieurs objets sont choisis : l'en-tête et une phrase.
 const SHORT: f32 = 98.0;
@@ -324,8 +325,16 @@ struct Press {
 /// Le tiroir, d'une image à l'autre. Rien n'en est gardé d'un lancement à l'autre.
 #[derive(Default)]
 pub struct Properties {
-    /// Il se voit dès que quelque chose est choisi.
+    /// Il se voit, sauf si sa place est prise. Rien de choisi le ferme : seul un clic ou une demande le rouvre, jamais un équipement que l'on
+    /// déplace, que l'on pose ou que l'on colle.
     is_open: bool,
+    /// On vient de le demander : il s'ouvre même si ce qui est choisi change à cette image.
+    is_asked: bool,
+    /// Ce que l'on a en main prend sa place : il revient pour ce qu'il montrait, et pour rien d'autre.
+    is_covered: bool,
+    /// Le schéma regardé, et ceux que l'on a quittés le tiroir ouvert : il y attend.
+    work: Option<Work>,
+    left: HashSet<Work>,
     /// L'utilisateur l'a fermé : un clic ne le rouvre plus.
     is_refused: bool,
     /// Sa place est prise : il attend, ouvert ou fermé comme il était.
@@ -351,6 +360,8 @@ pub struct Properties {
     waits: bool,
     /// Le plan doit peut-être lui faire place.
     slides: bool,
+    /// Un geste a mis là ce qui est choisi : le plan ne bouge pas dessous.
+    is_put: bool,
     /// Sa place vient de changer : la fenêtre n'a pas encore déplacé la vue pour sa nouvelle taille.
     is_new: bool,
     /// Le corps repart du haut.
@@ -449,6 +460,7 @@ impl Properties {
     /// L'ouvre, à toute taille. `enters` : le clavier va à son premier champ.
     pub fn open(&mut self, enters: bool) {
         (self.is_open, self.is_refused, self.waits) = (true, false, false);
+        self.is_asked = true;
         self.enters = enters.then_some(Enter::First);
         // Demandé : aucun second clic n'est attendu.
         self.calm = 0.0;
@@ -470,6 +482,8 @@ impl Properties {
     /// Le ferme : un clic ne le rouvrira plus. La saisie doit être gardée avant.
     pub fn close(&mut self) {
         (self.is_open, self.is_refused, self.waits) = (false, true, false);
+        self.is_asked = false;
+        self.left.clear();
         (self.active, self.enters, self.from_review) = (None, None, false);
         (self.ports.form, self.related.form, self.granted.form) = (None, None, None);
         self.heading.is_open = false;
@@ -662,8 +676,20 @@ impl Properties {
         (work, session): (Option<Work>, &Session),
         hands: Hands,
     ) -> Option<Typed> {
-        let now = ui.input(|input| input.time);
-        if self.waits {
+        let (now, is_pressed) = ui.input(|input| (input.time, input.pointer.any_pressed()));
+        let is_asked = std::mem::take(&mut self.is_asked);
+        if let Some(work) = work.filter(|work| self.work != Some(*work)) {
+            let waited = self.left.remove(&work);
+            if let Some(before) = self.work.replace(work) {
+                if self.is_open && !is_asked {
+                    self.left.insert(before);
+                }
+                // Ouvert, il suit ce qui était déjà choisi dans l'autre schéma.
+                self.is_open |= waited;
+            }
+        }
+        // Un appui commence un autre geste, peut-être un déplacement : il reprend l'attente à son compte.
+        if self.waits && !is_pressed {
             if now >= self.calm {
                 self.waits = false;
                 self.is_open |= !clicked(session).is_empty();
@@ -680,9 +706,16 @@ impl Properties {
             (self.waits, self.press) = (false, None);
             self.said.clear();
         }
+        let covered = self.target.clone().filter(|_| self.is_covered);
         let before = self.target.clone().filter(|_| self.room.is_some());
         if !hands.is_busy || is_elsewhere {
             self.target = work.and_then(|work| target(work, session));
+        }
+        // Rien à montrer : il se ferme pour de bon. Ce que l'on déplace ou pose ensuite ne le ramène pas.
+        let is_idle = !hands.is_busy && !self.is_aside && work.is_some();
+        let is_other = covered.is_some() && covered != self.target;
+        if is_idle && !is_asked && (self.target.is_none() || is_other) {
+            self.is_open = false;
         }
         if is_elsewhere {
             // Le clavier allait à un champ de l'autre schéma.
@@ -694,19 +727,18 @@ impl Properties {
             .as_ref()
             .is_some_and(|target| target.cables > 0 && target.lines().is_empty());
         let room = Room::new(ui, bars, drawer::WIDTH, is_short.then_some(SHORT));
-        // Étroite, la fenêtre serait à moitié couverte à chaque clic : sans rien de choisi, il se ferme.
-        let is_idle = !hands.is_busy && !hands.carries && !self.is_aside;
-        if session.selection().is_empty() && !room.opens_alone && is_idle {
-            self.is_open = false;
-        }
         let has_room = !self.is_aside && (room.opens_alone || !hands.carries);
         let is_shown = self.is_open && self.target.is_some() && has_room;
+        self.is_covered = self.is_open && self.target.is_some() && !self.is_aside && !has_room;
         let was = std::mem::replace(&mut self.room, is_shown.then_some(room));
+        let is_put = !hands.is_busy && std::mem::take(&mut self.is_put);
+        self.is_put |= hands.carries;
         if !is_shown {
             self.opened = None;
             self.own.clear();
         } else if before != self.target || was != self.room {
-            (self.slides, self.is_new) = (true, was != self.room);
+            // Il se voyait déjà : on vient de mettre là ce qu'il montre.
+            (self.slides, self.is_new) = (was.is_none() || !is_put, was != self.room);
             self.resets |= before != self.target;
         }
         // Passer à autre chose oublie d'où l'on venait.
@@ -789,7 +821,9 @@ impl Properties {
             return;
         };
         let is_still = at.is_some_and(|at| (at - press.at).length() <= STILL);
-        if click.moves || click.holds || !is_still || press.version != session.version() {
+        let is_put = click.moves || !is_still || press.version != session.version();
+        if is_put || click.holds {
+            self.is_put |= is_put;
             return;
         }
         let seen = clicked(session);

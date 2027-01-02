@@ -56,7 +56,7 @@ Une erreur ? `Ctrl+Z`. Pour se déplacer : la molette zoome, le bouton du milieu
 
 **Relier.** La flèche de « Connecter » choisit le type de câble ; sinon, il se règle d'après les ports. Près d'un câble choisi, une petite barre change ses ports ou son type, et le retire. Ses deux bouts se reprennent à la souris.
 
-**Propriétés.** Le tiroir s'ouvre d'un clic s'il a la place, sinon avec `Alt+Entrée`.
+**Propriétés.** Le tiroir s'ouvre d'un clic s'il a la place, sinon avec `Alt+Entrée`. Déplacer un équipement ne l'ouvre pas.
 
 | Onglet | Ce qu'on y règle |
 |---|---|

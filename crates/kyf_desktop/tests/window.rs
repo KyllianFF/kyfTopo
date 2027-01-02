@@ -207,6 +207,12 @@ mod spoken;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/stays.rs"]
+mod stays;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/subnets.rs"]
 mod subnets;
 #[allow(
