@@ -144,3 +144,46 @@ fn un_cable_en_tirets_sur_deux_pages_compte_une_fois() {
         assert_eq!(report.count(Loss::Dash), wanted, "{ranks:?}");
     }
 }
+
+/// Chaque page a ses deux zones, à leur place, sous le renvoi et l'équipement.
+#[test]
+fn chaque_page_a_ses_zones_dessous_et_dans_l_ordre() {
+    use crate::to_drawio::tests::areas::{check_order, zoned_pages};
+    let document = zoned_pages();
+    let ready = Ready::of(&document, &[0, 1, 2]);
+    let files = files(&write_pages(&ready.sheets(), LOOK).unwrap().bytes);
+    let marks = [
+        ("V=\"zone\"", 'z'),
+        ("V=\"titre\"", 't'),
+        ("V=\"renvoi\"", 'r'),
+        ("Master=\"", 'd'),
+        // Le trait du renvoi.
+        ("N=\"BeginX\"", 'l'),
+    ];
+    for (rank, expected) in ["zzlttdr", "zzlttdr", "zzttd"].into_iter().enumerate() {
+        let body = &files[&format!("visio/pages/page{}.xml", rank + 1)];
+        check_order(&format!("p{}", rank + 1), body, &marks, expected);
+        let xml = roxmltree::Document::parse(body).unwrap();
+        let frames = xml.descendants().filter(|node| {
+            let is_mark = |own: Xml| own.attribute("V") == Some("zone");
+            node.has_tag_name("Shape") && node.descendants().any(is_mark)
+        });
+        let frames: Vec<Xml> = frames.collect();
+        let device = xml
+            .descendants()
+            .find(|node| node.attribute("Master").is_some())
+            .unwrap();
+        for name in ["PinX", "PinY"] {
+            // Ces zones et cet équipement ont le même centre.
+            let centre = value(device, name).unwrap();
+            assert!(
+                frames
+                    .iter()
+                    .all(|own| (value(*own, name).unwrap() - centre).abs() < 1e-6),
+                "{name}"
+            );
+        }
+        let wide: Vec<f64> = frames.iter().map(|own| value(*own, "Width").unwrap()).collect();
+        assert!((wide[0] / wide[1] - 7.0 / 3.0).abs() < 1e-6, "{wide:?}");
+    }
+}

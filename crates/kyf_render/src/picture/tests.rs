@@ -1,4 +1,5 @@
 use super::*;
+use kyf_scene::area::AreaFrame;
 use kyf_scene::font::Face;
 use kyf_scene::label::{Label, Line, NAME_SIZE, Owner, Side};
 use kyf_scene::path::Path;
@@ -27,6 +28,7 @@ fn scene(far: f64) -> Scene {
             Item::path("a".into(), path, stroke),
             Item::label("b".into(), label),
         ],
+        ..Scene::default()
     }
 }
 
@@ -85,7 +87,7 @@ fn les_bandes_font_la_meme_image_qu_un_seul_morceau() {
     let ink = picture(&scene, Ground::Plan).ink(&never).unwrap();
     let size = ink.size(3.0);
     assert!(size.1 > BAND * 2, "{size:?}");
-    let whole = ink.band(size, 0, size.1).unwrap();
+    let whole = ink.band(size, (0, size.1), &AtomicBool::new(false)).unwrap();
     let shot = ink.pixels(3.0, &never).unwrap();
     assert_eq!(shot.size, size);
     // Le lissage d'un bord oblique s'arrondit parfois autrement : quelques pixels, d'une nuance qui ne se voit pas.
@@ -174,9 +176,35 @@ fn trop_grand_ou_arrete_ne_reserve_rien() {
     };
     let tall = Scene {
         items: scene.items.iter().map(turned).collect(),
+        ..Scene::default()
     };
     let ink = picture(&tall, Ground::Plan).ink(&never).unwrap();
     assert!(matches!(ink.png(1.0, &stops), Err(RenderError::Stopped)));
+    assert_eq!(is_asked.get(), 2);
+}
+
+/// Des centaines de zones l'une dans l'autre se dessinent longtemps : l'arrêt n'attend pas la fin des bandes en cours.
+#[test]
+fn des_zones_imbriquees_s_arretent_en_plein_dessin() {
+    let frame = |rank: u32| AreaFrame {
+        rect: Rect::square(Point::default(), 800.0 + f64::from(rank)),
+        rounded: false,
+        token: Token::VlanViolet,
+    };
+    let frames = (0..1_000).map(|rank| Item::area("z".into(), frame(rank)));
+    let scene = Scene {
+        items: frames.collect(),
+        ..Scene::default()
+    };
+    let ink = picture(&scene, Ground::Plan).ink(&never).unwrap();
+    let is_asked = Cell::new(0);
+    let stops = || {
+        is_asked.set(is_asked.get() + 1);
+        is_asked.get() > 1
+    };
+    // Une seule fournée de bandes : sans la question posée en chemin, l'image irait au bout.
+    assert!(ink.size(0.25).1 <= 2 * BAND);
+    assert!(matches!(ink.png(0.25, &stops), Err(RenderError::Stopped)));
     assert_eq!(is_asked.get(), 2);
 }
 
@@ -191,7 +219,17 @@ fn turned(item: &Item) -> Item {
 
 #[test]
 fn un_plan_vide_n_a_pas_d_image() {
-    assert!(Picture::new(&Scene { items: Vec::new() }, Theme::Dark, Ground::Plan).is_none());
+    assert!(
+        Picture::new(
+            &Scene {
+                items: Vec::new(),
+                ..Scene::default()
+            },
+            Theme::Dark,
+            Ground::Plan
+        )
+        .is_none()
+    );
 }
 
 #[test]

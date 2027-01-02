@@ -2,12 +2,17 @@
 #![cfg(test)]
 
 mod add;
+mod areas;
 mod attach;
 mod connect;
 mod gestures;
 mod keyboard;
+mod listing;
+mod notes;
 mod random;
+mod relate;
 mod tight;
+mod together;
 
 use kyf_app::clipboard::Clipboard;
 use kyf_app::session::Session;

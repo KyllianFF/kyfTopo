@@ -1123,11 +1123,16 @@ fn des_reglages_que_l_on_ne_montre_pas_se_disent_une_fois() {
     let document = samples::siege().unwrap().with_areas(vec![area]).unwrap();
     let document = document.with_notes(vec![note]).unwrap();
     // Et le bandeau d'un fichier en lecture seule dit déjà qu'il y a plus.
-    let tunnel = include_bytes!("../../../../testdata/format/format-1-tunnel-a-venir.kyftopo");
-    for content in [&*bytes(document), tunnel] {
+    for content in [bytes(document), crate::ailleurs::newer(network)] {
         let mut world = World::new();
-        world.disk.put(A, content);
+        world.disk.put(A, &content);
         world.open(A);
         assert_eq!(world.said(), []);
     }
+    // Une relation ne met plus en lecture seule : ce que son tunnel a de plus se dit comme le reste.
+    let tunnel = include_bytes!("../../../../testdata/format/format-1-tunnel-a-venir.kyftopo");
+    let mut world = World::new();
+    world.disk.put(A, tunnel);
+    world.open(A);
+    assert_eq!(world.said(), [Notice::Unshown]);
 }

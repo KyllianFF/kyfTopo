@@ -2,6 +2,7 @@
 
 mod also;
 pub mod app;
+mod areas;
 mod arrange;
 mod asking;
 mod band;
@@ -25,6 +26,7 @@ mod menu;
 pub mod meter;
 #[cfg(windows)]
 pub mod native;
+mod notes;
 mod notice;
 mod open;
 mod pages;
@@ -34,6 +36,7 @@ mod preferences;
 pub mod presenting;
 mod properties;
 mod recovery;
+pub mod relations;
 pub mod relief;
 mod rename;
 pub mod review;
@@ -50,6 +53,7 @@ pub mod title;
 mod versions;
 mod views;
 mod worker;
+mod writing;
 
 // L'apparence est à `kyf_ui`, pour que l'installateur ait la même. Elle garde ici ses anciens noms.
 use kyf_ui::echo;

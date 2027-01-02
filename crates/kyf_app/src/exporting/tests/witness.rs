@@ -88,7 +88,7 @@ impl Witnesses {
             .fold(text, |text, card| text.replace(&format!(" {card}"), ""))
     }
 
-    /// Une description ou une note : un numéro s'y remplace.
+    /// Une description, une note ou le nom d'une zone : un numéro s'y remplace.
     fn prose(&mut self) -> String {
         self.free(REPLACED)
     }
@@ -233,7 +233,7 @@ fn document() -> (Document, Witnesses) {
         page: Some(pages[page].id.clone()),
         kind: AreaKind::default(),
         shape: AreaShape::default(),
-        name: own.told(),
+        name: own.prose(),
         position: Position { x: 0.0, y: 400.0 },
         size: Extent {
             width: 400.0,
@@ -262,7 +262,7 @@ fn document() -> (Document, Witnesses) {
         kind: RelationKind::default(),
         a: devices[0].id.clone(),
         b: devices[other].id.clone(),
-        name: own.told(),
+        name: own.prose(),
         page: Some(pages[page].id.clone()),
         waypoints: Vec::new(),
         elsewhere: Vec::new(),

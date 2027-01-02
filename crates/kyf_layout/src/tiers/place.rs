@@ -1,6 +1,7 @@
 //! Poser un plan rangé là où était l'ancien, autour de ce qui ne bouge pas.
 
 use super::graph::Graph;
+use super::zones::shifted;
 use super::{Foot, GRID, Scope, Tile, is_stopped, sites, snap};
 use kyf_model::{MAX_COORDINATE, Position};
 use kyf_scene::{Point, Rect};
@@ -68,14 +69,21 @@ fn is_inside(at: Point) -> bool {
     at.x.abs() <= MAX_COORDINATE && at.y.abs() <= MAX_COORDINATE
 }
 
-/// La place de chaque équipement du document ; `None` pour ceux qui n'étaient pas à ranger, ou s'il faut s'arrêter.
-pub fn settle(scope: &Scope, graph: &Graph, tile: &Tile, stop: &AtomicBool) -> Option<Vec<Option<Point>>> {
+/// La place de chaque équipement du document ; `None` pour ceux qui n'étaient pas à ranger, ou s'il faut s'arrêter. `frames` : le cadre des
+/// zones qui viennent avec eux.
+pub fn settle(
+    scope: &Scope,
+    graph: &Graph,
+    tile: &Tile,
+    frames: &[Rect],
+    stop: &AtomicBool,
+) -> Option<Vec<Option<Point>>> {
     let devices = scope.document.devices();
     let mut places: Vec<Option<Point>> = vec![None; devices.len()];
     // Ce qui ne bouge pas : hors du choix, ou verrouillé.
     let mut taken = Boxes::default();
     for (rank, device) in devices.iter().enumerate().filter(|(rank, _)| !scope.moves(*rank)) {
-        taken.add(area(scope.feet[rank], point(device.position), 0.0));
+        taken.add(scope.area(rank, point(device.position), 0.0));
     }
     for wall in &scope.walls {
         taken.add(*wall);
@@ -96,13 +104,13 @@ pub fn settle(scope: &Scope, graph: &Graph, tile: &Tile, stop: &AtomicBool) -> O
         // Le plan se range autour d'un verrouillé : le décaler en entier l'en séparerait.
         Point::default()
     } else {
-        free(scope, &moving, by, &taken, stop)?
+        free(scope, (&moving, frames), by, &taken, stop)?
     };
     let by = Point::new(by.x + aside.x, by.y + aside.y);
     let mut waiting = Vec::new();
     for (rank, at) in moving {
         let at = Point::new(at.x + by.x, at.y + by.y);
-        if is_inside(at) && !taken.touches(&area(scope.feet[rank], at, AIR)) {
+        if is_inside(at) && !taken.touches(&scope.area(rank, at, AIR)) {
             places[rank] = Some(at);
         } else {
             waiting.push((rank, at));
@@ -110,7 +118,7 @@ pub fn settle(scope: &Scope, graph: &Graph, tile: &Tile, stop: &AtomicBool) -> O
     }
     for (rank, at) in places.iter().enumerate() {
         if let Some(at) = at {
-            taken.add(area(scope.feet[rank], *at, 0.0));
+            taken.add(scope.area(rank, *at, 0.0));
         }
     }
     // Le long de sa rangée, au plus près : il garde son étage.
@@ -118,8 +126,8 @@ pub fn settle(scope: &Scope, graph: &Graph, tile: &Tile, stop: &AtomicBool) -> O
         if is_stopped(stop) {
             return None;
         }
-        let at = beside(scope.feet[rank], at, &taken);
-        taken.add(area(scope.feet[rank], at, 0.0));
+        let at = beside(scope, rank, at, &taken);
+        taken.add(scope.area(rank, at, 0.0));
         places[rank] = Some(at);
     }
     Some(places)
@@ -159,7 +167,7 @@ fn shift(scope: &Scope, graph: &Graph, tile: &Tile) -> Point {
 /// Le plus petit décalage de plus où rien ne touche ce qui reste. S'il n'y en a pas, aucun : chacun se débrouillera.
 fn free(
     scope: &Scope,
-    moving: &[(usize, Point)],
+    (moving, frames): (&[(usize, Point)], &[Rect]),
     by: Point,
     taken: &Boxes,
     stop: &AtomicBool,
@@ -177,8 +185,11 @@ fn free(
         let aside = Point::new(f64::from(x) * STEP, f64::from(y) * STEP);
         let fits = moving.iter().all(|(rank, at)| {
             let at = Point::new(at.x + by.x + aside.x, at.y + by.y + aside.y);
-            is_inside(at) && !taken.touches(&area(scope.feet[*rank], at, AIR))
+            is_inside(at) && !taken.touches(&scope.area(*rank, at, AIR))
         });
+        let mut frames = frames.iter();
+        let fits =
+            fits && frames.all(|frame| !taken.touches(&shifted(frame, by.x + aside.x, by.y + aside.y)));
         if fits {
             return Some(aside);
         }
@@ -187,14 +198,14 @@ fn free(
 }
 
 /// La place libre la plus proche le long de cette rangée, puis des suivantes.
-fn beside(foot: Foot, at: Point, taken: &Boxes) -> Point {
+fn beside(scope: &Scope, rank: usize, at: Point, taken: &Boxes) -> Point {
     for row in 0..i32::MAX {
         // Une rangée dessous, une dessus, deux dessous…
         let down = f64::from((row + 1) / 2) * if row % 2 == 1 { NEXT } else { -NEXT };
         for step in 0..=2 * ALONG {
             let along = f64::from((step + 1) / 2) * if step % 2 == 1 { GRID } else { -GRID };
             let place = Point::new(at.x + along, at.y + down);
-            if is_inside(place) && !taken.touches(&area(foot, place, AIR)) {
+            if is_inside(place) && !taken.touches(&scope.area(rank, place, AIR)) {
                 return place;
             }
         }

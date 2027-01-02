@@ -3,7 +3,10 @@
 //! Il s'ouvre partout : aucun script, aucun lien vers le dehors, et des formes simples. Il ne contient que ce qui se voit : ni titre, ni
 //! commentaire, ni identifiant du schéma.
 
-use crate::{RenderError, font, mark, pale};
+mod area;
+mod note;
+
+use crate::{RenderError, font, mark, pale, relation};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
@@ -78,7 +81,15 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[b
     let mut icons: BTreeMap<(&'static str, Tone), &'static DeviceKind> = BTreeMap::new();
     let mut faces: BTreeSet<Face> = BTreeSet::new();
     let screen = Rect::from_points(Point::default(), Point::new(f64::from(size.0), f64::from(size.1)));
+    // Écrire dans une chaîne n'échoue jamais.
+    let relate = |body: &mut String| _ = relation::write(body, &scene.relations, view, (&screen, theme));
+    let mut waits = true;
     for (item, is_pale) in pale::in_order(&scene.items, pale) {
+        // Les relations passent sur les zones, et sous tout le reste.
+        if waits && !matches!(item.shape, Shape::Area(_)) {
+            relate(&mut body);
+            waits = false;
+        }
         let is_near = item.painted(view).is_some_and(|place| place.intersects(&screen));
         let Some(place) = item.on_screen(view).filter(|_| is_near) else {
             continue;
@@ -105,6 +116,17 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[b
                     drawn.map_or(Ok(()), |drawn| mark::write(&mut body, &drawn, (theme, is_pale)))
                 })
             }
+            // Une zone est un fond : elle ne pâlit jamais.
+            Shape::Area(frame) => area::frame(&mut body, view, frame, theme),
+            Shape::Title(title) => {
+                // Dans une image, rien ne se verrouille : pas de cadenas.
+                let Some(placed) = view.title(title, false) else {
+                    continue;
+                };
+                faces.insert(placed.name.face());
+                area::title(&mut body, title, &placed, look)
+            }
+            Shape::Note(own) => note::write(&mut body, own, &view.note(own), look, &mut faces),
             Shape::Label(label) => {
                 let Some(placed) = view.label(label) else {
                     continue;
@@ -148,6 +170,18 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[b
                 .and_then(|()| write_lines(&mut body, lines, (look, is_pale)))
             }
         };
+    }
+
+    if waits {
+        relate(&mut body);
+    }
+    let words = scene.relations.iter().filter_map(|own| own.word.as_ref());
+    for word in words {
+        let Some(placed) = view.label(word).filter(|placed| placed.place.intersects(&screen)) else {
+            continue;
+        };
+        faces.extend(word.lines.iter().map(|line| line.face()));
+        let _ = write_label(&mut body, &placed, word, (look, false));
     }
 
     let (width, height) = size;
@@ -325,8 +359,9 @@ fn write_label(
 ) -> fmt::Result {
     let theme = look.theme;
     let faded = |color| pale::color(theme, color, kept::name(theme), is_pale);
+    let ground = theme.washed(&label.ground);
     if let Some(stack) = &placed.stack {
-        write_square(out, stack, theme.color(Token::Plan))?;
+        write_square(out, stack, ground)?;
     }
     match label.frame {
         Some(frame) => {
@@ -341,7 +376,7 @@ fn write_label(
                 write_mark(out, &mark, faded(theme.color(Token::Warning)))?;
             }
         }
-        None => write_square(out, &placed.place, theme.color(Token::Plan))?,
+        None => write_square(out, &placed.place, ground)?,
     }
     write_lines(out, placed.lines(label), (look, is_pale))
 }
@@ -378,34 +413,45 @@ fn write_lines<'a>(
     let theme = look.theme;
     let faded = |color| pale::color(theme, color, kept::name(theme), is_pale);
     for (line, written) in lines {
-        let anchor = match written.align {
-            Align::Start => "start",
-            Align::Middle => "middle",
-            Align::End => "end",
-        };
-        // Un programme qui n'emploie pas la police jointe resserre la sienne : le texte tient toujours sur son fond.
-        let width = if look.is_file {
-            format!(
-                " textLength=\"{}\" lengthAdjust=\"spacingAndGlyphs\"",
-                Number(line.width() * written.size)
-            )
-        } else {
-            String::new()
-        };
-        writeln!(
-            out,
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\"{width} font-family=\"'{}', sans-serif\" \
-             font-weight=\"{}\" font-size=\"{}\" fill=\"{}\">{}</text>",
-            Number(written.at.x),
-            Number(written.at.y),
-            line.face().family(),
-            line.face().weight(),
-            Number(written.size),
-            Color(faded(theme.color(line.token()))),
-            Escaped(line.text())
-        )?;
+        write_line(out, line, written, faded(theme.color(line.token())), look.is_file)?;
     }
     Ok(())
+}
+
+fn write_line(out: &mut String, line: &Line, written: Written, color: Rgb, is_file: bool) -> fmt::Result {
+    let anchor = match written.align {
+        Align::Start => "start",
+        Align::Middle => "middle",
+        Align::End => "end",
+    };
+    // Un programme qui n'emploie pas la police jointe resserre la sienne : le texte tient toujours sur son fond.
+    let width = if is_file {
+        format!(
+            " textLength=\"{}\" lengthAdjust=\"spacingAndGlyphs\"",
+            Number(line.width() * written.size)
+        )
+    } else {
+        String::new()
+    };
+    // Sans cela, plusieurs espaces n'en font qu'une, et les colonnes d'une note ne s'alignent plus.
+    let text = line.text();
+    let keeps = if text.starts_with(' ') || text.contains("  ") {
+        " xml:space=\"preserve\""
+    } else {
+        ""
+    };
+    writeln!(
+        out,
+        "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\"{width}{keeps} font-family=\"'{}', sans-serif\" \
+         font-weight=\"{}\" font-size=\"{}\" fill=\"{}\">{}</text>",
+        Number(written.at.x),
+        Number(written.at.y),
+        line.face().family(),
+        line.face().weight(),
+        Number(written.size),
+        Color(color),
+        Escaped(text)
+    )
 }
 
 /// Le triangle d'une étiquette où l'on s'arrête : le même qu'à l'écran.

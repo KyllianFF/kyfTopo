@@ -6,7 +6,7 @@
 
 **Toujours un nouveau fichier.** L'import de kyfRev ne reprend pas tout : remplacer l'original perdrait le reste. Un nom déjà pris est donc refusé, même après un oui dans la fenêtre de Windows. La fenêtre rappelle à chaque fois de garder le fichier d'origine : rien, dans un schéma, ne dit d'où il vient.
 
-**Ce qui n'y tient pas se compte** : relations, groupes d'objets, formes, flèches et images, points ignorés de la Revue, champs vides ou en double. Les relations pourraient avoir une place, mais les mots de kyfRev pour leurs genres ne sont pas tous connus : mieux vaut les compter que les deviner.
+**Ce qui n'y tient pas se compte** : groupes d'objets, formes, flèches et images, points ignorés de la Revue, champs vides ou en double. Une relation s'écrit quand kyfRev a un mot connu pour sa sorte : flux de données, haute disponibilité, VPN. « Sauvegarde vers » et « Surveille » y deviennent des flux, et cela se dit. Les autres se comptent : mieux vaut cela que deviner un mot. Son tracé vaut sur une seule page ; ceux des autres pages se comptent aussi.
 
 **Une limite dépassée arrête l'export**, avec les deux nombres : plus de 256 ports par membre de pile (`XCH-022`), un texte trop long (`XCH-023`), un fichier de plus de 8 Mo (`XCH-024`). Rien n'est coupé à la place de l'utilisateur.
 

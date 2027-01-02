@@ -3,16 +3,21 @@
 //! L'écran et les images lisent la même scène avec les mêmes règles de taille et de détail. Elle est exprimée
 //! dans l'unité du plan (le pixel à 100 %) et ne dépend pas du zoom : [`View`] fait le passage à l'écran.
 
+pub mod area;
 pub mod exit;
 pub mod font;
 pub mod label;
+pub mod note;
 pub mod pale;
 pub mod path;
+pub mod relation;
 pub mod sign;
 pub mod theme;
 
+use area::{AreaFrame, AreaTitle};
 use exit::Exit;
 use label::Label;
+use note::NoteFrame;
 use path::{Ellipse, Path, Pen};
 use sign::Mark;
 use std::sync::Arc;
@@ -110,6 +115,12 @@ impl Rect {
 pub enum Token {
     /// Fond du plan.
     Plan,
+    /// Fond d'une note.
+    Surface,
+    /// Son bord.
+    Border,
+    /// Fond d'une note où l'on s'arrête.
+    Notice,
     /// Quadrillage.
     Grid,
     /// Texte principal.
@@ -257,6 +268,12 @@ pub enum Shape {
     Label(Label),
     /// Un câble qui continue sur une autre page : son trait, et le cadre qui dit où.
     Exit(Box<Exit>),
+    /// Le cadre d'une zone, derrière tout le reste.
+    Area(AreaFrame),
+    /// Le titre d'une zone : aucun câble ne le traverse, et il ne cache aucun nom.
+    Title(Box<AreaTitle>),
+    /// Un texte ou une note, au-dessus des câbles et sous les équipements.
+    Note(Box<NoteFrame>),
 }
 
 /// Un élément de la scène. L'ordre de la liste est celui du dessin, du fond vers l'avant.
@@ -308,6 +325,34 @@ impl Item {
         }
     }
 
+    /// Le cadre d'une zone.
+    pub fn area(object: Arc<str>, frame: AreaFrame) -> Self {
+        Self {
+            object,
+            bounds: frame.rect.expand(area::LINE / 2.0),
+            shape: Shape::Area(frame),
+        }
+    }
+
+    /// Le titre d'une zone.
+    pub fn title(object: Arc<str>, title: AreaTitle) -> Self {
+        let zoom = title.from.clamp(1.0, MAX_ZOOM);
+        Self {
+            object,
+            bounds: title.zone(zoom, title.is_inside(zoom)),
+            shape: Shape::Title(Box::new(title)),
+        }
+    }
+
+    /// Un texte ou une note.
+    pub fn note(object: Arc<str>, note: NoteFrame) -> Self {
+        Self {
+            object,
+            bounds: note.rect,
+            shape: Shape::Note(Box::new(note)),
+        }
+    }
+
     /// Place occupée à l'écran, ou `None` si ce zoom masque l'élément.
     pub fn on_screen(&self, view: &View) -> Option<Rect> {
         match &self.shape {
@@ -320,6 +365,9 @@ impl Item {
                 .label(label)
                 .map(|placed| placed.stack.unwrap_or(placed.place)),
             Shape::Exit(exit) => Some(view.exit(exit, true).bounds(view)),
+            Shape::Area(frame) => Some(view.area(frame).0.expand(area::LINE)),
+            Shape::Title(title) => view.title(title, true).map(|placed| placed.place),
+            Shape::Note(note) => Some(view.rect_to_screen(&note.rect)),
         }
     }
 
@@ -344,7 +392,13 @@ impl Item {
             // De plus près, elle reste dans la place qu'elle prend au premier zoom où elle s'écrit.
             Shape::Label(label) => label.zone(label.from.max(NAMES_FROM)).union(&self.bounds),
             Shape::Exit(exit) => exit.reach(0.0).union(&self.bounds),
-            Shape::Path { .. } | Shape::Ring { .. } | Shape::Icon { .. } => self.bounds,
+            Shape::Title(title) => title.reach().union(&self.bounds),
+            // De loin, son trait d'un pixel compte davantage dans le plan : les zones se cherchent à part.
+            Shape::Path { .. }
+            | Shape::Ring { .. }
+            | Shape::Icon { .. }
+            | Shape::Area(_)
+            | Shape::Note(_) => self.bounds,
         }
     }
 }
@@ -354,22 +408,32 @@ impl Item {
 pub struct Scene {
     /// Du fond vers l'avant.
     pub items: Vec<Item>,
+    /// Les relations, dans l'ordre du document. Elles se dessinent sur les zones, et sous tout le reste ; leurs mots, les derniers.
+    pub relations: Vec<relation::Relation>,
 }
 
 impl Scene {
     /// Place occupée par tous les éléments à 100 % ; `None` si la scène est vide.
     pub fn bounds(&self) -> Option<Rect> {
+        let relations = self.relations.iter().map(relation::Relation::bounds);
         self.items
             .iter()
             .map(|item| item.bounds)
+            .chain(relations)
             .reduce(|all, one| all.union(&one))
     }
 
     /// Place occupée à l'écran par tous les éléments ; `None` si rien ne se voit.
     pub fn on_screen(&self, view: &View) -> Option<Rect> {
+        let relations = self.relations.iter().flat_map(|own| {
+            let word = own.word.as_ref().and_then(|word| view.label(word));
+            let arc = view.relation(own).map(|placed| placed.bounds());
+            arc.into_iter().chain(word.map(|word| word.place))
+        });
         self.items
             .iter()
             .filter_map(|item| item.painted(view))
+            .chain(relations)
             .reduce(|all, one| all.union(&one))
     }
 }

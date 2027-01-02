@@ -8,6 +8,8 @@ use std::fmt;
 
 /// Caractères du texte d'une note, au plus.
 pub const MAX_NOTE: usize = 4_000;
+/// Largeur d'une note qui ne dit pas la sienne.
+pub const NOTE_WIDTH: f64 = 250.0;
 /// Plus grand angle d'une note, en valeur absolue, en degrés.
 pub const MAX_ANGLE: f64 = 360.0;
 

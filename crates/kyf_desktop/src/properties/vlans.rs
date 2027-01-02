@@ -3,7 +3,7 @@
 //! Le nom d'un VLAN s'écrit en quittant son champ, comme le reste du tiroir. Une déclaration a deux champs : elle ne s'écrit que par Entrée
 //! ou « Déclarer » ; si le panneau s'en va avec un nom tapé, elle se garde quand elle est possible, et se dit perdue sinon.
 
-mod panel;
+pub(super) mod panel;
 
 use super::is_typed;
 use crate::drawer::Room;

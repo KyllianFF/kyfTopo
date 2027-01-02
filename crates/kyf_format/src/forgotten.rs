@@ -13,6 +13,47 @@ pub struct Forgotten {
     moved: Vec<Lost>,
 }
 
+/// Les sortes inconnues de relations que l'on copie : leurs copies, ailleurs ou sous un autre identifiant, les gardent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kinds(HashMap<ObjectId, String>);
+
+/// Le mot d'une sorte inconnue dont le vrai ne peut pas sortir.
+const UNKNOWN: &str = "\"inconnue\"";
+
+impl Kinds {
+    /// Vrai si toutes les sortes se connaissent.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Les mêmes, chacune à sa copie, que `copies` donne avec l'original. À passer à [`Kept::forget`], et à [`Kept::give_back`] si la
+    /// copie s'annule.
+    pub fn given<'a>(&self, copies: impl IntoIterator<Item = (&'a ObjectId, &'a ObjectId)>) -> Forgotten {
+        let moved = copies.into_iter().filter_map(|(old, new)| {
+            Some(Lost {
+                owner: Owner::of(new),
+                key: "kind",
+                value: self.0.get(old)?.clone(),
+            })
+        });
+        Forgotten {
+            lost: Vec::new(),
+            moved: moved.collect(),
+        }
+    }
+
+    /// Les mêmes, sauf les mots que `is_kept` refuse : un autre les remplace, tout aussi inconnu.
+    pub fn without(mut self, mut is_kept: impl FnMut(&str) -> bool) -> Self {
+        for value in self.0.values_mut() {
+            let word: Option<String> = serde_json::from_str(value).ok();
+            if !word.is_some_and(|word| is_kept(&word)) {
+                UNKNOWN.clone_into(value);
+            }
+        }
+        self
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Lost {
     owner: Owner,
@@ -143,6 +184,23 @@ impl Kept {
         let mut all = Forgotten::default();
         self.note(&Owner::of(bundle), &[("lacp", true)], &mut all);
         all
+    }
+
+    /// La sorte inconnue de cette relation, si elle en a une : le document la lit comme une dépendance. Choisir celle-ci la remplace sans
+    /// changer le document.
+    pub fn unknown_relation(&self, relation: &ObjectId) -> Forgotten {
+        let mut all = Forgotten::default();
+        self.note(&Owner::of(relation), &[("kind", true)], &mut all);
+        all
+    }
+
+    /// Les sortes inconnues de ces relations.
+    pub fn kinds<'a>(&self, relations: impl IntoIterator<Item = &'a ObjectId>) -> Kinds {
+        let all = relations.into_iter().filter_map(|id| {
+            let word = self.objects.get(id)?.unknown("kind")?;
+            Some((id.clone(), word.to_owned()))
+        });
+        Kinds(all.collect())
     }
 
     fn device_words(&self, before: &Device, after: &Device, all: &mut Forgotten) {
@@ -304,6 +362,38 @@ impl Kept {
         match owner.within {
             Some(key) => extra.nested_mut(key),
             None => Some(extra),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Une copie a la sorte de l'original, sous son nouvel identifiant. Un mot refusé devient un autre, toujours inconnu.
+    #[test]
+    fn une_copie_recoit_sa_sorte_et_un_mot_refuse_en_devient_un_autre() {
+        let [old, new, other] = ["r1", "r9", "r2"].map(ObjectId::new);
+        let mut kept = Kept::default();
+        kept.objects
+            .entry(old.clone())
+            .or_default()
+            .remember("kind", "\"srv-tapir\"");
+        let kinds = kept.kinds([&old, &other]);
+        assert!(!kinds.is_empty() && kept.kinds([&other]).is_empty());
+        for (is_kept, word) in [(true, "\"srv-tapir\""), (false, "\"inconnue\"")] {
+            let given = kinds.clone().without(|own| {
+                assert_eq!(own, "srv-tapir");
+                is_kept
+            });
+            let given = given.given([(&old, &new), (&other, &other)]);
+            let mut copy = Kept::default();
+            copy.forget(&given);
+            let extra = copy.objects.get(&new).unwrap();
+            assert_eq!(extra.unknown("kind"), Some(word));
+            assert_eq!(copy.objects.len(), 1);
+            copy.give_back(&given);
+            assert!(copy.unknown_relation(&new).is_empty() && !copy.has_unknown());
         }
     }
 }

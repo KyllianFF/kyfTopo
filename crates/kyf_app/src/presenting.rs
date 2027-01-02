@@ -6,6 +6,7 @@
 use crate::files::Saving;
 use crate::plan::Version;
 use crate::session::Session;
+use crate::session::relations::{Relations, newer};
 use kyf_model::{Document, ObjectId, VlanId};
 use std::sync::{Arc, OnceLock};
 
@@ -67,6 +68,8 @@ pub struct Draft {
     source: Source,
     want: Want,
     vlan: Option<VlanId>,
+    /// Ce que l'on voit des relations.
+    related: Option<Relations>,
 }
 
 impl Draft {
@@ -74,7 +77,13 @@ impl Draft {
     pub fn compute(self) -> Option<Sheet> {
         let whole = Arc::clone(self.source.document(self.want.is_masked)?);
         let memory = self.source.saving.drawing(self.want.page);
-        let session = Session::page_of(&whole, self.want.page, memory, self.vlan);
+        let mut session = Session::page_of(
+            &whole,
+            self.want.page,
+            memory,
+            (self.vlan, newer(&self.source.saving.kept, &whole)),
+        );
+        session.show_relations_like(self.related);
         Some(Sheet {
             want: self.want,
             whole,
@@ -112,6 +121,8 @@ pub struct Deck {
     /// Celles dont le calcul a échoué : le recommencer échouerait encore.
     failed: Vec<Want>,
     vlan: Option<VlanId>,
+    /// Ce que l'on voit des relations.
+    related: Option<Relations>,
 }
 
 impl Deck {
@@ -129,6 +140,7 @@ impl Deck {
         };
         Self {
             vlan: session.followed(),
+            related: session.asked_relations(),
             source,
             shown,
             is_fresh: session.draft().is_none(),
@@ -242,6 +254,7 @@ impl Deck {
             source: self.source.clone(),
             want,
             vlan: self.vlan,
+            related: self.related,
         })
     }
 

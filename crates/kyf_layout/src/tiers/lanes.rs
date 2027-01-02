@@ -5,15 +5,18 @@
 //!
 //! Le routeur de l'ouverture n'en sait rien et n'en dépend pas : ces routes se retiennent avec le schéma, comme celles qu'il choisit.
 
+use super::zones::banner;
 use super::{Foot, Role, is_stopped, named, role};
+use crate::areas::area_frame;
 use crate::body::Body;
 use crate::cables::Wiring;
 use crate::grid::Grid;
 use crate::routes::{Ends, free_groups};
 use crate::trace::{Course, Route, RouteShape};
 use crate::{Texts, exits, placement::crosses};
-use kyf_model::{Document, Link, ObjectId};
-use kyf_scene::{Point, Rect};
+use kyf_model::{Area, Document, Link, ObjectId};
+use kyf_scene::area::AreaTitle;
+use kyf_scene::{Point, Rect, Token};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 
@@ -27,11 +30,15 @@ const TRIES: usize = 14;
 /// Air gardé autour d'un équipement et d'un nom.
 const ICON_AIR: f64 = 5.0;
 const NAME_AIR: f64 = 3.0;
+/// Et du bord d'une zone qu'un câble longe.
+const EDGE_AIR: f64 = 10.0;
 /// Deux câbles plus proches que cela ne se lisent plus.
 const NEAR: f64 = 7.0;
 /// Ce que coûtent un équipement et un nom traversés, une longueur le long d'un autre câble, un croisement, et un couloir de plus.
 const ON_ICON: f64 = 10_000.0;
 const ON_NAME: f64 = 800.0;
+/// Un câble debout n'a pas toujours le choix de sa colonne : couper un titre coûte moins.
+const ON_TITLE: f64 = 200.0;
 const ALONG: f64 = 4.0;
 const CROSSING: f64 = 12.0;
 const FARTHER: f64 = 3.0;
@@ -347,12 +354,47 @@ struct Field<'a> {
     name_grid: Grid,
     lines: Vec<(Point, Point, [usize; 2])>,
     line_grid: Grid,
+    zones: Vec<Banner>,
+}
+
+/// Ce qu'un câble évite d'une zone.
+struct Banner {
+    title: Option<Rect>,
+    /// Le long du bord du haut, titre compris, et le long de celui du bas.
+    edges: [Rect; 2],
+}
+
+impl Banner {
+    fn new(area: &Area) -> Self {
+        let frame = area_frame(area).rect;
+        let height = banner(area, &frame);
+        let edge = |top: f64, bottom: f64| Rect {
+            min: Point::new(frame.min.x, top - EDGE_AIR),
+            max: Point::new(frame.max.x, bottom + EDGE_AIR),
+        };
+        let title = AreaTitle::new(frame, &area.name, Token::Text, area.locked);
+        Self {
+            title: (height > 0.0).then(|| title.zone(1.0, true)),
+            edges: [
+                edge(frame.min.y, frame.min.y + height),
+                edge(frame.max.y, frame.max.y),
+            ],
+        }
+    }
+
+    /// Ce que coûte un morceau de câble à celle-ci. Il entre et sort tout droit sans rien coûter ; il ne longe pas un bord.
+    fn cost(&self, a: Point, b: Point) -> f64 {
+        let is_along = a.y == b.y && self.edges.iter().any(|edge| crosses(a, b, edge));
+        let is_over = self.title.is_some_and(|title| crosses(a, b, &title));
+        let along = if is_along { ON_NAME } else { 0.0 };
+        along + if is_over { ON_TITLE } else { 0.0 }
+    }
 }
 
 impl<'a> Field<'a> {
     fn new(document: &Document, texts: &Texts, bodies: &'a [Body]) -> Self {
         let rooms = exits::rooms(document, texts);
-        let feet = named(document, texts, &rooms, false);
+        let feet = named(document, texts, &rooms, false, super::NAMED_AT);
         let all = bodies
             .iter()
             .map(|body| body.extent)
@@ -365,6 +407,7 @@ impl<'a> Field<'a> {
             name_grid: Grid::new(&all, CELLS),
             lines: Vec::new(),
             line_grid: Grid::new(&all, CELLS),
+            zones: document.areas().iter().map(Banner::new).collect(),
         };
         for (rank, (body, foot)) in bodies.iter().zip(&feet).enumerate() {
             field.icons.add(&body.extent.expand(ICON_AIR));
@@ -527,6 +570,7 @@ impl<'a> Field<'a> {
                 }
                 cost < limit
             });
+            cost += self.zones.iter().map(|zone| zone.cost(a, b)).sum::<f64>();
             let lines = &self.lines;
             self.line_grid.visit(&zone.expand(NEAR), |place| {
                 let (c, d, ends) = lines[place];

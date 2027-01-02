@@ -586,7 +586,7 @@ fn moves_keyboard(event: &Event) -> bool {
 }
 
 /// Les flèches vont d'un bouton à l'autre, sans sortir du groupe. Rend celui où va le clavier.
-fn walk<'a>(ui: &Ui, stops: &'a [Response], columns: isize) -> Option<&'a Response> {
+pub(crate) fn walk<'a>(ui: &Ui, stops: &'a [Response], columns: isize) -> Option<&'a Response> {
     let own = stops.iter().position(Response::has_focus)?;
     let by: isize = ui.input(|input| input.events.iter().map(|event| way(event, columns)).sum());
     let next = own.checked_add_signed(by).filter(|next| *next < stops.len());

@@ -2,6 +2,7 @@ use super::*;
 use crate::files::open;
 use crate::samples::{Template, bundles, generated, siege, template};
 use kyf_edit::Command;
+use kyf_format::Access;
 use kyf_model::{
     Aggregate, Cited, Criticality, Device, DeviceDetails, Document, End, Ignored, Interface, LabelSettings,
     Lacp, Link, LinkDetails, Medium, Member, ObjectId, PortDetails, PortVlans, Position, Property, Status,
@@ -11,12 +12,16 @@ use std::io::Read as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod apart;
+mod areas;
 mod both;
 mod images;
+mod notes;
 mod pages;
 /// Le petit lecteur de PDF des essais de `kyf_render`.
 #[path = "../../../kyf_render/src/pdf/reader.rs"]
 pub(super) mod reader;
+mod relations;
+mod together;
 mod witness;
 
 const NOTHING: Hidden = Hidden {
@@ -750,13 +755,13 @@ fn une_page_seule_se_dit_meme_dans_un_fichier_plus_recent() {
     }
 }
 
-/// Aucun écran ne montre encore les zones, les notes ni les relations : un dessin qui ne les a pas le dit, le fichier de kyfTopo les a. Un
+/// Aucun écran ne montre encore les formes, les flèches ni les images : un dessin qui ne les a pas le dit, le fichier de kyfTopo les a. Un
 /// tableau n'a que les équipements.
 #[test]
 fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
     let zones = include_bytes!("../../../../testdata/format/format-1-zones.kyftopo");
     let session = open(zones).unwrap_or_else(|_| panic!("illisible")).session;
-    let missing = "les zones, les notes et les relations entre équipements n'y sont pas";
+    let missing = "les formes, flèches et images n'y sont pas";
     for format in Format::ALL {
         let subject = Subject {
             saving: session.saving(),
@@ -766,18 +771,30 @@ fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
         let says = |text: &str| made.changes.iter().any(|line| line.contains(text));
         let whole = made.lacks.as_ref().map_or("", |lacks| &*lacks.whole);
         let is_own = format == Format::Kyftopo;
+        let is_table = format == Format::Csv;
         let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
         if format == Format::KyfRev {
-            // Il a les zones et les notes ; leurs dessins et les relations, non.
+            // Il a les zones et les notes ; leurs dessins et les sortes de relations qu'il ne connaît pas, non.
             assert!(made.lacks.is_none() && !says(missing));
-            assert!(says("entre équipements n'y"), "{:?}", made.changes);
+            assert!(says("kyfRev n'a pas de mot connu"), "{:?}", made.changes);
             continue;
         }
         assert_eq!(says(missing), is_drawing, "{format:?} : {:?}", made.changes);
-        for name in ["zones", "notes du plan", "relations entre équipements"] {
-            let is_told = whole.contains(name) || is_drawing;
-            assert_eq!(is_told, !is_own, "{format:?} : {name}, {whole}");
-        }
+        let notes = if is_table {
+            "notes du plan"
+        } else {
+            "formes, flèches et images"
+        };
+        let is_told = whole.contains(notes) || is_drawing;
+        assert_eq!(is_told, !is_own, "{format:?} : {notes}, {whole}");
+        assert_eq!(
+            whole.contains("relations entre équipements"),
+            is_table,
+            "{format:?} : {whole}"
+        );
+        // Les zones, les textes et les notes sont dans chaque plan.
+        assert_eq!(whole.contains("notes du plan"), is_table, "{format:?} : {whole}");
+        assert_eq!(whole.contains("zones"), is_table, "{format:?} : {whole}");
         assert_eq!(says("les images n'y sont pas"), is_own, "{:?}", made.changes);
         assert_eq!(says("seule la page"), format.is_picture(), "{:?}", made.changes);
         if is_own {
@@ -787,7 +804,172 @@ fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
                 [areas, notes, document.relations().len()]
             };
             assert_eq!(counts(&again.document), counts(session.document()));
-            assert!(!again.kept.has_unknown());
+            // Des sortes inconnues de relations, et rien d'autre.
+            assert!(again.kept.has_unknown() && !has_more(&again.kept, &again.document));
+        }
+    }
+}
+
+/// Le nom d'une zone est un texte libre de plus : il se masque partout, et ce qui y reste se dit.
+#[test]
+fn le_titre_d_une_zone_se_masque_dans_chaque_format() {
+    use kyf_model::{Area, Extent};
+    let size = Extent {
+        width: 400.0,
+        height: 300.0,
+    };
+    let mut area = Area::new(id("z"), Position::default(), size);
+    area.name = "Local de SW-Quokka, 10.77.12.3, Gnou7001".to_owned();
+    let mut device = Device::new(id("a"), "switch", "SW-Quokka", Position::default());
+    device.address = Some("10.77.12.3".to_owned());
+    device.details = Some(Arc::new(kyf_model::DeviceDetails {
+        serial: "Gnou7001".to_owned(),
+        ..kyf_model::DeviceDetails::default()
+    }));
+    let own = Document::new("Plan", vec![device], Vec::new()).unwrap();
+    let own = own.with_areas(vec![area]).unwrap();
+    // Un tableau n'a pas de zones.
+    for format in Format::ALL.into_iter().filter(|own| *own != Format::Csv) {
+        for hidden in [NOTHING, BOTH] {
+            let made = made(own.clone(), format, hidden);
+            assert!(
+                made.stays.contains("de zones"),
+                "{format:?} {hidden:?} : {:?}",
+                made.stays
+            );
+            assert!(
+                !made.changes.iter().any(|line| line.contains("zones")),
+                "{:?}",
+                made.changes
+            );
+            assert_eq!(made.addresses, 2, "{format:?} {hidden:?}");
+            let drawn = made.session.document().areas()[0].name.clone();
+            assert_eq!(drawn.contains("Quokka"), hidden == NOTHING, "{drawn}");
+            assert_eq!(drawn.contains("10.77"), hidden == NOTHING, "{drawn}");
+            assert_eq!(drawn.contains("Gnou7001"), hidden == NOTHING, "{drawn}");
+            assert!(made.left.is_empty(), "{format:?} {hidden:?} : {:?}", made.left);
+            if matches!(format, Format::Svg | Format::DrawIo) {
+                let text = String::from_utf8_lossy(&made.bytes);
+                assert!(text.contains("Local de"), "{format:?}");
+                assert_eq!(text.contains("Quokka"), hidden == NOTHING, "{format:?}");
+            }
+        }
+    }
+}
+
+/// Ce que l'on écrit sur le plan peut dire une adresse, un nom ou un numéro : chaque sorte de note se masque dans chaque format, et ce
+/// qui y reste se dit. Une note de routage aussi.
+#[test]
+fn le_texte_d_une_note_se_masque_dans_chaque_format() {
+    use kyf_model::{Note, NoteKind};
+    let text = "Baie 4\nSW-Quokka       192.0.2.77\nGnou7001  52:54:00:12:34:56";
+    let kinds = [
+        NoteKind::Text,
+        NoteKind::Info,
+        NoteKind::Warning,
+        NoteKind::Routing,
+    ];
+    let notes = kinds.iter().enumerate().map(|(rank, kind)| {
+        let y = 200.0 * f64::from(u8::try_from(rank).unwrap());
+        Note::new(id(&format!("n{rank}")), *kind, text, Position { x: 300.0, y })
+    });
+    let mut device = Device::new(id("a"), "switch", "SW-Quokka", Position::default());
+    device.details = Some(Arc::new(kyf_model::DeviceDetails {
+        serial: "Gnou7001".to_owned(),
+        ..kyf_model::DeviceDetails::default()
+    }));
+    let own = Document::new("Plan", vec![device], Vec::new()).unwrap();
+    let own = own.with_notes(notes.collect()).unwrap();
+    for format in Format::ALL.into_iter().filter(|own| *own != Format::Csv) {
+        for hidden in [NOTHING, BOTH] {
+            let made = made(own.clone(), format, hidden);
+            let what = format!("{format:?} {hidden:?}");
+            assert!(
+                made.stays.contains("les textes des notes"),
+                "{what} : {:?}",
+                made.stays
+            );
+            let losses = made
+                .changes
+                .iter()
+                .any(|line| line.contains("notes") && line.contains("n'y"));
+            assert!(!losses, "{what} : {:?}", made.changes);
+            assert_eq!(made.addresses, 4, "{what}");
+            assert!(made.left.is_empty(), "{what} : {:?}", made.left);
+            for note in made.session.document().notes() {
+                for word in ["Quokka", "192.0.2.77", "52:54", "Gnou7001"] {
+                    assert_eq!(note.text.contains(word), hidden == NOTHING, "{what} : {word}");
+                }
+                assert!(note.text.starts_with("Baie 4\n"), "{what} : {}", note.text);
+            }
+            if matches!(format, Format::Svg | Format::DrawIo) {
+                let text = String::from_utf8_lossy(&made.bytes);
+                assert!(text.contains("Baie 4"), "{what}");
+                assert_eq!(text.contains("Quokka"), hidden == NOTHING, "{what}");
+                assert_eq!(text.contains("192.0.2.77"), hidden == NOTHING, "{what}");
+            }
+        }
+    }
+}
+
+/// Un schéma de kyfRev avec une salle dans un site : les deux zones se voient où kyfRev les mettait, autour des mêmes équipements, et
+/// sortent dans chaque dessin.
+#[test]
+fn les_zones_reprises_de_kyfrev_se_voient_et_s_exportent() {
+    use kyf_scene::{Point, Rect, Shape};
+    let source = r##"{ "format": 4, "pages": [{ "id": "p1", "nom": "Plan" }],
+        "equipements": [
+            { "id": "a", "page": "p1", "type": "switch", "nom": "SW-Quokka", "position": { "x": 100, "y": 100 } },
+            { "id": "b", "page": "p1", "type": "serveur", "nom": "SRV-Gnou", "position": { "x": 500, "y": 120 } },
+            { "id": "c", "page": "p1", "type": "internet", "nom": "Internet", "position": { "x": 100, "y": -300 } }],
+        "liens": [{ "id": "l", "de": "a", "vers": "b" }, { "id": "m", "de": "c", "vers": "a" }],
+        "groupes": [
+            { "id": "s", "page": "p1", "genre": "site", "nom": "Site de Lyrane", "position": { "x": -40, "y": -20 },
+              "largeur": 760, "hauteur": 320, "couleur": "#a04020" },
+            { "id": "z", "page": "p1", "genre": "salle", "nom": "Salle B12", "position": { "x": 400, "y": 20 },
+              "largeur": 260, "hauteur": 220, "forme": "arrondi" }] }"##;
+    let read = kyf_exchange::kyfrev::read_with(source.as_bytes(), |_| true).unwrap();
+    let document = Document::clone(&read.document);
+    let session = Session::new(document.clone());
+    let frames = [
+        ("Site de Lyrane", [-40.0, -20.0, 720.0, 300.0], "ab"),
+        ("Salle B12", [400.0, 20.0, 660.0, 240.0], "b"),
+    ];
+    for (name, [left, top, right, bottom], held) in frames {
+        let area = document.areas().iter().find(|area| area.name == name).unwrap();
+        let items = session.plan().scene().items.iter();
+        let own: Vec<&Shape> = items
+            .filter(|item| *item.object == *area.id.as_str())
+            .map(|item| &item.shape)
+            .collect();
+        let frame = own.iter().find_map(|shape| match shape {
+            Shape::Area(frame) => Some(frame.rect),
+            _ => None,
+        });
+        let wanted = Rect::from_points(Point::new(left, top), Point::new(right, bottom));
+        assert_eq!(frame, Some(wanted), "{name}");
+        assert!(own.iter().any(|shape| matches!(shape, Shape::Title(_))), "{name}");
+        let inside = document.devices().iter().filter(|own| area.holds(own.position));
+        let inside: String = inside.map(|own| own.id.as_str()).collect();
+        assert_eq!(inside, held, "{name}");
+    }
+    let bare = document.clone().with_areas(Vec::new()).unwrap();
+    for format in Format::ALL.into_iter().filter(|own| *own != Format::Csv) {
+        let file = made(document.clone(), format, NOTHING);
+        assert!(
+            !file.changes.iter().any(|line| line.contains("zones")),
+            "{format:?}"
+        );
+        assert_ne!(
+            file.bytes,
+            made(bare.clone(), format, NOTHING).bytes,
+            "{format:?}"
+        );
+        if format != Format::Png {
+            let texts = all_of(&file.bytes).concat();
+            for (name, ..) in frames {
+                assert!(texts.contains(name), "{format:?} : {name}");
+            }
         }
     }
 }

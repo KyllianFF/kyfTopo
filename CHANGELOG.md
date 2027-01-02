@@ -91,14 +91,14 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Suivre un VLAN : le menu « Physique » liste les VLAN du schéma. Le plan pâlit là où le VLAN choisi ne passe pas, et un câble où il n'est que d'un côté le dit. Un bandeau mène au précédent et au suivant, et les images exportées suivent la vue. Un port coupé ou un VLAN natif différent se dit aussi.
 - Le format `.kyftopo` accepte plusieurs pages : un équipement peut être sur plusieurs, avec une place sur chacune, et un câble y a son propre tracé. Un schéma d'une seule page s'écrit comme avant ; à partir de deux, une version plus ancienne l'ouvre en lecture seule.
 - `docs/format` annonce les champs à venir : zones, notes, images, relations et informations détaillées.
-- Le format `.kyftopo` accepte des zones, des textes, des formes, des images et des relations entre équipements. kyfTopo les garde sans les montrer encore. Un schéma qui a des relations s'ouvre en lecture seule pour l'instant.
-- Un export dit quand des zones, des notes ou des relations n'y sont pas. Masqué, il remplace aussi les noms et les adresses écrits dedans, et n'emporte pas les images.
+- Le format `.kyftopo` accepte des zones, des textes, des formes, des images et des relations entre équipements. kyfTopo montre les zones, les textes, les notes et les relations ; il garde les formes et les images sans les montrer encore. Une version plus ancienne ouvre un schéma qui a des relations en lecture seule.
+- Un export dit ce qu'il n'emporte pas : les formes et les images, ou les zones, les notes et les relations dans le tableau. Masqué, il remplace aussi les noms et les adresses écrits dedans, et n'emporte pas les images.
 - Le format `.kyftopo` garde les détails des équipements, des ports, des câbles et des VLAN, la description du schéma et les points de la Revue ignorés. Rien ne les montre encore.
 - Masquer les noms ou les adresses à l'export vaut aussi pour ces détails.
 - `kyftopo.exe` a son icône, sa version et son manifeste ; la fenêtre et la barre des tâches montrent la même icône.
 - « Réorganiser » propose « Ranger par rôle… » : Internet en haut, puis les pare-feu et les routeurs, le cœur, les switchs, et enfin les serveurs, les postes, les bornes et les téléphones. Les câbles à angle passent par des couloirs, entre les rangées. L'aperçu compte les câbles qui passeront sur des icônes, et propose des câbles à angle s'ils les évitent. Une zone qui couvrirait d'autres équipements reste en place avec les siens. Des équipements remis en rangée valent quelques câbles de plus près d'une icône, mais jamais un nom caché ni un équipement sur un autre. Si le rangement n'y gagne qu'avec des câbles à angle, l'aperçu les montre ainsi et le dit avant « Garder ». Sinon : « Rien de mieux trouvé. » Avec plusieurs pages, la forme des câbles reste la même, et la phrase le dit.
 - « Redresser… » aligne ce qui est presque droit, sans changer la forme du schéma. Un plan déjà rangé n'y bouge pas.
-- Avant de ranger, un aperçu montre le résultat et les anciennes places. Rien ne change avant « Garder », et un seul Ctrl+Z rend tout. Un équipement verrouillé ne bouge pas ; si plusieurs équipements sont choisis, seuls eux bougent. Un câble plié à la main qui serait retracé est annoncé.
+- Avant de ranger, un aperçu montre le résultat et les anciennes places. Rien ne change avant « Garder », et un seul Ctrl+Z rend tout. Un équipement verrouillé ne bouge pas ; si plusieurs équipements sont choisis, seuls eux bougent. Un câble ou une relation pliés qui seraient retracés sont annoncés.
 - Ranger et redresser ne touchent que la page affichée : le même équipement garde sa place sur les autres. Un renvoi vers une autre page garde la place de dire où il mène.
 - Plusieurs pages par schéma : le bouton en haut à gauche les liste, les ajoute, les renomme, les range, les duplique et les retire. Ctrl+Page préc. et Ctrl+Page suiv. passent de l'une à l'autre.
 - Un câble qui continue sur une autre page finit par un renvoi : un clic y mène. Les images exportées le montrent.
@@ -135,6 +135,11 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Un numéro de série de quatre chiffres ne remplace plus un débit ; l'export signale qu'il reste lisible.
 - Une adresse MAC coupée par un retour à la ligne, ou aux séparateurs mêlés, se masque aussi. Un morceau resté lisible s'annonce.
 - En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
+- **Zones.** Tracez un cadre, ou entourez les équipements choisis (Z) : nom, sorte, couleur, coins arrondis, verrou. Une zone se déplace avec son contenu ; avec Alt, elle bouge seule.
+- **Textes et notes.** « Texte » (T) pose un texte ou une note Info, Attention ou Routage. On écrit sur le plan ; Ctrl+Entrée ou un clic ailleurs termine, Échap renonce. 4 000 signes au plus, jamais coupés en silence.
+- Les notes se déplacent, s'élargissent, se copient, se cherchent, suivent leur zone et sortent dans tous les exports, sauf le tableau. Le masquage y cache adresses, numéros de série et noms.
+- Les zones se voient dans les exports SVG, PNG, PDF, draw.io, Visio et kyfRev. Leur nom se masque comme le reste, numéros de série compris.
+- Ranger des zones choisies range leurs équipements. Une zone verrouillée ne bouge pas.
 - **Un installateur pour Windows**, sans mot de passe administrateur : il installe, met à jour et répare. Annuler remet tout comme avant.
 - **Un désinstallateur** qui ne touche jamais à vos schémas, et garde vos réglages sauf si vous demandez le contraire.
 - Installation sans fenêtre, pour les administrateurs : `docs/installation-silencieuse.md`.
@@ -143,14 +148,21 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - VLAN voix : sur un port, sur plusieurs à la fois, ou sur un câble.
 - À l'ouverture, kyfTopo dit si le fichier contient des réglages qu'il ne montre pas encore. Ils sont gardés.
 - Importer un fichier de plusieurs pages donne un seul schéma avec toutes ses pages, depuis kyfRev, draw.io ou Visio. On choisit celles que l'on garde.
-- Un schéma repris de kyfRev garde les équipements présents sur plusieurs pages, les câbles d'une page à une autre, ses zones, ses notes et son inventaire. Les zones et les notes ne se voient pas encore.
+- Un schéma repris de kyfRev garde les équipements présents sur plusieurs pages, les câbles d'une page à une autre, ses zones, ses notes et son inventaire.
 - Une page illisible n'arrête plus l'import : le compte rendu la nomme, et les autres arrivent.
-- Les relations d'un schéma de kyfRev sont comptées et restent dans son fichier d'origine.
+- **Relations.** « Relation » dit ce qui lie deux équipements sans câble : l'un utilise, héberge, surveille ou administre l'autre, se sauvegarde vers lui, s'y relie par un tunnel… Quinze sortes, un nom facultatif, un arc en tirets qui ne passe pas pour un câble.
+- Une relation se règle dans sa petite barre ou son tiroir, se retire, et se cherche dans « Relations du schéma ». Son nom et sa sorte sont deux choses : changer l'un garde l'autre. « Affichage » les montre toutes, celles du choix, ou aucune.
+- Les relations sortent dans les images, le PDF, draw.io, Visio et kyfRev. Cachées, l'export le dit et peut les montrer ; trop nombreuses pour Visio, il le dit avant. Pour kyfRev, « Sauvegarde vers » et « Surveille » deviennent des flux, et cela se dit.
+- Les flux, les paires de haute disponibilité et les tunnels d'un schéma de kyfRev sont repris. Ses autres relations se comptent et restent dans son fichier d'origine.
 - Une adresse IP ou MAC coupée par un retour à la ligne se masque aussi, et le texte garde ses lignes.
 - Un lecteur d'écran lit tous les titres, listes et menus.
 - Exporter plusieurs pages d'un coup vers draw.io et Visio : vous cochez les pages, et les renvois d'une page à l'autre restent des liens.
 - Exporter vers kyfRev (.json), toujours dans un nouveau fichier. Ce que kyfRev ne sait pas garder est dit avant.
 - Les réglages ne se perdent plus quand un antivirus tient leur fichier un instant.
+
+### Retiré
+
+- Les boutons grisés qui ne faisaient rien encore : « Configuration » et « Décrire le réseau en une phrase… ».
 
 ### Corrigé
 

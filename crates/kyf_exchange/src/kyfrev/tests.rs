@@ -121,9 +121,9 @@ fn le_format_1_se_convertit() {
             (Omission::Annotations, 1),
             // « television », que ce format n'a pas.
             (Omission::LabelDetails, 1),
-            (Omission::Relations, 1),
             (Omission::BrokenLinks, 1),
             (Omission::LoopLinks, 1),
+            (Omission::Relations, 1),
         ]
     );
     // Aux ports du type s'ajoute celui que nomme le câble, ou « port 1 » s'il n'en nomme aucun.

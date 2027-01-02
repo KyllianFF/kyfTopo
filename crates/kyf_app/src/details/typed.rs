@@ -2,9 +2,12 @@
 
 use super::inventory::{self, Day, NoDay};
 use super::{PortEnd, at_most, quoted, voice};
-use kyf_edit::{Command, Detail, DeviceText, LinkSetting, PortSetting, VlanChoice, VlanSetting};
+use kyf_edit::{
+    Command, Detail, DeviceText, LinkSetting, PortSetting, RelationSetting, VlanChoice, VlanSetting,
+};
 use kyf_model::{
-    Color, MAX_NAME, MAX_SHORT_TEXT, MAX_VLAN_RANGES, ObjectId, Speed, VlanId, VlanList, one_line,
+    Color, MAX_NAME, MAX_RELATION_NAME, MAX_SHORT_TEXT, MAX_VLAN_RANGES, ObjectId, Speed, VlanId, VlanList,
+    one_line,
 };
 use std::fmt;
 use std::sync::Arc;
@@ -48,6 +51,8 @@ pub enum Field {
     BundleName(ObjectId),
     /// Le nom d'un VLAN que l'on déclare, et sa couleur.
     NewVlan(VlanId, Option<Color>),
+    /// Le nom de la relation.
+    RelationName,
     /// Ce que l'on note de l'équipement : sa description, ou un texte de son inventaire.
     Detail(DeviceText),
     /// Le même texte pour tous ces équipements. Il les tient lui-même : changer le choix ne change pas où il s'écrit.
@@ -73,6 +78,7 @@ impl Field {
             Self::PortsTrunk(_) => "En trunk, avec les VLAN",
             Self::BundleName(_) => super::BUNDLE_NAME,
             Self::NewVlan(..) => "Nom du VLAN",
+            Self::RelationName => "Nom, écrit sur le plan",
             Self::Detail(text) | Self::Details(text, _) => inventory::label(*text),
         }
     }
@@ -177,6 +183,7 @@ impl Field {
             | Self::PortsBoth(..)
             | Self::PortsAccess(_) => 20,
             Self::Detail(text) | Self::Details(text, _) => text.most(),
+            Self::RelationName => MAX_RELATION_NAME,
             // Le plus long morceau est « 1000-4094, ».
             Self::Tagged | Self::PortTagged(_) | Self::PortsTrunk(_) => MAX_VLAN_RANGES * 11,
         }
@@ -254,6 +261,10 @@ impl Field {
                 number: *number,
                 name: text.to_owned(),
                 color: *color,
+            },
+            Self::RelationName => Command::SetRelation {
+                relation: device,
+                setting: RelationSetting::Name(text.to_owned()),
             },
             Self::Detail(own) => Command::SetDetail {
                 objects: vec![device],

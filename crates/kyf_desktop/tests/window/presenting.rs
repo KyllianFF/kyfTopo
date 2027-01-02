@@ -400,6 +400,33 @@ fn une_saisie_est_gardee_avant_d_entrer() {
     assert_eq!(named(deck.session()), "SW-Coeur");
 }
 
+/// Une note en cours de frappe aussi ; et la présentation montre les notes, sans rien qui les change.
+#[test]
+fn une_note_s_ecrit_jusqu_a_la_presentation_et_s_y_montre() {
+    let mut window = single();
+    for (role, name) in [(Role::Button, "Texte"), (Role::MenuItem, "Info")] {
+        window.get_by_role_and_label(role, name).click_accesskit();
+        settle(&mut window);
+    }
+    letters(&mut window, "Prévenir l'accueil");
+    bar_button(&window, OPEN).unwrap().click_accesskit();
+    window.step();
+    settle(&mut window);
+    assert!(is_on(&window));
+    assert_eq!(
+        window.state().session().document().notes()[0].text,
+        "Prévenir l'accueil"
+    );
+    let shows = |window: &Window, text: &str| {
+        let mut shapes = window.output().shapes.iter();
+        shapes.any(|own| matches!(&own.shape, Shape::Text(own) if own.galley.text() == text))
+    };
+    assert!(shows(&window, "Prévenir l'accueil"));
+    window.key_press(Key::F2);
+    window.run();
+    assert!(window.query_by_role(Role::MultilineTextInput).is_none());
+}
+
 /// Dans un champ, « p » est une lettre.
 #[test]
 fn p_dans_un_champ_s_ecrit() {
@@ -683,6 +710,55 @@ fn masquer_les_adresses_les_retire_de_tout_l_ecran() {
     // Oublié à la sortie.
     enter(&mut window);
     assert!(!window.state().presenting().unwrap().deck().is_masked());
+}
+
+/// Les zones de la page se présentent, celles des autres non, et leur nom se masque comme le reste.
+#[test]
+fn les_zones_se_presentent_et_se_masquent() {
+    use kyf_app::model::{Area, Extent};
+    let zone = |name: &str, page: &str| {
+        let size = Extent {
+            width: 420.0,
+            height: 300.0,
+        };
+        let mut area = Area::new(id(name), Position { x: 420.0, y: 80.0 }, size);
+        area.name = format!("{name} {ADDRESS}");
+        area.page = Some(id(page));
+        area
+    };
+    let areas = vec![zone("Baie", "p1"), zone("Étage", "p2")];
+    let mut window = plain([1280.0, 800.0]);
+    show_pages(&mut window, two_pages().with_areas(areas).unwrap());
+    enter(&mut window);
+    let frame = |window: &Window| {
+        let session = window.state().presenting().unwrap().deck().session();
+        let place = session.place_of_area(&session.sheet().areas()[0]);
+        let drawn = |own: &&egui::epaint::ClippedShape| {
+            let Shape::Rect(own) = &own.shape else {
+                return false;
+            };
+            let size = own.rect.size();
+            (f64::from(size.x) - place.width()).abs() < 2.0
+                && (f64::from(size.y) - place.height()).abs() < 2.0
+        };
+        window.output().shapes.iter().filter(drawn).count()
+    };
+    assert!(frame(&window) > 0);
+    let all = everything(&window);
+    assert!(
+        all.contains(&format!("Baie {ADDRESS}")) && !all.contains("Étage 198"),
+        "{all}"
+    );
+    push(&mut window, texts::MASK);
+    let all = everything(&window);
+    assert!(all.contains("Baie") && !all.contains("198.51"), "{all}");
+    assert!(frame(&window) > 0);
+    key(&mut window, Key::ArrowRight);
+    settle(&mut window);
+    assert_eq!(page(&window), 1);
+    let all = everything(&window);
+    assert!(!all.contains("Baie") && !all.contains("198.51"), "{all}");
+    assert!(frame(&window) > 0);
 }
 
 /// Le nom de la page passe encore quand on masque : il ne garde pas l'adresse.

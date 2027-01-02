@@ -6,6 +6,7 @@
 use super::MAX_PAGES;
 use super::details::{Properties, RawMember, Said, SaidList};
 use super::labels::{Ports, RawDisplay, RawVlan, RawVlans, placed};
+use super::relations::RawRelation;
 use kyf_model::{MAX_MEMBERS, MAX_OBJECTS, MAX_STACK, MAX_TAGS, MAX_VLANS, MAX_WAYPOINTS};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{
@@ -28,7 +29,7 @@ pub struct Raw {
     #[serde(default)]
     pub liens: List<RawLink>,
     #[serde(default)]
-    pub relations: Count,
+    pub relations: Loose<List<Loose<RawRelation>>>,
     #[serde(default)]
     pub vlans: Loose<List<Loose<RawVlan>, MAX_VLANS>>,
     #[serde(default)]

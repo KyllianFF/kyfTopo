@@ -74,6 +74,44 @@ fn sign(key: egui::Key) -> Option<char> {
     name.next().is_none().then_some(sign)
 }
 
+/// Espace presse le bouton qui a le clavier : la lettre qui vient avec elle n'est pour aucun champ, même celui que ce bouton ouvre. À
+/// appeler avant tout le reste.
+pub fn spend_space(ctx: &egui::Context) {
+    if ctx.memory(|memory| memory.focused()).is_none() || ctx.text_edit_focused() {
+        return;
+    }
+    ctx.input_mut(|input| {
+        let all = &mut input.events;
+        let pressed = all.iter().position(|event| is_press(event, egui::Key::Space));
+        let letter = pressed.map(|rank| rank + 1);
+        if let Some(rank) =
+            letter.filter(|rank| matches!(all.get(*rank), Some(Event::Text(text)) if text == " "))
+        {
+            all.remove(rank);
+        }
+    });
+}
+
+/// Une ligne de menu vient d'être choisie : si c'est par Entrée, cette touche ne ferme pas le champ qui s'ouvre. Ce qui est tapé ensuite
+/// est pour lui.
+pub fn spend_enter(ctx: &egui::Context) {
+    ctx.input_mut(|input| {
+        if input.pointer.any_released() {
+            return;
+        }
+        // Après Espace, Entrée est déjà pour le champ.
+        let presses = |event: &Event| is_press(event, egui::Key::Enter) || is_press(event, egui::Key::Space);
+        let first = input.events.iter().position(presses);
+        if let Some(rank) = first.filter(|rank| is_press(&input.events[*rank], egui::Key::Enter)) {
+            input.events.remove(rank);
+        }
+    });
+}
+
+fn is_press(event: &Event, wanted: egui::Key) -> bool {
+    matches!(event, Event::Key { key, pressed: true, .. } if *key == wanted)
+}
+
 /// Un texte tapé : un raccourci par signe. L'espace n'en est pas : sa touche arrive à part.
 pub fn typed(text: &str) -> impl Iterator<Item = Chord> {
     let signs = text.chars().filter(|sign| !sign.is_whitespace());

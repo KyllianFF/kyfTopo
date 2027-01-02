@@ -16,9 +16,11 @@ pub const IMPORTED: &str =
 pub(super) fn carried(document: &Document) -> Result<Document, ModelError> {
     let notes = document.notes().iter();
     let notes = notes.filter(|note| to_kyfrev::has_note(note)).cloned();
+    let relations = document.relations().iter();
+    let relations = relations.filter(|own| to_kyfrev::has_relation(own)).cloned();
     document
         .clone()
-        .with_relations(Vec::new())?
+        .with_relations(relations.collect())?
         .with_ignored(Vec::new())?
         .with_notes(notes.collect())
 }
@@ -55,8 +57,16 @@ pub(super) fn write(
 fn said(left: Left, number: usize) -> String {
     let (one, several) = match left {
         Left::Relation => (
-            "relation entre équipements n'y est pas",
-            "relations entre équipements n'y sont pas",
+            "relation n'y est pas\u{a0}: kyfRev n'a pas de mot connu pour sa sorte",
+            "relations n'y sont pas\u{a0}: kyfRev n'a pas de mot connu pour leur sorte",
+        ),
+        Left::NearRelation => (
+            "relation «\u{a0}Sauvegarde vers\u{a0}» ou «\u{a0}Surveille\u{a0}» y devient un flux",
+            "relations «\u{a0}Sauvegarde vers\u{a0}» ou «\u{a0}Surveille\u{a0}» y deviennent des flux",
+        ),
+        Left::RelationRoute => (
+            "tracé de relation n'y est pas",
+            "tracés de relations n'y sont pas",
         ),
         Left::Grouping => ("groupe d'objets se défait", "groupes d'objets se défont"),
         Left::Drawing => (

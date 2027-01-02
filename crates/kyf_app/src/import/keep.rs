@@ -1,7 +1,9 @@
 //! Ne garder d'un schéma que certaines de ses pages. Rien de ce qui ne vient que d'une page laissée n'y reste.
 
 use kyf_exchange::drawio::{Taken, main_shape};
-use kyf_model::{Cabling, Device, Document, Link, MAX_PAGES, ModelError, ObjectId, Presence, Trace, Vlan};
+use kyf_model::{
+    Cabling, Device, Document, Link, MAX_PAGES, ModelError, ObjectId, Presence, Relation, Trace, Vlan,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Des pages, par leurs rangs : un bit pour chacune.
@@ -32,7 +34,7 @@ pub(super) struct Keep<'a> {
     pub is_by_page: bool,
 }
 
-/// Ce que devient un câble.
+/// Ce que devient un câble ou une relation.
 #[derive(Clone, Copy, PartialEq)]
 enum Fate {
     Kept,
@@ -69,14 +71,14 @@ impl Keep<'_> {
         places.collect()
     }
 
-    fn fate(&self, link: &Link, places: &[Pages], kept: Pages) -> Fate {
+    fn fate(&self, ends: [&ObjectId; 2], places: &[Pages], kept: Pages) -> Fate {
         let pages = |id: &ObjectId| {
             let rank = self.document.rank(id);
             rank.and_then(|rank| places.get(rank))
                 .copied()
                 .unwrap_or_default()
         };
-        let (a, b) = (pages(&link.a.device), pages(&link.b.device));
+        let [a, b] = ends.map(pages);
         match (is_empty(both(a, kept)), is_empty(both(b, kept))) {
             (true, true) => Fate::Gone,
             (false, false) => {
@@ -92,8 +94,8 @@ impl Keep<'_> {
         }
     }
 
-    /// Ce qui est gardé, et combien de câbles d'un équipement gardé ne le sont pas.
-    pub fn count(&self) -> (Taken, usize) {
+    /// Ce qui est gardé, et combien de câbles, puis de relations, d'un équipement gardé ne le sont pas.
+    pub fn count(&self) -> (Taken, [usize; 2]) {
         let (places, kept) = (self.places(), self.kept());
         let mut taken = Taken::default();
         let devices = self.document.devices().iter().zip(&places);
@@ -103,11 +105,17 @@ impl Keep<'_> {
             .collect();
         taken.devices = devices.len();
         taken.add_ports(devices);
-        let mut cut = 0;
+        let mut cut = [0; 2];
+        let mut add = |ends, rank: usize, taken: &mut usize| match self.fate(ends, &places, kept) {
+            Fate::Kept => *taken += 1,
+            Fate::Cut => cut[rank] += 1,
+            Fate::Gone => {}
+        };
         for link in self.document.links() {
-            let fate = self.fate(link, &places, kept);
-            taken.links += usize::from(fate == Fate::Kept);
-            cut += usize::from(fate == Fate::Cut);
+            add([&link.a.device, &link.b.device], 0, &mut taken.links);
+        }
+        for own in self.document.relations() {
+            add([&own.a, &own.b], 1, &mut taken.relations);
         }
         let areas = self.document.areas().iter().map(|area| area.page.as_ref());
         taken.areas = areas.filter(|page| self.holds(*page)).count();
@@ -153,7 +161,7 @@ impl Keep<'_> {
         // Les ports des câbles laissés restent pris : ils le sont dans le vrai réseau.
         let mut wired: HashSet<(&ObjectId, &ObjectId)> = HashSet::new();
         for link in document.links() {
-            match self.fate(link, &places, kept) {
+            match self.fate([&link.a.device, &link.b.device], &places, kept) {
                 Fate::Kept => {
                     let home = homes.get(&link.a.device).cloned().flatten();
                     links.push(self.link(link, is_single, home));
@@ -170,6 +178,13 @@ impl Keep<'_> {
                 port.wired_elsewhere |= wired.contains(&(&device.id, &port.id));
             }
         }
+        let relations = document.relations().iter();
+        let relations = relations.filter(|own| self.fate([&own.a, &own.b], &places, kept) == Fate::Kept);
+        let relations = relations.map(|own| {
+            let home = homes.get(&own.a).cloned().flatten();
+            self.relation(own, is_single, home)
+        });
+        let relations = relations.collect();
         let cabling = self.cabling(&mut links);
         let aggregates = document.aggregates().iter();
         let aggregates = aggregates.filter(|one| {
@@ -199,6 +214,7 @@ impl Keep<'_> {
             .with_labels(document.labels());
         let made = made.with_description(document.description())?;
         let made = made.with_areas(areas.collect())?.with_notes(notes.collect())?;
+        let made = made.with_relations(relations)?;
         Ok(made.with_view(document.view()))
     }
 
@@ -226,6 +242,24 @@ impl Keep<'_> {
             let Presence { page, position } = made.elsewhere.remove(0);
             made.page = Some(page);
             made.position = position;
+        }
+        if is_single {
+            made.page = None;
+            made.elsewhere = Vec::new();
+        }
+        made
+    }
+
+    /// La relation sur ces pages, comme un câble.
+    fn relation(&self, own: &Relation, is_single: bool, home: Option<ObjectId>) -> Relation {
+        let mut made = own.clone();
+        made.elsewhere.retain(|course| self.holds(Some(&course.page)));
+        if !self.holds(own.page.as_ref()) {
+            let next = (!made.elsewhere.is_empty()).then(|| made.elsewhere.remove(0));
+            (made.page, made.waypoints) = match next {
+                Some(next) => (Some(next.page), next.waypoints),
+                None => (home, Vec::new()),
+            };
         }
         if is_single {
             made.page = None;

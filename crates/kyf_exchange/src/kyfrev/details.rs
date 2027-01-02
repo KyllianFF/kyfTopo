@@ -6,9 +6,10 @@
 use super::labels::Losses;
 use super::raw::{List, Loose, RawDevice, RawLink};
 use kyf_model::{
-    Criticality, DeviceDetails, LinkDetails, MAX_DETAIL, MAX_LENGTH, MAX_LONG_DETAIL, MAX_PORT_ADDRESSES,
-    MAX_PROPERTIES, MAX_PROPERTY_NAME, MAX_SHORT_TEXT, MAX_STACK, MAX_SUBNETS, MAX_TAG, MAX_USAGE, Member,
-    ObjectId, PortDetails, Property, Status, USAGES, VlanDetails, noted, shorten,
+    Criticality, DeviceDetails, LinkDetails, MAX_DETAIL, MAX_LENGTH, MAX_LONG_DETAIL, MAX_NOTE,
+    MAX_PORT_ADDRESSES, MAX_PROPERTIES, MAX_PROPERTY_NAME, MAX_SHORT_TEXT, MAX_STACK, MAX_SUBNETS, MAX_TAG,
+    MAX_USAGE, Member, ObjectId, PortDetails, Property, Status, USAGES, VlanDetails, many_lines, noted,
+    shorten,
 };
 use serde::de::{Deserialize, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::fmt;
@@ -153,7 +154,7 @@ const KYFREV_USAGES: [(&str, usize); 12] = [
 
 impl Losses {
     /// Un texte sur une seule ligne.
-    fn said(&mut self, text: Said, most: usize) -> String {
+    pub fn said(&mut self, text: Said, most: usize) -> String {
         let text = text.take(&mut self.wrong);
         text.map_or_else(String::new, |Words(text)| self.line(&text, most))
     }
@@ -178,6 +179,19 @@ impl Losses {
         all.trim_end().to_owned()
     }
 
+    /// Le texte d'une note : ses espaces restent, car ils alignent les colonnes d'une table de routage.
+    pub fn note(&mut self, text: Said) -> String {
+        let Some(Words(text)) = text.take(&mut self.wrong) else {
+            return String::new();
+        };
+        let mut all = many_lines(&text);
+        if let Some((end, _)) = all.char_indices().nth(MAX_NOTE) {
+            all.truncate(end);
+            self.cut += 1;
+        }
+        all.trim_end().to_owned()
+    }
+
     /// Une liste de textes courts. Un texte vide n'y est pas.
     fn list<const MAX: usize>(&mut self, list: SaidList<MAX>, most: usize) -> Vec<String> {
         let list = list.take(&mut self.wrong).unwrap_or_default();
@@ -186,7 +200,7 @@ impl Losses {
         texts.filter(|text| !text.is_empty()).collect()
     }
 
-    fn status(&mut self, word: Loose<Box<str>>) -> Status {
+    pub fn status(&mut self, word: Loose<Box<str>>) -> Status {
         self.read_word(word, &STATUSES).unwrap_or_default()
     }
 }

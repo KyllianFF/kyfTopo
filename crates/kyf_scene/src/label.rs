@@ -102,11 +102,16 @@ pub struct Line {
 impl Line {
     /// Mesure un texte. Trop long, il est coupé et finit par « … » ; un retour à la ligne devient un espace.
     pub fn new(text: &str, face: Face, size: f64, token: Token) -> Self {
+        Self::within(text, face, size, token, MAX_WIDTH)
+    }
+
+    /// La même, en coupant le texte à `most` pour une taille de 1.
+    pub(crate) fn within(text: &str, face: Face, size: f64, token: Token, most: f64) -> Self {
         let mut clean = clean(text);
         let mut width = font::width(face, &clean);
-        let cut = width > MAX_WIDTH;
+        let cut = width > most;
         if cut {
-            let room = MAX_WIDTH - font::letter(face, '…');
+            let room = most - font::letter(face, '…');
             width = 0.0;
             let end = clean.char_indices().find_map(|(at, one)| {
                 width += font::letter(face, one);
@@ -124,6 +129,18 @@ impl Line {
             token,
             width,
             cut,
+        }
+    }
+
+    /// Un texte déjà prêt, espaces compris.
+    pub(crate) fn exact(text: &str, face: Face, size: f64, token: Token) -> Self {
+        Self {
+            text: text.into(),
+            face,
+            size,
+            token,
+            width: font::width(face, text),
+            cut: false,
         }
     }
 
@@ -146,6 +163,14 @@ impl Line {
             width,
             cut,
         }
+    }
+
+    /// Cette ligne, coupée si elle est plus large que `most` pour une taille de 1.
+    pub(crate) fn cut_to(&self, most: f64) -> Self {
+        if self.width <= most {
+            return self.clone();
+        }
+        Self::within(&self.text, self.face, self.size, self.token, most)
     }
 
     /// Le texte, prêt à s'écrire.
@@ -299,6 +324,8 @@ pub struct Label {
     pub cover: Point,
     /// Le texte entier, si ses lignes l'abrègent : il se lit au survol.
     pub full: Option<Arc<str>>,
+    /// Les couleurs des zones qui sont sous elle, de la plus grande à la plus petite : son fond est le leur.
+    pub ground: Arc<[Token]>,
     /// Le zoom à partir duquel elle s'écrit.
     pub from: f64,
     /// Le zoom à partir duquel elle ne s'écrit plus, remplacée par un texte plus complet.
@@ -358,6 +385,7 @@ impl Label {
             row: Row::ALONE,
             cover: Point::default(),
             full: None,
+            ground: Arc::default(),
             from,
             until: f64::INFINITY,
         }

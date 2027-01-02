@@ -8,7 +8,8 @@ use super::zip;
 use super::{Loss, Options, Report};
 use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
 use crate::to_drawio::cells::{
-    self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Tag, Way, Wire, draw,
+    self, Arc, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Note, Tag, Title, Way, Wire, Zone, draw,
+    note_lines,
 };
 use crate::to_drawio::pages::{Book, Look, Past, Sheet};
 use crate::to_drawio::xml::{Color, Escaped};
@@ -17,7 +18,7 @@ use kyf_layout::{Drawing, Layout, Texts, medium_stroke};
 use kyf_model::{CableShape, Document, Medium, fold, one_line, shorten};
 use kyf_scene::label::{Side, TEXT_SIZE};
 use kyf_scene::path::Ellipse;
-use kyf_scene::theme::Theme;
+use kyf_scene::theme::{Theme, WASH};
 use kyf_scene::{Dash, Point, Rect, Token};
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Display, Write as _};
@@ -58,9 +59,13 @@ const FIXED: [(&str, &str); 2] = [
          Target=\"pages/pages.xml\"/></Relationships>",
     ),
 ];
+/// Les tirets d'une relation, dans la liste de Visio : courts et serrés.
+const RELATION_DASH: u8 = 9;
+/// Sa flèche : deux traits, sans fond.
+const OPEN_ARROW: u8 = 1;
 /// Le style de départ : un trait fin, sans flèche ni marge.
 const STYLES: &str = "<DocumentSettings TopPage=\"0\" DefaultTextStyle=\"0\" DefaultLineStyle=\"0\" DefaultFillStyle=\"0\"/>\
-    <FaceNames><FaceName NameU=\"Arial\"/></FaceNames><StyleSheets>\
+    <FaceNames><FaceName NameU=\"Arial\"/><FaceName NameU=\"Courier New\"/></FaceNames><StyleSheets>\
     <StyleSheet ID=\"0\" NameU=\"No Style\" Name=\"No Style\"><Cell N=\"EnableLineProps\" V=\"1\"/>\
     <Cell N=\"EnableFillProps\" V=\"1\"/><Cell N=\"EnableTextProps\" V=\"1\"/><Cell N=\"LineWeight\" V=\"0.01\"/>\
     <Cell N=\"LineColor\" V=\"#000000\"/><Cell N=\"LinePattern\" V=\"1\"/><Cell N=\"Rounding\" V=\"0\"/>\
@@ -71,6 +76,9 @@ const STYLES: &str = "<DocumentSettings TopPage=\"0\" DefaultTextStyle=\"0\" Def
     <Cell N=\"TextBkgnd\" V=\"0\"/><Section N=\"Character\"><Row IX=\"0\"><Cell N=\"Font\" V=\"Arial\"/>\
     <Cell N=\"Color\" V=\"#000000\"/><Cell N=\"Style\" V=\"0\"/><Cell N=\"Size\" V=\"0.125\"/></Row></Section>\
     <Section N=\"Paragraph\"><Row IX=\"0\"><Cell N=\"HorzAlign\" V=\"1\"/></Row></Section></StyleSheet></StyleSheets>";
+
+/// La police à chasse fixe de ce style.
+const MONO: &str = "Courier New";
 
 /// Un nombre, assez précis pour retrouver le centième d'unité du plan au bout d'une grande page.
 struct Exact(f64);
@@ -156,10 +164,15 @@ struct Font(f64, Color, bool);
 
 /// Les caractères d'un texte, et de quel côté il s'aligne : 0 à gauche, 1 au milieu, 2 à droite.
 fn fonts(out: &mut String, fonts: &[Font], align: u8) {
+    letters(out, "Arial", fonts, align);
+}
+
+/// La même chose, dans une autre police.
+fn letters(out: &mut String, face: &str, fonts: &[Font], align: u8) {
     out.push_str("<Section N=\"Character\">");
     for (rank, Font(size, color, is_bold)) in fonts.iter().enumerate() {
         let _ = write!(out, "<Row IX=\"{rank}\">");
-        cell(out, "Font", "Arial");
+        cell(out, "Font", face);
         cell(out, "Color", color);
         cell(out, "Style", u8::from(*is_bold));
         cell(out, "Size", inches(*size));
@@ -195,6 +208,8 @@ fn properties(out: &mut String, data: &Data) {
             "debit" => "Débit",
             "vlan" => "Numéro",
             "couleur" => "Couleur",
+            "genre" => "Relation",
+            "statut" => "État",
             other => other,
         };
         let _ = write!(
@@ -373,8 +388,11 @@ struct Shapes {
     /// Le prochain identifiant. La page de fond a le premier, puis chaque équipement le sien : un câble le cite avant qu'il soit écrit.
     next: usize,
     /// Du fond vers l'avant.
+    zones: String,
+    relations: String,
     wires: String,
     rings: String,
+    titles: String,
     nodes: String,
     tags: String,
     connects: String,
@@ -406,8 +424,11 @@ impl Shapes {
             page,
             theme,
             next: devices + 2,
+            zones: String::new(),
+            relations: String::new(),
             wires: String::new(),
             rings: String::new(),
+            titles: String::new(),
             nodes: String::new(),
             tags: String::new(),
             connects: String::new(),
@@ -468,6 +489,48 @@ impl Shapes {
         rank
     }
 
+    /// Le début d'un trait collé à ses deux équipements, de ce point à cet autre.
+    fn connector(&mut self, ends: [(usize, Rect); 2], [from, to]: [Point; 2]) -> String {
+        let id = self.id();
+        let mut out =
+            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
+        // Vers la droite et vers le haut, comme Visio.
+        let (wide, high) = (to.x - from.x, from.y - to.y);
+        let [x, y] = self
+            .page
+            .at(Point::new((from.x + to.x) / 2.0, (from.y + to.y) / 2.0));
+        formula(&mut out, "PinX", x, "GUARD((BeginX+EndX)/2)");
+        formula(&mut out, "PinY", y, "GUARD((BeginY+EndY)/2)");
+        formula(&mut out, "Width", inches(wide), "GUARD(EndX-BeginX)");
+        formula(&mut out, "Height", inches(high), "GUARD(EndY-BeginY)");
+        formula(&mut out, "LocPinX", inches(wide / 2.0), "GUARD(Width*0.5)");
+        formula(&mut out, "LocPinY", inches(high / 2.0), "GUARD(Height*0.5)");
+        cell(&mut out, "Angle", 0);
+        // Chaque bout est collé à un point de son équipement, au même endroit que sur le plan.
+        for ((end, part), ((rank, square), point)) in [("Begin", 9), ("End", 12)]
+            .into_iter()
+            .zip(ends.iter().zip([from, to]))
+        {
+            let sheet = rank + 2;
+            let place = self.touches.get_mut(*rank).map_or(0, |touches| {
+                touches.push(Point::new(point.x - square.min.x, square.max.y - point.y));
+                touches.len()
+            });
+            let glue =
+                format!("PAR(PNT(Sheet.{sheet}!Connections.X{place},Sheet.{sheet}!Connections.Y{place}))");
+            let [x, y] = self.page.at(point);
+            formula(&mut out, &format!("{end}X"), x, &glue);
+            formula(&mut out, &format!("{end}Y"), y, &glue);
+            let _ = write!(
+                self.connects,
+                "<Connect FromSheet=\"{id}\" FromCell=\"{end}X\" FromPart=\"{part}\" ToSheet=\"{sheet}\" \
+                 ToCell=\"Connections.X{place}\" ToPart=\"{}\"/>",
+                99 + place
+            );
+        }
+        out
+    }
+
     /// La page, avec son fond.
     fn leaf(&self, name: &str) -> Leaf {
         let size = [self.page.0.width(), self.page.0.height()];
@@ -500,8 +563,8 @@ impl Shapes {
             name: name.to_owned(),
             sheet,
             contents: format!(
-                "{HEAD}<PageContents {SPACE}><Shapes>{back}{}{}{}{}</Shapes>{connects}</PageContents>",
-                self.wires, self.rings, self.nodes, self.tags
+                "{HEAD}<PageContents {SPACE}><Shapes>{back}{}{}{}{}{}{}{}</Shapes>{connects}</PageContents>",
+                self.zones, self.relations, self.wires, self.rings, self.titles, self.nodes, self.tags
             ),
         }
     }
@@ -674,6 +737,50 @@ fn curves(route: &[Point]) -> Vec<[Point; 3]> {
         .collect()
 }
 
+/// Une courbe, depuis ce point, morceau par morceau. Elle suit la taille de sa forme, sauf si celle-ci est trop plate pour cela.
+fn bent(out: &mut String, from: Point, pieces: &[[Point; 3]]) {
+    let to = pieces.last().map_or(from, |piece| piece[2]);
+    let (wide, high) = (to.x - from.x, from.y - to.y);
+    if wide.abs() > THIN && high.abs() > THIN {
+        let part = |point: Point| Point::new((point.x - from.x) / wide, (from.y - point.y) / high);
+        let steps = pieces.iter().map(|points| icon::Step::Curve(points.map(part)));
+        let steps: Vec<icon::Step> = [icon::Step::Move(Point::default())]
+            .into_iter()
+            .chain(steps)
+            .collect();
+        geometry(out, &steps, false);
+        return;
+    }
+    // Seul, un morceau fait tout l'arc : il lui en faut plus.
+    let parts = if let [_] = pieces { 4 * PARTS } else { PARTS };
+    let (mut points, mut last) = (vec![from], from);
+    for piece in pieces {
+        points.extend((1..=parts).map(|part| along(last, *piece, part as f64 / parts as f64)));
+        last = piece[2];
+    }
+    broken(out, &points);
+}
+
+/// Une ligne brisée. Son dernier point suit la taille de sa forme.
+fn broken(out: &mut String, points: &[Point]) {
+    let from = points.first().copied().unwrap_or_default();
+    out.push_str("<Section N=\"Geometry\" IX=\"0\"><Cell N=\"NoFill\" V=\"1\"/>");
+    let last = points.len();
+    for (rank, point) in points.iter().enumerate() {
+        let (x, y) = (inches(point.x - from.x), inches(from.y - point.y));
+        let kind = if rank == 0 { "MoveTo" } else { "LineTo" };
+        if rank + 1 == last {
+            let _ = write!(out, "<Row T=\"{kind}\" IX=\"{last}\">");
+            formula(out, "X", x, "Width*1");
+            formula(out, "Y", y, "Height*1");
+            out.push_str("</Row>");
+        } else {
+            row(out, rank + 1, kind, &[("X", x), ("Y", y)]);
+        }
+    }
+    out.push_str("</Section>");
+}
+
 /// Un point d'un morceau de courbe, de 0 à 1.
 fn along(from: Point, [a, b, to]: [Point; 3], share: f64) -> Point {
     let left = 1.0 - share;
@@ -695,11 +802,139 @@ fn along(from: Point, [a, b, to]: [Point; 3], share: f64) -> Point {
 
 impl Ink for Shapes {
     fn len(&self) -> usize {
-        [&self.wires, &self.rings, &self.nodes, &self.tags, &self.connects]
-            .iter()
-            .map(|text| text.len())
-            .sum::<usize>()
-            + self.before
+        let all = [
+            &self.zones,
+            &self.relations,
+            &self.wires,
+            &self.rings,
+            &self.titles,
+            &self.nodes,
+        ];
+        let last = [&self.tags, &self.connects];
+        all.iter().chain(&last).map(|text| text.len()).sum::<usize>() + self.before
+    }
+
+    fn zone(&mut self, zone: &Zone) {
+        let id = self.id();
+        let mut out =
+            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
+        let place = zone.place;
+        placed(
+            &mut out,
+            self.page.at(place.center()),
+            [place.width(), place.height()],
+        );
+        cell(&mut out, "LineWeight", inches(1.0));
+        cell(&mut out, "LineColor", self.color(zone.token));
+        if zone.is_filled {
+            cell(&mut out, "FillForegnd", self.color(zone.token));
+            cell(&mut out, "FillForegndTrans", Exact(1.0 - WASH));
+        } else {
+            cell(&mut out, "FillPattern", 0);
+        }
+        cell(&mut out, "Rounding", inches(zone.corner));
+        mark(&mut out, "zone");
+        frame(&mut out);
+        out.push_str("</Shape>");
+        self.zones.push_str(&out);
+    }
+
+    /// Son signe est une forme à part, juste au-dessus d'elle.
+    fn note(&mut self, note: &Note) {
+        let (place, inside) = (note.place, note.inside);
+        let size = [place.width(), place.height()];
+        let id = self.id();
+        let mut out =
+            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
+        placed(&mut out, self.page.at(place.center()), size);
+        match note.line {
+            Some(line) => {
+                cell(&mut out, "LineWeight", inches(1.0));
+                cell(&mut out, "LineColor", self.color(line));
+                cell(&mut out, "Rounding", inches(note.corner));
+            }
+            None => cell(&mut out, "LinePattern", 0),
+        }
+        match note.ground {
+            Some(ground) => cell(&mut out, "FillForegnd", self.color(ground)),
+            None => cell(&mut out, "FillPattern", 0),
+        }
+        // Le texte commence au même endroit que sur le plan, et va à la ligne dans la même largeur.
+        let high = size[1] - inside.corner.y;
+        cell(&mut out, "TxtPinX", inches(inside.corner.x));
+        cell(&mut out, "TxtPinY", inches(high));
+        // La chasse fixe de Visio est plus large : une route ne se coupe pas en deux.
+        let wide = if note.is_mono { 1.25 } else { 1.0 };
+        cell(&mut out, "TxtWidth", inches(wide * inside.width));
+        cell(&mut out, "TxtHeight", inches(high));
+        cell(&mut out, "TxtLocPinX", 0);
+        cell(&mut out, "TxtLocPinY", inches(high));
+        cell(&mut out, "VerticalAlign", 0);
+        let color = self.color(Token::Text);
+        if note.is_mono {
+            letters(&mut out, MONO, &[Font(inside.size, color, false)], 0);
+        } else {
+            fonts(&mut out, &[Font(inside.size, color, false)], 0);
+        }
+        mark(&mut out, "note");
+        frame(&mut out);
+        let lines: Vec<String> = note_lines(note.text)
+            .map(|line| Escaped(&line).to_string())
+            .collect();
+        let _ = write!(out, "<Text>{}</Text></Shape>", lines.join("\n"));
+        if let Some(sign) = &note.sign {
+            let id = self.id();
+            let center = Point::new(place.min.x + inside.center.x, place.min.y + inside.center.y);
+            let _ = write!(
+                out,
+                "<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">"
+            );
+            placed(&mut out, self.page.at(center), [inside.sign; 2]);
+            cell(
+                &mut out,
+                "LineWeight",
+                inches(sign.width * inside.sign / cells::SIGN),
+            );
+            cell(&mut out, "LineColor", self.color(sign.token));
+            mark(&mut out, "signe");
+            let part = |point: &Point| Point::new(point.x / cells::SIGN, 1.0 - point.y / cells::SIGN);
+            // Un arc d'un signe si petit se contente d'un point sur deux : le fichier a deux fois moins de lignes.
+            let steps = sign.strokes.iter().flat_map(|stroke| {
+                let last = stroke.len() - 1;
+                let kept = stroke.iter().enumerate();
+                let kept = kept.filter(move |(rank, _)| last < 6 || rank % 2 == 0 || *rank == last);
+                kept.map(|(rank, point)| match rank {
+                    0 => icon::Step::Move(part(point)),
+                    _ => icon::Step::Line(part(point)),
+                })
+            });
+            geometry(&mut out, &steps.collect::<Vec<_>>(), false);
+            out.push_str("</Shape>");
+        }
+        self.titles.push_str(&out);
+    }
+
+    fn title(&mut self, title: &Title) {
+        let id = self.id();
+        let mut out =
+            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
+        let size = [title.place.width(), title.place.height()];
+        placed(&mut out, self.page.at(title.place.center()), size);
+        cell(&mut out, "LinePattern", 0);
+        cell(&mut out, "FillPattern", 0);
+        cell(&mut out, "TextBkgnd", Color(title.ground));
+        // Le texte part de la gauche et peut dépasser : notre police n'est pas celle de Visio.
+        cell(&mut out, "TxtPinX", 0);
+        formula(&mut out, "TxtPinY", inches(size[1] / 2.0), "Height*0.5");
+        cell(&mut out, "TxtWidth", inches(size[0] * LOOSE));
+        cell(&mut out, "TxtHeight", inches(size[1]));
+        cell(&mut out, "TxtLocPinX", 0);
+        cell(&mut out, "TxtLocPinY", inches(size[1] / 2.0));
+        fonts(&mut out, &[Font(title.size, Color(title.color), true)], 0);
+        mark(&mut out, "titre");
+        frame(&mut out);
+        let _ = write!(out, "<Text>{}</Text></Shape>", Escaped(title.text));
+        self.titles.push_str(&out);
     }
 
     /// Une icône n'est écrite qu'une fois, dans son maître.
@@ -707,48 +942,36 @@ impl Ink for Shapes {
         true
     }
 
+    /// Un trait fin en tirets, sous les câbles, avec une flèche ouverte. Il suit ses deux équipements, et garde sa courbe.
+    fn relation(&mut self, arc: &Arc) {
+        let [from, bend, to] = arc.curve;
+        let mut out = self.connector(arc.ends, [from, to]);
+        cell(&mut out, "ObjType", 2);
+        cell(&mut out, "ConFixedCode", 2);
+        cell(&mut out, "ShapeRouteStyle", 2);
+        cell(&mut out, "ConLineRouteExt", 2);
+        cell(&mut out, "LineWeight", inches(cells::LINE));
+        cell(&mut out, "LineColor", self.color(Token::Second));
+        cell(&mut out, "LinePattern", RELATION_DASH);
+        for (end, has_arrow) in [("Begin", arc.arrows[0]), ("End", arc.arrows[1])] {
+            if has_arrow {
+                cell(&mut out, &format!("{end}Arrow"), OPEN_ARROW);
+                cell(&mut out, &format!("{end}ArrowSize"), 2);
+            }
+        }
+        properties(&mut out, arc.data);
+        let toward = |end: Point| Point::new((end.x + 2.0 * bend.x) / 3.0, (end.y + 2.0 * bend.y) / 3.0);
+        bent(&mut out, from, &[[toward(from), toward(to), to]]);
+        out.push_str("</Shape>");
+        self.relations.push_str(&out);
+    }
+
     fn wire(&mut self, wire: &Wire) {
         let route = wire.route;
         let (Some(from), Some(to)) = (route.first().copied(), route.last().copied()) else {
             return;
         };
-        let id = self.id();
-        let mut out =
-            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
-        // Vers la droite et vers le haut, comme Visio.
-        let (wide, high) = (to.x - from.x, from.y - to.y);
-        let [x, y] = self
-            .page
-            .at(Point::new((from.x + to.x) / 2.0, (from.y + to.y) / 2.0));
-        formula(&mut out, "PinX", x, "GUARD((BeginX+EndX)/2)");
-        formula(&mut out, "PinY", y, "GUARD((BeginY+EndY)/2)");
-        formula(&mut out, "Width", inches(wide), "GUARD(EndX-BeginX)");
-        formula(&mut out, "Height", inches(high), "GUARD(EndY-BeginY)");
-        formula(&mut out, "LocPinX", inches(wide / 2.0), "GUARD(Width*0.5)");
-        formula(&mut out, "LocPinY", inches(high / 2.0), "GUARD(Height*0.5)");
-        cell(&mut out, "Angle", 0);
-        // Chaque bout est collé à un point de son équipement, au même endroit que sur le plan.
-        for ((end, part), ((rank, square), point)) in [("Begin", 9), ("End", 12)]
-            .into_iter()
-            .zip(wire.ends.iter().zip([from, to]))
-        {
-            let sheet = rank + 2;
-            let place = self.touches.get_mut(*rank).map_or(0, |touches| {
-                touches.push(Point::new(point.x - square.min.x, square.max.y - point.y));
-                touches.len()
-            });
-            let glue =
-                format!("PAR(PNT(Sheet.{sheet}!Connections.X{place},Sheet.{sheet}!Connections.Y{place}))");
-            let [x, y] = self.page.at(point);
-            formula(&mut out, &format!("{end}X"), x, &glue);
-            formula(&mut out, &format!("{end}Y"), y, &glue);
-            let _ = write!(
-                self.connects,
-                "<Connect FromSheet=\"{id}\" FromCell=\"{end}X\" FromPart=\"{part}\" ToSheet=\"{sheet}\" \
-                 ToCell=\"Connections.X{place}\" ToPart=\"{}\"/>",
-                99 + place
-            );
-        }
+        let mut out = self.connector(wire.ends, [from, to]);
         let shape = wire.cable.shape;
         // Un connecteur que Visio ne retrace jamais de lui-même : le tracé est celui du plan.
         cell(&mut out, "ObjType", 2);
@@ -777,41 +1000,10 @@ impl Ink for Shapes {
             Some((_, word)) => mark(&mut out, word),
             None => properties(&mut out, wire.data),
         }
-        let own = |point: Point| Point::new(point.x - from.x, from.y - point.y);
-        if shape == CableShape::Curved && route.len() > 2 && wide.abs() > THIN && high.abs() > THIN {
-            let part = |point: Point| Point::new(own(point).x / wide, own(point).y / high);
-            let steps = curves(route)
-                .into_iter()
-                .map(|points| icon::Step::Curve(points.map(part)));
-            let steps: Vec<icon::Step> = [icon::Step::Move(Point::default())]
-                .into_iter()
-                .chain(steps)
-                .collect();
-            geometry(&mut out, &steps, false);
+        if shape == CableShape::Curved && route.len() > 2 {
+            bent(&mut out, from, &curves(route));
         } else {
-            let mut points = route.to_vec();
-            if shape == CableShape::Curved && route.len() > 2 {
-                let parts = curves(route).into_iter().zip(route);
-                let parts = parts.flat_map(|(points, from)| {
-                    (1..=PARTS).map(move |part| along(*from, points, part as f64 / PARTS as f64))
-                });
-                points = [from].into_iter().chain(parts).collect();
-            }
-            out.push_str("<Section N=\"Geometry\" IX=\"0\"><Cell N=\"NoFill\" V=\"1\"/>");
-            let last = points.len();
-            for (rank, point) in points.into_iter().enumerate() {
-                let Point { x, y } = own(point);
-                let kind = if rank == 0 { "MoveTo" } else { "LineTo" };
-                if rank + 1 == last {
-                    let _ = write!(out, "<Row T=\"{kind}\" IX=\"{last}\">");
-                    formula(&mut out, "X", inches(x), "Width*1");
-                    formula(&mut out, "Y", inches(y), "Height*1");
-                    out.push_str("</Row>");
-                } else {
-                    row(&mut out, rank + 1, kind, &[("X", inches(x)), ("Y", inches(y))]);
-                }
-            }
-            out.push_str("</Section>");
+            broken(&mut out, route);
         }
         out.push_str("</Shape>");
         self.wires.push_str(&out);
@@ -834,7 +1026,7 @@ impl Ink for Shapes {
             }
             None => {
                 cell(&mut out, "LinePattern", 0);
-                cell(&mut out, "FillForegnd", self.color(Token::Plan));
+                cell(&mut out, "FillForegnd", Color(tag.ground));
             }
         }
         // Le texte peut dépasser de son cadre, mais pas aller à la ligne.
@@ -918,7 +1110,7 @@ impl Ink for Shapes {
         cell(&mut out, "TxtLocPinX", inches(width * shares[0]));
         cell(&mut out, "TxtLocPinY", inches(height * shares[1]));
         cell(&mut out, "VerticalAlign", vertical);
-        cell(&mut out, "TextBkgnd", self.color(Token::Plan));
+        cell(&mut out, "TextBkgnd", Color(node.ground));
         let [size, small] = node.sizes;
         let all = [
             Font(size, self.color(Token::Text), true),

@@ -582,3 +582,39 @@ fn retirer_un_equipement_donne_le_meme_compte() {
     eprintln!("sans point, avec : {seen:?}");
     assert!(seen[0] > 300 && seen[1] > 300, "{seen:?}");
 }
+
+/// Une relation n'est pas un câble : elle ne sauve rien d'une panne, n'en cause aucune, et ne relie pas « Internet ».
+#[test]
+fn une_relation_ne_compte_jamais_comme_un_cable() {
+    for cables in [
+        STAR,
+        "F1-S1 S1-a",
+        "I-a F1-S1 S1-b",
+        "I-F1 I-F2 F1-C F2-C C-S1 C-S2 S1-a S2-b",
+    ] {
+        let (devices, links) = network(cables);
+        let names: Vec<String> = devices.iter().map(|own| own.name.clone()).collect();
+        let bare = Document::new("Essai", devices, links).unwrap();
+        // De chacun vers tous les autres : un seul de ces chemins pris pour un câble changerait la revue.
+        let mut all = Vec::new();
+        for kind in [
+            RelationKind::Dependency,
+            RelationKind::Vpn,
+            RelationKind::HighAvailability,
+            RelationKind::Carrier,
+        ] {
+            for (a, from) in names.iter().enumerate() {
+                for to in &names[a + 1..] {
+                    all.push(Relation::new(
+                        id(&format!("r{}", all.len())),
+                        kind,
+                        id(from),
+                        id(to),
+                    ));
+                }
+            }
+        }
+        let related = bare.clone().with_relations(all).unwrap();
+        assert_eq!(whole(related), whole(bare), "{cables}");
+    }
+}

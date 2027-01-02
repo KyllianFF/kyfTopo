@@ -22,6 +22,7 @@ const KYFREV: &str = "kyfRev (.json). Pour le rouvrir dans kyfRev.";
 const REVEAL: &str = "Ouvrir le dossier";
 
 mod export_pages;
+mod export_relations;
 mod export_sheets;
 pub(super) use export_sheets::inventory;
 
@@ -1214,7 +1215,7 @@ fn le_fond_d_une_image_se_choisit() {
     }
 }
 
-/// Un dessin n'a pas de fond à choisir. Une image a le sien, et deux cases pour plus tard.
+/// Un dessin n'a pas de fond à choisir. Une image a le sien, et rien de grisé pour plus tard.
 #[test]
 fn le_fond_n_est_qu_aux_images() {
     let mut bench = bench();
@@ -1225,10 +1226,7 @@ fn le_fond_n_est_qu_aux_images() {
         ready(&mut bench);
         assert_eq!(has(&bench.window, clear), is_there, "{card}");
         for later in ["Cartouche", "Légende"] {
-            assert_eq!(has(&bench.window, later), is_there, "{card}");
-            if is_there {
-                assert!(bench.window.get_by_label(later).accesskit_node().is_disabled());
-            }
+            assert!(!has(&bench.window, later), "{card}");
         }
     }
 }

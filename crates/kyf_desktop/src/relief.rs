@@ -169,15 +169,30 @@ impl Relief {
         let since = plan.since(&before);
         let device = |rank| match since(Target::Device(rank))? {
             Target::Device(rank) => Some(rank),
-            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => None,
+            Target::Cable(_)
+            | Target::Cables(_)
+            | Target::Exit(_)
+            | Target::Relation(_)
+            | Target::Area(_)
+            | Target::Note(_) => None,
         };
         let cable = |rank| match since(Target::Cable(rank))? {
             Target::Cable(rank) => Some(rank),
-            Target::Device(_) | Target::Cables(_) | Target::Exit(_) => None,
+            Target::Device(_)
+            | Target::Cables(_)
+            | Target::Exit(_)
+            | Target::Relation(_)
+            | Target::Area(_)
+            | Target::Note(_) => None,
         };
         let exit = |rank| match since(Target::Exit(rank))? {
             Target::Exit(rank) => Some(rank),
-            Target::Device(_) | Target::Cable(_) | Target::Cables(_) => None,
+            Target::Device(_)
+            | Target::Cable(_)
+            | Target::Cables(_)
+            | Target::Relation(_)
+            | Target::Area(_)
+            | Target::Note(_) => None,
         };
         self.devices = moved(&mut self.devices, device);
         let is_new = |rank: usize| {
