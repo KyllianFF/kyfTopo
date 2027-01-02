@@ -164,7 +164,8 @@ pub struct Preview {
     areas: usize,
     /// Combien de zones verrouillées restent en place pendant que des équipements y bougent.
     fixed: usize,
-    retraced: usize,
+    /// Combien de câbles, puis de relations, y perdent leurs coudes.
+    retraced: [usize; 2],
     /// Combien de câbles y passent sur un équipement qui n'est pas le leur.
     covering: usize,
     /// La nouvelle forme des câbles, s'il la change.
@@ -291,20 +292,33 @@ impl Preview {
         if self.shape.is_some() {
             said.push_str(" Les câbles passent à angle.");
         }
-        match self.retraced {
-            0 => {}
-            1 => said.push_str(" 1 câble plié à la main sera retracé."),
-            cables => said.push_str(&format!(
-                " {} câbles pliés à la main seront retracés.",
-                count(cables)
-            )),
-        }
+        said.push_str(&self.unbent());
         match self.covering {
             0 => {}
             1 => said.push_str(" 1 câble passera sur une icône."),
             cables => said.push_str(&format!(" {} câbles passeront sur des icônes.", count(cables))),
         }
         ("Aperçu.", said)
+    }
+
+    /// Ce qui perd ses coudes, en une phrase courte : le bandeau d'une fenêtre étroite n'a que peu de lignes. Vide s'il n'y a rien.
+    fn unbent(&self) -> String {
+        let cables = |cables| if cables == 1 { "câble" } else { "câbles" };
+        let relations = |relations| if relations == 1 { "relation" } else { "relations" };
+        match self.retraced {
+            [0, 0] => String::new(),
+            [1, 0] => " 1 câble plié à la main sera retracé.".to_owned(),
+            [own, 0] => format!(" {} câbles pliés à la main seront retracés.", count(own)),
+            [0, 1] => " 1 relation pliée sera retracée.".to_owned(),
+            [0, own] => format!(" {} relations pliées seront retracées.", count(own)),
+            [one, other] => format!(
+                " {} {} et {} {} pliés seront retracés.",
+                count(one),
+                cables(one),
+                count(other),
+                relations(other)
+            ),
+        }
     }
 
     /// « 2 notes suivent, 1 reste à part. » Vide sans note à dire.
@@ -570,6 +584,86 @@ mod tests {
             "Aperçu. 3 équipements déplacés, 1 verrouillé reste en place. 1 câble plié à la main sera retracé. Entrée pour garder, Échap pour refuser."
         );
         assert_eq!(made.said(true), ("Avant.", "Rien n'est changé.".to_owned()));
+    }
+
+    /// Un pli de relation perdu se dit comme celui d'un câble, en une seule phrase ; une relation droite ne se dit pas.
+    #[test]
+    fn le_bandeau_dit_les_relations_retracees() {
+        use kyf_model::{Relation, RelationKind};
+        let relation = |name: &str, a: &str, b: &str, is_bent: bool| Relation {
+            waypoints: is_bent
+                .then_some(Position { x: 30.0, y: 160.0 })
+                .into_iter()
+                .collect(),
+            ..Relation::new(
+                ObjectId::new(name),
+                RelationKind::Dependency,
+                ObjectId::new(a),
+                ObjectId::new(b),
+            )
+        };
+        let one = vec![
+            relation("r1", "RTR", "PC-1", true),
+            relation("r2", "PC-1", "PC-2", false),
+        ];
+        let two = vec![
+            relation("r1", "RTR", "PC-1", true),
+            relation("r2", "PC-1", "PC-2", true),
+        ];
+        // « Redresser » ne bouge que le routeur : la seconde relation garde son pli, et ne se compte pas.
+        for (how, relations, has_cable, left, said) in [
+            (Tidy::ByRole, &one, false, 0, " 1 relation pliée sera retracée."),
+            (
+                Tidy::ByRole,
+                &two,
+                false,
+                0,
+                " 2 relations pliées seront retracées.",
+            ),
+            (
+                Tidy::ByRole,
+                &one,
+                true,
+                0,
+                " 1 câble et 1 relation pliés seront retracés.",
+            ),
+            (
+                Tidy::ByRole,
+                &two,
+                true,
+                0,
+                " 1 câble et 2 relations pliés seront retracés.",
+            ),
+            (
+                Tidy::Straighten,
+                &two,
+                true,
+                1,
+                " 1 relation pliée sera retracée.",
+            ),
+        ] {
+            let base = askew(false).document().clone();
+            let mut links = base.links().to_vec();
+            if !has_cable {
+                links[0].waypoints.clear();
+            }
+            let document = Document::new("Étoile", base.devices().to_vec(), links).unwrap();
+            let document = document.with_relations(relations.clone()).unwrap();
+            let mut session = Session::new(document);
+            let made = preview(&session, how);
+            assert!(
+                made.said(false).1.ends_with(said),
+                "{how:?} {}",
+                made.said(false).1
+            );
+            made.keep(&mut session).unwrap();
+            let kept = session.document().relations().iter();
+            assert_eq!(
+                kept.filter(|own| !own.waypoints.is_empty()).count(),
+                left,
+                "{how:?}"
+            );
+        }
     }
 
     #[test]

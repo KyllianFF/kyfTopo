@@ -488,6 +488,33 @@ fn les_zones_se_voient_a_leur_place_future() {
     }
 }
 
+/// Un câble et une relation à retracer se disent ensemble : à 470, le bandeau n'en est pas plus haut.
+#[test]
+fn une_relation_retracee_se_dit_sans_allonger_le_bandeau() {
+    use kyf_app::model::{Relation, RelationKind};
+    let [id_a, id_b] = ["Internet", "FW-1"].map(ObjectId::new);
+    let relation = Relation {
+        waypoints: vec![Position { x: -300.0, y: -200.0 }],
+        ..Relation::new(ObjectId::new("relation"), RelationKind::Dependency, id_a, id_b)
+    };
+    let bent = askew().with_relations(vec![relation]).unwrap();
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let [alone, both] = [askew(), bent.clone()].map(|document| {
+            let mut window = open_askew(builder(Theme::Light, size, 1.0), document, &[]);
+            preview(&mut window, BY_ROLE);
+            window
+        });
+        let said = SAID.replace(
+            "1 câble plié à la main sera retracé.",
+            "1 câble et 1 relation pliés seront retracés.",
+        );
+        let text = both.get_by_label(&said).rect();
+        let [old, band] = [&alone, &both].map(|window| area(window, BAND));
+        assert!(band.contains_rect(text), "{size:?} {text:?}");
+        assert_eq!(old.height(), band.height(), "{size:?}");
+    }
+}
+
 /// Les notes se voient à leur place future, le bandeau compte celles qui bougent, à toutes les tailles, et un seul Ctrl+Z rend tout.
 #[test]
 fn les_notes_suivent_dans_l_apercu_et_le_bandeau_le_dit() {

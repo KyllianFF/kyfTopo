@@ -286,3 +286,32 @@ fn un_schema_plein_ne_prend_plus_de_relation() {
     let (next, _) = pages(&full, PageCommand::Duplicate { page: 0 });
     assert_eq!(next.relations().len(), MAX_OBJECTS);
 }
+
+/// Ranger garde les coudes d'une relation dont les deux bouts bougent d'autant, et compte celles qui les perdent. Une droite ne compte pas.
+#[test]
+fn ranger_compte_les_relations_qui_perdent_leurs_coudes() {
+    let bent = |name: &str, points: &[Position]| Relation {
+        waypoints: points.to_vec(),
+        ..Relation::new(id(name), RelationKind::Dependency, id("a"), id("b"))
+    };
+    let all = vec![bent("pliee", &[at(40.0, 50.0)]), bent("droite", &[])];
+    let start = one().with_relations(all).unwrap();
+    let place = |name: &str| start.device(&id(name)).unwrap().position;
+    let (a, b) = (place("a"), place("b"));
+    let by = |place: Position, x: f64| at(place.x + x, place.y);
+    for (to_b, lost, kept) in [
+        (by(b, 20.0), 0, vec![at(60.0, 50.0)]),
+        (by(b, 90.0), 1, Vec::new()),
+    ] {
+        let places = Command::Place {
+            page: None,
+            places: vec![(id("a"), by(a, 20.0)), (id("b"), to_b)],
+            areas: Vec::new(),
+            notes: Vec::new(),
+            shape: None,
+        };
+        let (after, done) = on(&start, 0, &places);
+        assert_eq!(done.report.retraced_relations, lost);
+        assert_eq!(after.relations()[0].waypoints, kept);
+    }
+}

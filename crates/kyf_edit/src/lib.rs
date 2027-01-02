@@ -516,6 +516,8 @@ pub struct Report {
     pub port: Option<ObjectId>,
     /// Câbles pliés à la main qui ont perdu leurs coudes : voir [`Command::Place`].
     pub retraced: usize,
+    /// Relations pliées qui ont perdu leurs coudes, de même.
+    pub retraced_relations: usize,
     /// Ce qui s'est fait sur une page. `None` dans un schéma qui n'en a qu'une, sauf si elle vient d'être nommée.
     pub paged: Option<Paged>,
 }

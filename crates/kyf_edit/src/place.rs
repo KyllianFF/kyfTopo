@@ -59,17 +59,20 @@ pub fn plan(
     let page = Page { document, rank };
     let links = page.links(&moves);
     let retraced = links.iter().filter(|(_, is_lost)| *is_lost).count();
+    let relations = page.relations(&moves);
+    let retraced_relations = relations.iter().filter(|(_, is_lost)| *is_lost).count();
     Ok(Transaction {
         patch: Patch {
             devices: page.devices(&moves),
             links: links.into_iter().map(|(change, _)| change).collect(),
             areas: page.areas(&moves, &framed),
             notes: page.notes(&slid),
-            relations: page.relations(&moves),
+            relations: relations.into_iter().map(|(change, _)| change).collect(),
             ..Patch::default()
         },
         report: Report {
             retraced,
+            retraced_relations,
             ..Report::default()
         },
     })
@@ -145,8 +148,8 @@ impl Page<'_> {
             .collect()
     }
 
-    /// Les relations pliées à la main, comme les câbles.
-    fn relations(&self, moves: &HashMap<&ObjectId, Move>) -> Vec<Change<Relation>> {
+    /// Les relations pliées, comme les câbles : le second de chaque paire dit que les coudes sont perdus.
+    fn relations(&self, moves: &HashMap<&ObjectId, Move>) -> Vec<(Change<Relation>, bool)> {
         let relations = self.document.relations().iter().enumerate();
         relations
             .filter_map(|(rank, relation)| {
@@ -158,7 +161,9 @@ impl Page<'_> {
                         .collect()
                 };
                 let mut after = relation.clone();
+                let is_bent;
                 if self.is_here(relation.page.as_ref()) {
+                    is_bent = !relation.waypoints.is_empty();
                     after.waypoints = moved(&relation.waypoints);
                 } else {
                     let at = relation
@@ -166,12 +171,14 @@ impl Page<'_> {
                         .iter()
                         .position(|own| self.is_here(Some(&own.page)))?;
                     let own = after.elsewhere.get_mut(at)?;
+                    is_bent = !own.waypoints.is_empty();
                     own.waypoints = moved(&own.waypoints);
                     if own.waypoints.is_empty() {
                         after.elsewhere.remove(at);
                     }
                 }
-                (after != *relation).then(|| Change::replaced(rank, relation.clone(), after))
+                let is_lost = is_bent && by.is_none();
+                (after != *relation).then(|| (Change::replaced(rank, relation.clone(), after), is_lost))
             })
             .collect()
     }
