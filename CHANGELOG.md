@@ -171,6 +171,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 
 ### Corrigé
 
+- La « Revue » et « Adressage », dont le calcul finit pendant qu'un menu est ouvert, ne lui prennent plus le clavier : Entrée y choisit la ligne que l'on voit.
 - Exporter : revenir au format d'avant, pendant qu'un autre se prépare encore, le laisse prêt. Le bouton « Choisir le dossier… » pouvait se griser sous le clic, et le dossier déjà choisi ne servir à rien, sans un mot.
 - « Supprimer pour de bon » et « Effacer ce que ce poste garde… » ne disent plus qu'une copie reste alors que tout est effacé. Une copie tenue un instant par un antivirus s'efface aussi, au lieu d'attendre le lancement suivant.
 - « Annuler » pendant que l'on renomme un équipement ne défait que ce nom, même vidé. Si rien n'y a changé, le clic défait le pas d'avant, comme dans les propriétés. Coller un texte énorme dans une recherche ne fige plus la fenêtre.

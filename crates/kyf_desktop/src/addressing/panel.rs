@@ -243,7 +243,13 @@ impl Panel {
         }
         // Sans liste où aller, le clavier va à la croix. Pendant le premier calcul, il attend la liste.
         let is_known = self.shown.is_some() || self.reader.has_failed();
-        if own.is_none() && is_known && self.enters.take().is_some() && !ui.ctx().text_edit_focused() {
+        let waits = egui::Popup::is_any_open(ui.ctx());
+        if own.is_none()
+            && is_known
+            && !waits
+            && self.enters.take().is_some()
+            && !ui.ctx().text_edit_focused()
+        {
             button.request_focus();
         }
     }

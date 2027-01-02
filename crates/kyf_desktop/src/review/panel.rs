@@ -329,7 +329,8 @@ impl Review {
                             body,
                             (found.as_deref(), unsaid.as_deref(), is_empty, is_stale),
                         );
-                        if self.enters && (found.is_some() || is_empty || self.checker.has_failed()) {
+                        let has_come = found.is_some() || is_empty || self.checker.has_failed();
+                        if self.enters && has_come && !egui::Popup::is_any_open(ui.ctx()) {
                             // Pas de liste où aller : la croix est le seul arrêt.
                             self.enters = false;
                             let is_free = !ui.ctx().text_edit_focused();
@@ -482,8 +483,9 @@ impl Review {
         ui.ctx().accesskit_node_builder(list_id(), |node| {
             node.add_action(accesskit::Action::Focus);
         });
-        // Un champ ouvert entre-temps garde le clavier.
-        if std::mem::take(&mut self.enters) && !ui.ctx().text_edit_focused() {
+        // Un champ ouvert entre-temps garde le clavier. Un menu aussi, jusqu'à ce qu'il se ferme.
+        let waits = egui::Popup::is_any_open(ui.ctx());
+        if !waits && std::mem::take(&mut self.enters) && !ui.ctx().text_edit_focused() {
             ui.memory_mut(|memory| memory.request_focus(list_id()));
         }
         let has_keyboard = ui.memory(|memory| memory.has_focus(list_id()));
