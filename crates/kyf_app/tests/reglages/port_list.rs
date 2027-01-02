@@ -1,7 +1,7 @@
 //! L'onglet « Ports » : la liste, le port déplié, ce qui s'y tape, et la déclaration d'un VLAN.
 
 use crate::{device, document, id, link, play, port, vlans};
-use kyf_app::details::{self, Field, PortLine, port_details, port_list};
+use kyf_app::details::{self, Field, PortLine, Shown, port_details, port_list};
 use kyf_app::session::{Refused, Session};
 use kyf_edit::{Command, PortSetting, VlanSetting};
 use kyf_model::{
@@ -78,7 +78,7 @@ fn la_liste_dit_le_nom_le_lien_l_etat_le_mode_les_vlan_et_le_debit() {
             ("w", "Wi-Fi", "", "", ""),
         ]
     );
-    assert_eq!(list.summary, "1 libre · 3 trunks");
+    assert_eq!(list.summary, "1 libre · 3 trunks · 1 désactivé");
     let spoken: Vec<String> = list.lines.iter().map(PortLine::spoken).collect();
     assert_eq!(
         spoken[0],
@@ -110,6 +110,28 @@ fn le_filtre_cherche_les_noms_les_liens_les_etats_et_les_vlan() {
     assert_eq!(found("10").join(" "), "1/1 1/2 1/10");
     assert_eq!(found("VLAN 10").join(" "), "1/1 1/2");
     assert_eq!(found(" ").len(), 6);
+}
+
+/// Reliés, Libres : un port d'agrégat, coupé ou en Wi-Fi n'est ni l'un ni l'autre. Le texte s'y ajoute.
+#[test]
+fn les_ports_montres_se_choisissent() {
+    let mut document = core();
+    let names = |document: &Document, shown: Shown, text: &str| {
+        let all = lines(document).into_iter();
+        let own = all.filter(|line| shown.takes(line) && line.matches(text));
+        own.map(|line| line.name).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(names(&document, Shown::All, ""), "1/1 1/2 1/3 1/4 1/10 w");
+    assert_eq!(names(&document, Shown::Wired, ""), "1/1 1/2");
+    assert_eq!(names(&document, Shown::Wired, "fw"), "1/1");
+    assert_eq!(names(&document, Shown::Free, ""), "1/10");
+    let mut devices = document.devices().to_vec();
+    devices[0].interfaces[0].disabled = true;
+    document = Document::new("", devices, Vec::new()).unwrap();
+    assert!(!names(&document, Shown::Free, "").contains("1/10"));
+    assert_eq!(Shown::Free.nothing(false), "Aucun port libre.");
+    assert_eq!(Shown::Wired.nothing(false), "Aucun port relié.");
+    assert_eq!(Shown::Wired.nothing(true), "Aucun port ne correspond.");
 }
 
 #[test]
@@ -191,6 +213,11 @@ fn chaque_champ_d_un_port_ecrit_un_pas() {
     assert_eq!(
         own(&write(&Field::PortSpeed(free.clone()), "40 000"), "1/10").speed,
         "40000"
+    );
+    let text = "Vers la baie B, prise 12";
+    assert_eq!(
+        own(&write(&Field::PortDescription(free.clone()), text), "1/10").description,
+        text
     );
     let access = own(&write(&Field::PortUntagged(free.clone()), "20"), "1/10");
     assert_eq!((access.mode, &*access.untagged), (Some(ACCESS), "20"));

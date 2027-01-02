@@ -13,8 +13,6 @@ use kyf_app::session::Session;
 
 /// Sa largeur, de côté.
 pub const WIDTH: f32 = 360.0;
-/// Sa largeur pour une liste à plusieurs colonnes, au plus, et ce qu'il laisse alors à côté de lui.
-const WIDER: (f32, f32) = (460.0, 452.0);
 /// Sa hauteur, au plus, de côté : plus haut, il cacherait un plan pour rien.
 const TALLEST: f32 = 860.0;
 /// Sa hauteur, en bas : la part de la fenêtre, puis au moins et au plus.
@@ -29,11 +27,6 @@ pub struct Room {
     pub is_below: bool,
     /// Il y a la place du tiroir et de la barre du bas côte à côte : un clic l'ouvre.
     pub opens_alone: bool,
-}
-
-/// Sa largeur pour une liste à plusieurs colonnes, dans une fenêtre de cette largeur. Il ne prend jamais la place de la barre du bas.
-pub fn wide(window: f32) -> f32 {
-    (window - WIDER.1).clamp(WIDTH, WIDER.0)
 }
 
 /// Ce qu'il prend en bas de cette fenêtre, sur toute la largeur.

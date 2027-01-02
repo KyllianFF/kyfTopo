@@ -423,6 +423,8 @@ pub enum PortSetting {
     Disabled(bool),
     /// Son débit ; `None` : il n'en dit plus.
     Speed(Option<Speed>),
+    /// Ce que l'on en note, sur une ligne ; vide : rien.
+    Description(String),
     /// Ses VLAN. Dans un agrégat, c'est l'agrégat qui change, pour tous ses ports : voir [`vlan_owner`].
     Vlans(VlanSetting),
 }

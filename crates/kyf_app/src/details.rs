@@ -38,10 +38,11 @@ pub use inventory::{
 };
 pub use kyf_edit::{Detail, DeviceText};
 pub use port_list::{
-    ABSENT, ACCESS_EXAMPLE, ACCESS_FOR, ADD_PORT, ALL_PORTS, APPLY, COLOR, COLORS, COLUMNS, DECLARE, DISABLE,
-    DISABLED, ENABLE, FRONT, MODE, PortDetails, PortLine, PortList, REMOVE_PORT, TAGGED_EXAMPLE,
-    TOO_MANY_PORTS, TRUNK_FOR, Towards, UNCHECK, UnknownVlans, checked, declared, mode_notice, next_color,
-    port_added, port_details, port_list, port_removed, shade, untagged_notice,
+    ABSENT, ACCESS_EXAMPLE, ACCESS_FOR, ADD_CABLE_HERE, ADD_PORT, ALL_PORTS, APPLY, COLOR, COLORS, DECLARE,
+    DISABLE, DISABLED, ENABLE, FRONT, LEGEND, MODE, NO_FRONT, PortDetails, PortLine, PortList, REMOVE_PORT,
+    SHOWN_PORTS, Shown, TAGGED_EXAMPLE, TOO_MANY_PORTS, TRUNK_FOR, Towards, UNCHECK, UnknownVlans, WIRED,
+    WITH_VOICE, checked, checked_short, declared, mode_notice, next_color, port_added, port_details,
+    port_list, port_removed, shade, untagged_notice,
 };
 pub use ports::{BarePort, bare_ports};
 pub use subnets::{
@@ -118,6 +119,10 @@ pub const NO_PORTS: &str = "Cet équipement n'a pas de port.";
 pub const ALL_ADDRESSED: &str = "Tous les ports ont déjà une adresse.";
 /// Le champ de la liste des ports.
 pub const FILTER_PORTS: &str = "Filtrer les ports";
+/// Ce qui s'y lit en gris, à côté du choix des ports à montrer.
+pub const FILTER_HINT: &str = "Filtrer";
+/// À la place de la description d'un port qui n'en a pas, en lecture seule.
+pub const NO_NOTE: &str = "Aucune";
 /// Quand rien ne répond au filtre.
 pub const NO_PORT_FOUND: &str = "Aucun port ne correspond.";
 /// Un champ de VLAN vide, en gris.

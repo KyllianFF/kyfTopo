@@ -143,7 +143,7 @@ impl App {
             moves: self.session().dragged().is_some() || self.tools.frame().is_some(),
             is_busy: self.tools.is_busy(),
             before,
-            room: self.properties.place(ui, whole),
+            room: crate::properties::room(ui, whole),
         };
         self.properties.follow(ui, self.open.session(), &click);
     }
@@ -187,7 +187,7 @@ impl App {
             // La revue l'y amène déjà.
             return;
         }
-        let (all, room) = (ui.max_rect(), self.properties.place(ui, bars));
+        let (all, room) = (ui.max_rect(), crate::properties::room(ui, bars));
         let right = if room.is_below {
             0.0
         } else {
@@ -438,9 +438,13 @@ impl App {
 
     /// Le port dont ce champ écrit une valeur.
     fn port_of(&self, typed: &Typed) -> Option<details::PortDetails> {
-        use details::Field::{PortName, PortSpeed, PortTagged, PortUntagged, PortVoice};
-        let (PortName(port) | PortSpeed(port) | PortUntagged(port) | PortTagged(port) | PortVoice(port)) =
-            &typed.field
+        use details::Field::{PortDescription, PortName, PortSpeed, PortTagged, PortUntagged, PortVoice};
+        let (PortName(port)
+        | PortSpeed(port)
+        | PortDescription(port)
+        | PortUntagged(port)
+        | PortTagged(port)
+        | PortVoice(port)) = &typed.field
         else {
             return None;
         };
@@ -499,6 +503,7 @@ impl App {
                     .map(|own| one_line(&own.name)),
                 details::Field::PortName(_) => self.port_of(&typed).map(|port| port.name),
                 details::Field::PortSpeed(_) => self.port_of(&typed).map(|port| port.speed),
+                details::Field::PortDescription(_) => self.port_of(&typed).map(|port| port.description),
                 details::Field::PortUntagged(_) => self.port_of(&typed).map(|port| port.untagged),
                 details::Field::PortVoice(_) => self.port_of(&typed).map(|port| port.voice),
                 details::Field::PortTagged(_) => self.port_of(&typed).map(|port| port.tagged),

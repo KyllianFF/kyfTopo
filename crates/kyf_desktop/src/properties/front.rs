@@ -3,23 +3,26 @@
 
 use super::Properties;
 use super::panel::See;
+use super::pieces::{Note, Tone};
 use super::ports::{ROWS, breadth, cell_id, named, option};
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, regular, strong};
 use crate::widgets::{bound_to, focus_ring, written};
 use eframe::egui::{
-    EventFilter, Id, Key, Modifiers, Rect, Response, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    Color32, EventFilter, Id, Key, Modifiers, Rect, Response, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
     accesskit::Role, pos2, vec2,
 };
 use kyf_app::details::{self, Column, Front, PortLine, Series, Socket};
 use kyf_app::files::Work;
-use kyf_app::model::ObjectId;
+use kyf_app::model::{ObjectId, PortMode};
 use std::iter;
 
 /// La hauteur d'une case, et l'écart avec sa voisine.
 const HEIGHT: f32 = 22.0;
 const GAP: f32 = 3.0;
 /// Sa largeur, au moins et au plus.
-const SIDE: (f32, f32) = (20.0, 30.0);
+const SIDE: (f32, f32) = (22.0, 24.0);
+/// Celle d'une case à son nom, au moins.
+const NAMED: f32 = 30.0;
 /// Ce qu'elle laisse autour d'un numéro, puis d'un nom.
 const AROUND: (f32, f32) = (6.0, 12.0);
 /// Le petit espace entre deux groupes de prises.
@@ -33,6 +36,12 @@ const LABEL: f32 = 17.0;
 /// Plus haute, la façade pousserait la liste hors du tiroir : elle ne se montre pas. Deux switchs empilés de 48 ports et leurs montants en prennent
 /// un peu plus de la moitié.
 const MOST_HEIGHT: f32 = 480.0;
+/// Dans la légende : la taille d'une case, ce qui la sépare de son mot, la hauteur d'une ligne, puis l'écart entre deux colonnes et avec la
+/// façade.
+const MARK: Vec2 = vec2(16.0, 13.0);
+const AFTER_MARK: f32 = 6.0;
+const LINE: f32 = 20.0;
+const APARTS: Vec2 = vec2(14.0, 7.0);
 
 /// La mesure des cases : combien de colonnes de suite, leur largeur, et le petit espace devant celles qui sont à part.
 #[derive(Clone, Copy)]
@@ -175,7 +184,7 @@ fn places<'a>(front: &'a Front, width: f32, texts: &dyn Fn(&str) -> f32) -> Plac
 
     let wide = |socket: &Socket| {
         (texts(&socket.text) + AROUND.1)
-            .clamp(SIDE.1.min(width), width)
+            .clamp(NAMED.min(width), width)
             .ceil()
             .min(width)
     };
@@ -198,6 +207,39 @@ fn places<'a>(front: &'a Front, width: f32, texts: &dyn Fn(&str) -> f32) -> Plac
     }
     all.height = bottom;
     all
+}
+
+/// Où vont les quatre états de la légende, et la hauteur de la façade avec elle : en carré dans le coin du bas s'il est vide, sinon dessous, sur
+/// une ligne si elle y tient. `texts` : la largeur de leurs mots.
+fn legend(all: &Places<'_>, width: f32, texts: [f32; 4]) -> ([Rect; 4], f32) {
+    let wide = texts.map(|text| MARK.x + AFTER_MARK + text);
+    let item = |at: eframe::egui::Pos2, rank: usize| Rect::from_min_size(at, vec2(wide[rank], LINE));
+    let columns = [wide[0].max(wide[2]), wide[1].max(wide[3])];
+    let size = vec2(columns[0] + APARTS.x + columns[1], 2.0 * LINE);
+    let square = |corner: eframe::egui::Pos2| {
+        [0, 1, 2, 3].map(|rank| {
+            let left = (rank % 2) as f32 * (columns[0] + APARTS.x);
+            item(corner + vec2(left, (rank / 2) as f32 * LINE), rank)
+        })
+    };
+    let corner = Rect::from_min_size(pos2(width - size.x, all.height - size.y), size);
+    let cells = all.cells.iter().map(|(_, place)| place);
+    let mut taken = cells.chain(all.labels.iter().map(|(_, place)| place));
+    let around = corner.expand2(vec2(APARTS.x, 1.0));
+    if corner.top() >= 0.0 && corner.left() >= 0.0 && !taken.any(|place| place.intersects(around)) {
+        return (square(corner.min), all.height);
+    }
+    let top = all.height + APARTS.y;
+    if wide.iter().sum::<f32>() + 3.0 * APARTS.x > width {
+        return (square(pos2(0.0, top)), top + size.y);
+    }
+    let mut left = 0.0;
+    let line = [0, 1, 2, 3].map(|rank| {
+        let place = item(pos2(left, top), rank);
+        left += wide[rank] + APARTS.x;
+        place
+    });
+    (line, top + LINE)
 }
 
 /// Où mène une touche, depuis la case de ce rang. Gauche et droite restent dans la rangée ; haut et bas vont à l'autre port de la paire, puis
@@ -265,7 +307,8 @@ fn pressed(ui: &Ui, id: Id) -> Option<Key> {
 }
 
 impl Properties {
-    /// La façade : une case par port. Pleine, il est relié ; en pointillés, il est coupé.
+    /// La façade : une case par port. Pleine, il est relié ; soulignée, il porte plusieurs VLAN ; en pointillés, il est coupé. Un clic ou
+    /// Entrée ouvre sa ligne. Ctrl+clic, Maj+clic et Espace choisissent.
     pub(super) fn front(
         &mut self,
         ui: &mut Ui,
@@ -274,16 +317,27 @@ impl Properties {
         (front, lines): (&Front, &[PortLine]),
     ) {
         let width = ui.available_width();
-        let Places {
-            cells,
-            labels,
-            height,
-        } = places(front, width, &|text| breadth(ui, text, strong(SMALL)));
-        if height > MOST_HEIGHT {
+        let all = places(front, width, &|text| breadth(ui, text, strong(SMALL)));
+        if all.height > MOST_HEIGHT {
+            Note::new(Tone::Plain, details::NO_FRONT.to_owned()).show(ui, see.palette);
             return;
         }
+        let words = words(lines);
+        let (marks, height) = legend(&all, width, words.map(|word| breadth(ui, word, regular(SMALL))));
         ui.add_space(ROWS);
         let (_, whole) = ui.allocate_space(vec2(width, height));
+        let from = whole.min.to_vec2();
+        // Hors de la liste des cases : chacune dit déjà son état.
+        for ((place, word), state) in marks.into_iter().zip(words).zip(State::ALL) {
+            let place = place.translate(from);
+            let mark = Rect::from_center_size(pos2(place.left() + MARK.x / 2.0, place.center().y), MARK);
+            shell(ui, see.palette, (mark, mark), state, false);
+            let at = pos2(mark.right() + AFTER_MARK, place.top());
+            let room = vec2(place.right() - at.x + 1.0, LINE);
+            written(ui, word, regular(SMALL), see.palette.second, at, room);
+        }
+        let whole = whole.with_max_y(whole.top() + all.height);
+        let Places { cells, labels, .. } = all;
         let builder = UiBuilder::new()
             .max_rect(whole)
             .scope_id(Id::unique("Façade des ports"))
@@ -293,7 +347,6 @@ impl Properties {
         bound_to(ui, whole.intersect(ui.clip_rect()));
         ui.ctx()
             .accesskit_node_builder(ui.unique_id(), |node| node.set_multiselectable());
-        let from = whole.min.to_vec2();
         for (text, place) in labels {
             let place = place.translate(from);
             written(
@@ -325,16 +378,31 @@ impl Properties {
             let id = cell_id(key, &line.id);
             hit = hit.or(pressed(ui, id).map(|key| (rank, key)));
             let is_on = self.ports.checked.contains(&line.id);
+            // Espace choisit, Entrée ouvre : egui en fait le même clic.
+            let checks = ui.memory(|memory| memory.has_focus(id))
+                && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Space));
             let response = option(ui, place, id, stop.as_ref() == Some(&line.id));
             self.own.push(id);
             named(ui, &response, line, is_on, (rank, cells.len()));
-            if response.clicked() {
-                self.ports.cell = Some(line.id.clone());
-                ui.memory_mut(|memory| memory.request_focus(id));
-                if changes {
+            if checks || response.clicked() {
+                let keys = ui.input(|input| input.modifiers);
+                let before = self.ports.cell.replace(line.id.clone());
+                if changes && !checks && keys.shift {
+                    // De la dernière case touchée à celle-ci, dans l'ordre des numéros.
+                    let own = |id: &ObjectId| line_of_id(&cells, lines, id);
+                    let first = before.as_ref().and_then(own).unwrap_or(rank);
+                    let suite = first.min(rank)..=first.max(rank);
+                    let suite = suite.filter_map(line_of).map(|(line, _)| line.id.clone());
+                    self.ports.checked.extend(suite);
+                } else if changes && (checks || keys.command) {
                     self.ports.turn(&line.id);
                 } else {
                     self.ports.unfold(line.id.clone());
+                    self.ports.lands = true;
+                    ui.ctx().request_repaint();
+                }
+                if !self.ports.lands {
+                    ui.memory_mut(|memory| memory.request_focus(id));
                 }
             }
             cell(ui, see.palette, place, (line, &socket.text, is_on), &response);
@@ -359,6 +427,90 @@ impl Properties {
     }
 }
 
+/// Le rang de la case de ce port.
+fn line_of_id(cells: &[(&Socket, Rect)], lines: &[PortLine], id: &ObjectId) -> Option<usize> {
+    let mut all = cells.iter();
+    all.position(|(socket, _)| lines.get(socket.line).is_some_and(|line| line.id == *id))
+}
+
+/// Les mots de la légende. Un port relié sans mode n'est pas en accès : le premier dit alors « Relié ».
+fn words(lines: &[PortLine]) -> [&'static str; 4] {
+    let [access, trunk, free, off] = details::LEGEND;
+    let mut sockets = lines.iter().filter(|line| line.is_socket && line.is_wired);
+    let is_plain = sockets.any(|line| line.mode.is_none());
+    [if is_plain { details::WIRED } else { access }, trunk, free, off]
+}
+
+/// Ce que dit une case.
+#[derive(Clone, Copy)]
+struct State {
+    is_wired: bool,
+    /// Il porte plusieurs VLAN.
+    is_trunk: bool,
+    is_disabled: bool,
+}
+
+impl State {
+    /// Dans l'ordre de la légende.
+    const ALL: [Self; 4] = [
+        Self::new(true, false, false),
+        Self::new(true, true, false),
+        Self::new(false, false, false),
+        Self::new(false, false, true),
+    ];
+
+    const fn new(is_wired: bool, is_trunk: bool, is_disabled: bool) -> Self {
+        Self {
+            is_wired,
+            is_trunk,
+            is_disabled,
+        }
+    }
+
+    fn of(line: &PortLine) -> Self {
+        let is_trunk = matches!(line.mode, Some(PortMode::Trunk | PortMode::Hybrid));
+        Self::new(line.is_wired, is_trunk, line.is_disabled)
+    }
+}
+
+/// Le fond et le bord d'une case ou d'un signe de la légende. `inner` : ce que laisse le second trait d'une case choisie. Rend la couleur
+/// de ce qui s'écrit dessus.
+fn shell(ui: &Ui, palette: &Palette, (rect, inner): (Rect, Rect), state: State, is_hovered: bool) -> Color32 {
+    let painter = ui.painter();
+    let (fill, ink) = match (state.is_wired, is_hovered) {
+        (true, _) => (palette.ink, palette.on_ink),
+        (false, true) => (palette.active, palette.on_active),
+        (false, false) => (palette.field, palette.ink),
+    };
+    painter.rect_filled(inner, RADIUS_TOUCH, fill);
+    if state.is_disabled {
+        // Coupé et relié : le fond plein reste, et les pointillés passent autour.
+        let edge = if state.is_wired { rect } else { inner }.shrink(0.5);
+        let corners = [
+            edge.left_top(),
+            edge.right_top(),
+            edge.right_bottom(),
+            edge.left_bottom(),
+            edge.left_top(),
+        ];
+        let color = if state.is_wired {
+            palette.surface
+        } else {
+            palette.border
+        };
+        painter.extend(Shape::dashed_line(&corners, Stroke::new(1.0, color), 3.0, 3.0));
+    } else if !state.is_wired {
+        let edge = Stroke::new(1.0, palette.border);
+        painter.rect_stroke(inner, RADIUS_TOUCH, edge, StrokeKind::Inside);
+    }
+    if state.is_trunk {
+        let half = (inner.width() / 2.0 - 4.0).min(6.0);
+        let (center, line) = (inner.center().x, Stroke::new(2.0, ink));
+        painter.hline(center - half..=center + half, inner.bottom() - 4.0, line);
+    }
+    ink
+}
+
 fn cell(
     ui: &Ui,
     palette: &Palette,
@@ -369,42 +521,20 @@ fn cell(
     let painter = ui.painter();
     // Choisi, il a un second trait autour de lui : jamais le magenta, qui est pour le plan et le clavier.
     let inner = if is_on { rect.shrink(3.0) } else { rect };
-    let (fill, ink) = match (line.is_wired, response.hovered()) {
-        (true, _) => (palette.ink, palette.on_ink),
-        (false, true) => (palette.active, palette.on_active),
-        (false, false) => (palette.field, palette.ink),
-    };
-    painter.rect_filled(inner, RADIUS_TOUCH, fill);
-    if line.is_disabled {
-        // Coupé et relié : le fond plein reste, et les pointillés passent autour.
-        let edge = if line.is_wired { rect } else { inner }.shrink(0.5);
-        let corners = [
-            edge.left_top(),
-            edge.right_top(),
-            edge.right_bottom(),
-            edge.left_bottom(),
-            edge.left_top(),
-        ];
-        let color = if line.is_wired {
-            palette.surface
-        } else {
-            palette.border
-        };
-        painter.extend(Shape::dashed_line(&corners, Stroke::new(1.0, color), 3.0, 3.0));
-    } else if !line.is_wired {
-        let edge = Stroke::new(1.0, palette.border);
-        painter.rect_stroke(inner, RADIUS_TOUCH, edge, StrokeKind::Inside);
-    }
+    let state = State::of(line);
+    let ink = shell(ui, palette, (rect, inner), state, response.hovered());
     if is_on {
         let edge = Stroke::new(2.0, palette.ink);
         painter.rect_stroke(rect, RADIUS_TOUCH, edge, StrokeKind::Inside);
     }
     let font = if is_on { strong(SMALL) } else { regular(SMALL) };
     let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), ink);
+    // Le trait d'un trunk est sous le numéro, qui monte un peu.
+    let up = vec2(0.0, if state.is_trunk { 2.0 } else { 0.0 });
     if galley.size().x <= inner.width() {
-        painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
+        painter.galley(rect.center() - galley.size() / 2.0 - up, galley, ink);
     } else {
-        let at = inner.min + vec2(2.0, 0.0);
+        let at = inner.min + vec2(2.0, 0.0) - up;
         written(ui, text, font, ink, at, inner.size() - vec2(3.0, 0.0));
     }
     focus_ring(ui, response, rect, palette);
@@ -442,8 +572,20 @@ mod tests {
             device.interfaces = ports.collect();
             let document = Document::new("Essai", vec![device], Vec::new()).unwrap();
             let front = details::front(&details::port_list(&document, &id).lines);
-            for width in [304.0, 424.0, 434.0] {
+            for width in [304.0, 328.0, 446.0] {
                 let all = places(&front, width, &|text| text.chars().count() as f32 * 7.3);
+                let (marks, height) = legend(&all, width, [32.0, 34.0, 30.0, 56.0]);
+                for (rank, mark) in marks.iter().enumerate() {
+                    let is_in = mark.left() >= 0.0 && mark.right() <= width && mark.bottom() <= height;
+                    assert!(is_in && mark.top() >= 0.0, "{mark:?} {names:?}");
+                    let mut cells = all.cells.iter();
+                    let is_free = cells.all(|(_, place)| !place.intersects(*mark));
+                    let mut next = marks[rank + 1..].iter();
+                    assert!(
+                        is_free && next.all(|other| !other.shrink(0.1).intersects(mark.shrink(0.1))),
+                        "{mark:?} {names:?}"
+                    );
+                }
                 assert_eq!(all.cells.len(), names.len());
                 for (rank, (socket, place)) in all.cells.iter().enumerate() {
                     let is_in = place.left() >= 0.0 && place.right() <= width;

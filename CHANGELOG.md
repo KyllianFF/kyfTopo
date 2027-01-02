@@ -165,6 +165,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Une adresse écrite quelque part, même mal, n'est jamais dite libre : dans un nom, une description, une note, une zone ou une relation, elle est « À vérifier ».
 - L'adressage se copie, ou s'exporte en tableau, masqué si on le demande. Le tableau dit les zones, les notes et les relations qu'il n'a pas.
 - Le tiroir de droite est plus large et plus aéré, et son en-tête en dit plus : le cadre de l'image montre le statut, un nom long passe à la ligne et se change sur place, d'un clic ou par F2, l'adresse se copie sans son masque, et « ··· » centre l'équipement sur la vue.
+- L'onglet « Ports » se lit en lignes : le nom d'en face en entier, puis le mode et les VLAN. « Tous », « Reliés » et « Libres » s'ajoutent au filtre. Sur la façade, un trunk a un trait et une légende dit les quatre états ; un clic ouvre le port, Ctrl+clic et Maj+clic choisissent. Un port a aussi une description.
 
 ### Retiré
 

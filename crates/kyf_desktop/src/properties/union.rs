@@ -6,12 +6,12 @@
 use super::cable::{Deed, Links};
 use super::panel::{ROWS, See, UNDER_LABEL, forget, is_step};
 use super::pieces::{Note, Tone, choice, cut_label};
-use super::ports::{BETWEEN, Bulk, check, part};
+use super::ports::{BAND_BUTTON, BETWEEN, Bulk, check, part};
 use super::{Ask, Enter, Properties};
 use crate::catalog::is_repeated;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, regular};
 use crate::widgets::{
-    Button, Field, Glyph, Look, SMALL_HEIGHT, bound_to, clip_node, enter_field, focus_ring, written,
+    Button, Field, Glyph, Look, SMALL_HEIGHT, bound_to, clip_node, enter_field, focus_ring,
 };
 use eframe::egui::{
     self, Context, Id, Key, Modifiers, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder,
@@ -225,35 +225,24 @@ impl Properties {
         ui: &mut Ui,
         see: &See<'_>,
         key: &(Work, ObjectId),
-        (ports, line): (Vec<ObjectId>, Rect),
+        (ports, cross): (Vec<ObjectId>, Rect),
         asks: &mut Vec<Ask>,
-    ) {
+    ) -> f32 {
         let seen = self.seen(see, Of::Ports(key.1.clone(), ports));
         let why = self.why_not(see, &seen);
         let is_open = self.ports.bulk == Some(Bulk::Unite) && why.is_none();
         let mut button = Button::text(details::UNITE, Look::Framed)
-            .small()
+            .height(BAND_BUTTON)
             .tight(true)
             .open(is_open)
             .expands(is_open);
         if let Some(why) = &why {
             button = button.because(ui, why);
         }
-        let place = line.with_max_x(line.left() + button.needs(ui));
+        let right = cross.left() - BETWEEN;
+        let place = Rect::from_x_y_ranges(right - button.needs(ui)..=right, cross.y_range());
         let response = self.button(ui, see.palette, (details::UNITE, button), place);
         describe(ui, &response, why.as_deref());
-        if let Some(why) = &why {
-            let at = pos2(place.right() + BETWEEN, line.top());
-            let room = vec2(line.right() - at.x, line.height());
-            let ink = see.palette.on_active;
-            written(ui, why, regular(SMALL), ink, at, room);
-            let node = ui.interact(
-                Rect::from_min_size(at, room),
-                ui.scope_id().with("raison"),
-                Sense::hover(),
-            );
-            node.on_hover_text(why);
-        }
         if response.clicked() {
             asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
             (self.ports.draft, self.ports.voice, self.ports.form) = (None, None, None);
@@ -263,6 +252,7 @@ impl Properties {
                 self.ask_names(ui, &seen, union, 1);
             }
         }
+        place.left()
     }
 
     /// Le formulaire des ports choisis, sous la bande.
