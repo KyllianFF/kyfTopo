@@ -115,6 +115,9 @@ fn une_passerelle_hors_du_sous_reseau_se_dit() {
     for near in ["fe80::1%eth0", "fe80::1%eth0/64"] {
         assert_eq!(doubt(&one, near), None, "{near}");
     }
+    one.address = Some("fe80::2/64".to_owned());
+    assert_eq!(doubt(&one, "2001:db8::1"), None);
+    one.address = Some("10.0.99.2/24".to_owned());
     // Seule l'adresse de gestion compte : un port ne dit rien de la passerelle.
     one.interfaces[0].address = Some("10.0.98.2/24".to_owned());
     assert!(doubt(&one, "10.0.98.1").is_some());

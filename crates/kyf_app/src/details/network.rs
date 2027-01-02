@@ -56,11 +56,13 @@ fn capital(text: &str) -> String {
 /// Ce qui étonne dans une passerelle : elle ne se lit pas, ou n'est pas dans le sous-réseau de l'adresse de gestion. Ce n'est jamais un
 /// refus. Sans son masque, ou dans l'autre famille, on ne sait pas.
 pub fn gateway_doubt(device: &Device, text: &str) -> Option<String> {
+    let is_on_link = |own: IpAddr| matches!(own, IpAddr::V6(own) if own.is_unicast_link_local());
     let own = device
         .address
         .as_deref()
         .and_then(|text| addresses::read(&one_line(text)).ok());
-    let own = own.and_then(|own| {
+    // Une adresse de gestion en `fe80::` ne dit rien du sous-réseau.
+    let own = own.filter(|own| !is_on_link(own.address)).and_then(|own| {
         // `/32` et `/128` ne disent que l'équipement lui-même.
         let most = if own.address.is_ipv4() { 32 } else { 128 };
         Subnet::of(own.address, own.prefix.filter(|prefix| *prefix < most)?)
@@ -73,7 +75,6 @@ pub fn gateway_doubt(device: &Device, text: &str) -> Option<String> {
     parts.find_map(|part| {
         // Une passerelle en `fe80::` est sur le lien, quel que soit le sous-réseau. Elle peut dire sa carte : « fe80::1%eth0 ».
         let bare = part.split('%').next().unwrap_or(part);
-        let is_on_link = |own: IpAddr| matches!(own, IpAddr::V6(own) if own.is_unicast_link_local());
         if addresses::read(bare).is_ok_and(|own| is_on_link(own.address)) {
             return None;
         }

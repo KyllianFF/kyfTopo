@@ -55,8 +55,9 @@ fn select(window: &mut Window, name: &str) {
 
 /// Attend que le calcul en route ait échoué.
 fn fail(window: &mut Window) {
-    for _ in 0..150 {
-        std::thread::sleep(Duration::from_millis(1));
+    for frame in 0..150 {
+        // Sous charge, le calcul qui échoue met du temps à le dire ; plus d'images effaceraient le message.
+        std::thread::sleep(Duration::from_millis(if frame < 100 { 1 } else { 10 }));
         window.step();
     }
 }
