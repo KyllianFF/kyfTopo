@@ -670,6 +670,7 @@ fn cinq_mille_relations_d_un_arc_ne_figent_pas_la_fenetre() {
 }
 
 /// Un plan sur deux pages avec une zone autour des serveurs, une note et les relations.
+#[cfg(windows)]
 pub(crate) fn everything() -> kyf_app::model::Document {
     use kyf_app::model::{Area, AreaKind, AreaShape, Extent, Note, NoteKind, Position, Relation};
     let base = pages();
