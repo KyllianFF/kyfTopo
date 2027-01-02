@@ -18,9 +18,9 @@ const LONGEST: u128 = 1024;
 
 /// Les unités : « 10.0.10.5 - 250 Go » ne va pas jusqu'à 10.0.10.250. Rien d'autre n'arrête une suite : dans le doute, c'en est une.
 /// Manquent ici les ambiguës, et « °C », « % » et « € » : voir [`is_unit`].
-const UNITS: [&str; 22] = [
+const UNITS: [&str; 29] = [
     "ko", "mo", "go", "kb", "mb", "gb", "tb", "kbit", "mbit", "gbit", "kbits", "mbits", "gbits", "kbps",
-    "mbps", "gbps", "w", "kw", "v", "m", "cm", "km",
+    "mbps", "gbps", "w", "kw", "v", "m", "cm", "km", "hz", "khz", "mhz", "ghz", "ms", "db", "dbm",
 ];
 
 /// Ce que devient « To », l'unité : en minuscules, rien ne la distinguerait de « to ».
@@ -34,7 +34,7 @@ const UP_TO: char = '…';
 pub(super) struct Spans {
     /// La première et la dernière de chaque suite ; deux fois la même pour une adresse seule.
     pub all: Vec<(Key, Key)>,
-    /// Celles qui sont trop longues, ou d'un réseau à l'autre : des suites seulement dans une plage qui a leurs deux bouts. Sinon, ce sont
+    /// Celles qui sont trop longues, ou d'un réseau à l'autre : des suites seulement si leurs deux bouts ont la même plage. Sinon, ce sont
     /// ceux d'un lien. Ils sont aussi dans `all`.
     pub far: Vec<(Key, Key)>,
     /// Les blocs. Leur première adresse est aussi dans `all`.
