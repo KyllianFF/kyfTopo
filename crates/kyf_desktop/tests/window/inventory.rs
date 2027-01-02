@@ -53,7 +53,7 @@ fn together(window: &mut Window, names: &[&str]) {
 
 /// Ouvre la liste de ce choix, et en prend une ligne.
 #[track_caller]
-fn pick(window: &mut Window, button: &str, line: &str) {
+pub(crate) fn pick(window: &mut Window, button: &str, line: &str) {
     // Il a pu défiler hors de la vue : le clavier l'y ramène.
     window.get_by_role_and_label(Role::Button, button).focus();
     window.run();
@@ -86,7 +86,8 @@ fn la_description_garde_ses_lignes_et_s_ecrit_d_un_pas() {
     show(&mut window, "SW-Core");
     let field = window.get_by_role_and_label(Role::MultilineTextInput, "Description");
     let place = field.rect();
-    assert!(place.height() >= 64.0, "{place:?}");
+    // Deux lignes au moins (planche 2T).
+    assert!(place.height() >= 48.0, "{place:?}");
     click(&mut window, place.center(), Modifiers::NONE);
     window.run();
     letters(&mut window, "Un");
@@ -106,7 +107,11 @@ fn la_description_garde_ses_lignes_et_s_ecrit_d_un_pas() {
     let long = vec!["Une ligne."; 300].join("\n");
     write(&mut window, &["SW-Core"], DeviceText::Description, &long);
     let field = window.get_by_role_and_label(Role::MultilineTextInput, "Description");
-    assert!(field.rect().height() < 200.0, "{:?}", field.rect());
+    assert!(
+        (150.0..=160.0).contains(&field.rect().height()),
+        "{:?}",
+        field.rect()
+    );
     let drawer = area(&window, DRAWER);
     assert!(drawer.contains_rect(whole(&window, "Statut : En service")));
 }
@@ -762,7 +767,32 @@ mod images {
         session.zoom_to(0.5, middle);
     }
 
-    const SCENES: [(&str, Act); 12] = [
+    /// « Réseau », avec une passerelle qui étonne.
+    fn network(window: &mut Window, name: &str) {
+        write(window, &[name], DeviceText::Gateway, "192.0.2.1");
+        write(window, &[name], DeviceText::Dns, "10.0.20.10, 10.0.20.11");
+        together(window, &[name]);
+        tab(window, "Réseau");
+        settle(window);
+    }
+
+    /// Donner un VLAN à deux ports.
+    fn grant(window: &mut Window) {
+        network(window, "SW-Core");
+        let add = window.get_by_role_and_label(Role::Button, "Ajouter un VLAN à des ports");
+        add.click_accesskit();
+        window.run();
+        settle(window);
+        pick(window, "VLAN : Choisir…", "99 Gestion");
+        window.event(Event::Text("1/21-1/24".to_owned()));
+        window.run();
+        window
+            .get_by_role_and_label(Role::RadioButton, "Tagué")
+            .click_accesskit();
+        window.run();
+    }
+
+    const SCENES: [(&str, Act); 19] = [
         ("1-general", |window| together(window, &["SW-Etage2"])),
         ("2-statut", |window| {
             together(window, &["SW-Etage1"]);
@@ -774,7 +804,7 @@ mod images {
         ("3-inventaire", |window| inventory(window, "SW-Etage2")),
         ("4-propose", |window| {
             inventory(window, "SW-Serveurs");
-            enter(window, "Fabricant");
+            into(window, "Fabricant");
             letters(window, "ci");
             key(window, Key::ArrowDown);
         }),
@@ -807,6 +837,23 @@ mod images {
         ("c-garantie-au-clavier", |window| {
             inventory(window, "SW-Etage2");
             into(window, "Fin de garantie");
+        }),
+        ("d-cables", |window| together(window, &["SW-Core"])),
+        ("e-peu-de-cables", |window| together(window, &["PC-101"])),
+        ("f-reseau", |window| network(window, "SW-Core")),
+        ("g-reseau-etage", |window| network(window, "SW-Etage2")),
+        ("h-donner-un-vlan", grant),
+        ("i-reseau-lecture", |window| {
+            window.state_mut().session_mut().freeze(true);
+            together(window, &["SW-Etage2"]);
+            tab(window, "Réseau");
+        }),
+        ("j-notes", |window| {
+            let text = "Console à gauche de la baie.
+Deux ventilateurs à changer au printemps.";
+            write(window, &["SW-Etage2"], DeviceText::Notes, text);
+            inventory(window, "SW-Etage2");
+            into(window, "Notes techniques");
         }),
     ];
 

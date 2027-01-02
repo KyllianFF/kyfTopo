@@ -5,7 +5,7 @@ use super::cable::{link, section};
 use super::panel::{PICTURE, ROWS, Row, See, UNDER_LABEL};
 use super::pieces::{Note, Tone, label};
 use super::ports::part;
-use super::related::{Listed, Rows, rows};
+use super::related::{Listed, Picked, Rows, rows};
 use super::{Ask, Enter, Entry, Properties, entry_id};
 use crate::canvas::relations::sample;
 use crate::drawings::Drawings;
@@ -95,7 +95,7 @@ impl Properties {
         }
         let own = (&mut self.related.row, &mut self.own);
         let taken = rows(ui, see.palette, "plusieurs", all, own);
-        asks.extend(taken.map(|(relation, by_key)| Ask::Choose { relation, by_key }));
+        asks.extend(taken.map(Picked::ask));
         self.arrive(ui);
     }
 

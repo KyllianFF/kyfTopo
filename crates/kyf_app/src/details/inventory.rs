@@ -27,6 +27,8 @@ pub const CRITICALITIES: [(Option<Criticality>, &str); 4] = [
 ];
 /// Le titre des champs qui disent où il est.
 pub const PLACE: &str = "Emplacement";
+/// Le titre de ceux qui disent ce qu'il est.
+pub const HARDWARE: &str = "Matériel";
 /// À la place d'une valeur, quand ceux que l'on règle ensemble n'ont pas la même.
 pub const DIFFERENT: &str = "Différents";
 /// À la place d'un champ vide, en lecture seule.
@@ -82,17 +84,24 @@ pub(super) fn label(text: DeviceText) -> &'static str {
         DeviceText::Rack => "Baie",
         DeviceText::RackUnit => "Place dans la baie",
         DeviceText::Warranty => "Fin de garantie",
+        DeviceText::Gateway => "Passerelle par défaut",
+        DeviceText::Dns => "Serveurs DNS",
+        DeviceText::Notes => "Notes techniques",
     }
 }
 
 /// Ce qui se lit dans un champ vide. `changes` : il peut s'écrire.
 pub fn hint(text: DeviceText, changes: bool) -> &'static str {
     match text {
-        DeviceText::Description => "Aucune",
+        DeviceText::Description | DeviceText::Notes => "Aucune",
+        DeviceText::Gateway if !changes => "Aucune",
+        DeviceText::Dns if !changes => "Aucun",
         _ if !changes => EMPTY,
         DeviceText::Vendor => "Exemple : Cisco",
         DeviceText::RackUnit => "Exemple : U12",
         DeviceText::Warranty => "jj/mm/aaaa",
+        DeviceText::Gateway => "Exemple : 10.0.99.1",
+        DeviceText::Dns => "Exemple : 10.0.20.10, 10.0.20.11",
         _ => "",
     }
 }

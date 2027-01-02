@@ -52,6 +52,16 @@ impl Session {
         self.set_view(view);
     }
 
+    /// Choisit ce câble sur la page que l'on regarde, et amène ses deux bouts à l'écran, comme pour une relation.
+    pub fn arrive_at_cable(&mut self, id: &ObjectId, insets: super::Insets) {
+        let Some(own) = self.link(id) else { return };
+        let ends = [own.a.device.clone(), own.b.device.clone()];
+        self.select_only([id.clone()]);
+        self.move_keyboard(id);
+        let view = self.view_of(&ends, insets);
+        self.set_view(view);
+    }
+
     /// Les relations choisies, s'il n'y a rien d'autre, dans l'ordre où elles l'ont été. Vide sinon.
     pub fn only_relations(&self) -> Vec<ObjectId> {
         // Un équipement parmi des milliers d'objets choisis arrête tout de suite.

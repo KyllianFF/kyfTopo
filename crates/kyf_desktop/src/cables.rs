@@ -120,6 +120,17 @@ fn line(
 
 /// Le trait d'un support, à 100 %.
 pub(crate) fn sample(painter: &Painter, palette: &Palette, medium: Option<Medium>, from: Pos2, is_lit: bool) {
+    sample_of(painter, palette, medium, (from, SAMPLE.1), is_lit);
+}
+
+/// Le même, de cette longueur.
+pub(crate) fn sample_of(
+    painter: &Painter,
+    palette: &Palette,
+    medium: Option<Medium>,
+    (from, length): (Pos2, f32),
+    is_lit: bool,
+) {
     let stroke = medium_stroke(medium);
     let color = match medium {
         // En contraste élevé, le fond du survol est blanc : les couleurs des câbles n'y tranchent plus.
@@ -128,7 +139,7 @@ pub(crate) fn sample(painter: &Painter, palette: &Palette, medium: Option<Medium
         None => palette.second,
     };
     let line = Stroke::new(stroke.width as f32, color);
-    let ends = [from, from + vec2(SAMPLE.1, 0.0)];
+    let ends = [from, from + vec2(length, 0.0)];
     dashed(painter, &ends, line, &dashes(&stroke));
 }
 

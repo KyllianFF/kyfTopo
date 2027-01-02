@@ -129,6 +129,18 @@ impl App {
         }
     }
 
+    /// Choisit ce câble depuis le tiroir d'un de ses équipements, et va à lui.
+    pub(super) fn choose_cable(&mut self, ui: &Ui, cable: ObjectId, by_key: bool, bars: &Bars) {
+        self.keep_field(ui.ctx());
+        self.page_of(&cable, ui.ctx());
+        self.session_mut().arrive_at_cable(&cable, bars.insets());
+        if by_key {
+            self.properties.goes_to_list();
+        } else {
+            self.canvas.take_keyboard(ui, &cable);
+        }
+    }
+
     /// Note une relation ajoutée depuis un équipement, qui reste choisi : sa liste la montre.
     pub(super) fn relate(&mut self, command: &Command, ctx: &Context) {
         let before = self.session().selection().to_vec();

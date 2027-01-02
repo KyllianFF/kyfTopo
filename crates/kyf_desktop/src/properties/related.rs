@@ -13,8 +13,8 @@ use crate::widgets::{
     enter_field, focus_ring, written,
 };
 use eframe::egui::{
-    self, Color32, Context, Id, Key, Modifiers, Rect, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder,
-    WidgetInfo, accesskit::Role, pos2, vec2,
+    self, Color32, Context, Id, Key, Modifiers, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
+    UiBuilder, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use kyf_app::files::Work;
 use kyf_app::model::{MAX_RELATION_NAME, ObjectId};
@@ -30,6 +30,8 @@ const NAME: &str = "Relations";
 const ADD: &str = "Ajouter";
 /// Ce que le bouton dit au lecteur d'écran.
 const ADD_ONE: &str = "Ajouter une relation";
+/// Ce qui se lit quand il n'y en a pas.
+const NONE: &str = "Aucune relation.";
 /// Les champs du formulaire.
 const TO: &str = "Équipement";
 const CALLED: &str = "Nom";
@@ -168,19 +170,36 @@ impl Rows {
     }
 }
 
+/// Ce que l'on prend dans une liste de relations.
+pub enum Picked {
+    /// Une relation, et vrai si c'est au clavier.
+    Relation(ObjectId, bool),
+    /// L'équipement d'en face, par son nom.
+    Device(ObjectId),
+}
+
+impl Picked {
+    pub(super) fn ask(self) -> Ask {
+        match self {
+            Self::Relation(relation, by_key) => Ask::Choose { relation, by_key },
+            Self::Device(device) => Ask::Go(device),
+        }
+    }
+}
+
 pub(super) fn row_id(salt: &str, id: &ObjectId) -> Id {
     Id::unique(("Relation", salt, id))
 }
 
 /// Des relations l'une sous l'autre : un seul arrêt du clavier, et les flèches vont de l'une à l'autre. Seules celles que l'on voit se
-/// dessinent. Rend celle que l'on prend, et vrai si c'est au clavier.
+/// dessinent. Là où le nom mène à l'équipement, il est un second arrêt, sur la ligne où est le clavier.
 pub fn rows(
     ui: &mut Ui,
     palette: &Palette,
     salt: &str,
     all: &[Held],
     (stop, own): (&mut usize, &mut Vec<Id>),
-) -> Option<(ObjectId, bool)> {
+) -> Option<Picked> {
     *stop = (*stop).min(all.len().saturating_sub(1));
     let builder = UiBuilder::new()
         .scope_id(Id::unique(("Liste de relations", salt)))
@@ -200,7 +219,7 @@ pub fn rows(
             own.push(id);
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &one.spoken));
             clip_node(ui, &response);
-            line(ui, palette, rect, one, response.hovered());
+            let name = line(ui, palette, rect, one, response.hovered());
             if rank + 1 < all.len() {
                 let edge = Stroke::new(1.0, palette.rule);
                 ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, edge);
@@ -208,7 +227,16 @@ pub fn rows(
             focus_ring(ui, &response, rect.shrink(2.0), palette);
             if response.clicked() {
                 *stop = rank;
-                picked = Some((one.id.clone(), !response.clicked_by(egui::PointerButton::Primary)));
+                let by_key = !response.clicked_by(egui::PointerButton::Primary);
+                picked = Some(Picked::Relation(one.id.clone(), by_key));
+            }
+            if let Some(to) = &one.to {
+                let id = id.with("nom");
+                let response = name_link(ui, palette, name, (id, &one.other), rank == at);
+                own.push(id);
+                if response.clicked() {
+                    picked = Some(Picked::Device(to.clone()));
+                }
             }
         }
         if let Some((rank, one)) = goes.and_then(|rank| Some((rank, all.get(rank)?))) {
@@ -223,8 +251,39 @@ pub fn rows(
     picked
 }
 
-/// Une ligne : le sens, l'autre équipement, ce qui les lie, et sa page s'il est ailleurs.
-fn line(ui: &Ui, palette: &Palette, rect: Rect, own: &Held, is_lit: bool) {
+/// Le nom d'un équipement dans sa ligne, souligné à cette place : il y mène. `is_stop` : le clavier s'y arrête.
+pub(super) fn name_link(
+    ui: &Ui,
+    palette: &Palette,
+    place: Rect,
+    (id, name): (Id, &str),
+    is_stop: bool,
+) -> Response {
+    let response = option(ui, place, id, is_stop);
+    let spoken = format!("Aller à {name}");
+    response.widget_info(|| WidgetInfo::labeled(Role::Link, true, &spoken));
+    clip_node(ui, &response);
+    let under = place.center().y + 8.0;
+    ui.painter()
+        .hline(place.x_range(), under, Stroke::new(1.0, palette.ink));
+    focus_ring(ui, &response, place.expand2(vec2(3.0, -4.0)), palette);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Une rubrique vide, au milieu de sa place.
+pub(super) fn nothing(ui: &mut Ui, palette: &Palette, text: &str) {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    clip_node(ui, &response);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), regular(SMALL), palette.second);
+    let at = rect.center() - galley.size() / 2.0;
+    ui.painter().galley(at, galley, palette.second);
+}
+
+/// Une ligne : le sens, l'autre équipement, ce qui les lie, et sa page s'il est ailleurs. Rend la place du nom.
+fn line(ui: &Ui, palette: &Palette, rect: Rect, own: &Held, is_lit: bool) -> Rect {
     if is_lit {
         palette.hover(ui.painter(), rect);
     }
@@ -280,6 +339,7 @@ fn line(ui: &Ui, palette: &Palette, rect: Rect, own: &Held, is_lit: bool) {
     let at = from + wide + BETWEEN;
     let room = vec2((end - at).max(0.0), height);
     written(ui, &own.what, regular(SMALL), second, pos2(at, rect.top()), room);
+    Rect::from_x_y_ranges(from..=from + wide, rect.y_range())
 }
 
 impl Properties {
@@ -302,34 +362,50 @@ impl Properties {
         self.fold_relation();
     }
 
-    /// La rubrique, sous la taille.
+    /// La rubrique, sous les câbles.
     pub(super) fn relations(&mut self, ui: &mut Ui, see: &See<'_>, device: &ObjectId, asks: &mut Vec<Ask>) {
         let (palette, changes) = (see.palette, see.session.changes());
         let list = self.related.device.of_device(see.session, device);
         let all = &list.0;
-        if all.is_empty() && !changes {
-            return;
-        }
         let is_other = |form: &mut Form| form.work != see.work || form.device != *device || !changes;
         self.related.form.take_if(is_other);
         super::cable::section(ui, palette);
+        let button = Button::text(ADD_ONE, Look::Framed).expands(self.related.form.is_some());
+        let add = changes.then_some((ADD_ONE, button));
+        if self.counted(ui, palette, (NAME, all.len()), add) {
+            self.turn_form(see, device);
+        }
+        if let Some(form) = self.related.form.take() {
+            ui.add_space(4.0);
+            self.adds(ui, see, form, asks);
+            ui.add_space(ROWS);
+        }
+        if all.is_empty() {
+            return nothing(ui, palette, NONE);
+        }
+        let taken = rows(ui, palette, "tiroir", all, (&mut self.related.row, &mut self.own));
+        asks.extend(taken.map(Picked::ask));
+    }
+
+    /// Le titre d'une rubrique, combien elle a d'objets, et son bouton « Ajouter » au bout. Vrai s'il vient d'être pressé.
+    pub(super) fn counted(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        (title, count): (&str, usize),
+        add: Option<(&'static str, Button<'_>)>,
+    ) -> bool {
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), SMALL_HEIGHT));
-        let mut right = rect.right();
-        if changes {
-            let button = Button::text(ADD_ONE, Look::Framed)
-                .shows(ADD)
-                .with(Glyph::Plus)
-                .small()
-                .expands(self.related.form.is_some());
+        let (mut right, mut is_pressed) = (rect.right(), false);
+        if let Some((name, button)) = add {
+            let button = button.shows(ADD).with(Glyph::Plus).small();
             let place = rect.with_min_x(rect.right() - button.needs(ui));
             right = place.left() - BETWEEN;
-            if self.button(ui, palette, (ADD_ONE, button), place).clicked() && !is_repeated(ui) {
-                self.turn_form(see, device);
-            }
+            is_pressed = self.button(ui, palette, (name, button), place).clicked() && !is_repeated(ui);
         }
-        let number = (!all.is_empty()).then(|| all.len().to_string());
+        let number = (count > 0).then(|| count.to_string());
         let lay = |text: &str, font, ink| ui.painter().layout_no_wrap(text.to_owned(), font, ink);
-        let name = lay(NAME, strong(TEXT), palette.ink);
+        let name = lay(title, strong(TEXT), palette.ink);
         let at = pos2(rect.left(), rect.center().y - name.size().y / 2.0);
         let wide = name.size().x;
         ui.painter().galley(at, name, palette.ink);
@@ -338,18 +414,12 @@ impl Properties {
             let at = pos2(rect.left() + wide + 6.0, rect.center().y - number.size().y / 2.0);
             ui.painter().galley(at, number, palette.second);
         }
-        let node = ui.interact(rect.with_max_x(right), ui.scope_id().with(NAME), Sense::hover());
-        let spoken = number.map_or(NAME.to_owned(), |number| format!("{NAME} {number}"));
+        let node = ui.interact(rect.with_max_x(right), ui.scope_id().with(title), Sense::hover());
+        let spoken = number.map_or(title.to_owned(), |number| format!("{title} {number}"));
         node.widget_info(|| WidgetInfo::labeled(Role::Heading, true, &spoken));
         clip_node(ui, &node);
         ui.add_space(4.0);
-        if let Some(form) = self.related.form.take() {
-            ui.add_space(4.0);
-            self.adds(ui, see, form, asks);
-            ui.add_space(ROWS);
-        }
-        let taken = rows(ui, palette, "tiroir", all, (&mut self.related.row, &mut self.own));
-        asks.extend(taken.map(|(relation, by_key)| Ask::Choose { relation, by_key }));
+        is_pressed
     }
 
     fn turn_form(&mut self, see: &See<'_>, device: &ObjectId) {
@@ -487,7 +557,14 @@ impl Properties {
     }
 
     /// Un champ du formulaire. Vrai si Entrée vient d'y être appuyée.
-    fn types(&mut self, ui: &mut Ui, palette: &Palette, field: Field<'_>, id: Id, text: &mut String) -> bool {
+    pub(super) fn types(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        field: Field<'_>,
+        id: Id,
+        text: &mut String,
+    ) -> bool {
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), SMALL_HEIGHT));
         self.own.push(id);
         let enters = self.enters == Some(Enter::At(id)) && !ui.is_sizing_pass();

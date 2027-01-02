@@ -50,8 +50,10 @@ pub struct Held {
     pub id: ObjectId,
     /// Son sens.
     pub side: Side,
-    /// L'autre équipement.
+    /// Le nom de l'autre équipement.
     pub other: String,
+    /// Où mène ce nom. `None` : nulle part.
+    pub to: Option<ObjectId>,
     /// « utilise · SQL ».
     pub what: String,
     /// La page de l'autre, s'il n'est pas sur celle que l'on regarde.
@@ -86,7 +88,11 @@ pub fn among(session: &Session, ids: &[ObjectId]) -> (Vec<Held>, String) {
         .iter()
         .all(|own| pair.contains(&&own.a) && pair.contains(&&own.b))
     {
-        let mut held: Vec<Held> = all.iter().map(|own| held(session, &first.a, own)).collect();
+        let bare = |own: &&Relation| Held {
+            to: None,
+            ..held(session, &first.a, own)
+        };
+        let mut held: Vec<Held> = all.iter().map(bare).collect();
         held.sort_by_key(|own| own.side as u8);
         let [a, b] = pair.map(|end| name(document, end));
         return (held, format!("Entre {a} et {b}"));
@@ -95,6 +101,7 @@ pub fn among(session: &Session, ids: &[ObjectId]) -> (Vec<Held>, String) {
         other: line(document, own, session.has_newer_kind(&own.id)),
         what: one_line(&own.name),
         side: Side::Both,
+        to: None,
         ..held(session, &own.a, own)
     });
     (whole.collect(), String::new())
@@ -131,6 +138,7 @@ fn held(session: &Session, device: &ObjectId, own: &Relation) -> Held {
         id: own.id.clone(),
         side,
         other: name(document, other),
+        to: Some(other.clone()),
         what: what.join(" · "),
         page,
         spoken,

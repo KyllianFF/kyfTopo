@@ -85,6 +85,12 @@ mod follow;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/general.rs"]
+mod general;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/heading.rs"]
 mod heading;
 #[allow(
@@ -119,6 +125,8 @@ mod modify;
 mod names;
 #[path = "window/natural.rs"]
 mod natural;
+#[path = "window/network.rs"]
+mod network;
 #[allow(
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"

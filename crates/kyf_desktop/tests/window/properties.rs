@@ -106,11 +106,22 @@ pub(crate) fn value(window: &Window, name: &str) -> String {
     node.accesskit_node().value().unwrap_or_default()
 }
 
+/// Déplie « Taille sur le plan ».
+pub(crate) fn unfold_size(window: &mut Window, now: &str) {
+    let name = format!("Taille sur le plan : {now}");
+    window
+        .get_by_role_and_label(Role::Button, &name)
+        .click_accesskit();
+    window.run();
+    settle(window);
+}
+
 pub(crate) fn title(window: &Window) -> String {
     let place = window.query_all_by_role(Role::Heading);
     let titles = place.filter_map(|node| node.accesskit_node().label());
-    // Celui de sa rubrique « Relations » n'est pas le sien.
-    let titles = titles.filter(|title| !title.starts_with("Relations"));
+    // Ceux de ses rubriques ne sont pas le sien.
+    let own = ["Câbles", "Relations", "VLAN de ses ports"];
+    let titles = titles.filter(|title| !own.iter().any(|own| title.starts_with(own)));
     titles.collect::<Vec<_>>().join(" | ")
 }
 
@@ -466,7 +477,7 @@ fn tout_voir_cadre_au_dessus_du_tiroir() {
     click_on(&mut window, "SW-Core");
     alt_enter(&mut window);
     // Dans un champ, le raccourci ne vise pas le plan.
-    let blank = area(&window, DRAWER).center_bottom() - vec2(0.0, 20.0);
+    let blank = area(&window, DRAWER).left_bottom() + vec2(5.0, -20.0);
     click(&mut window, blank, Modifiers::NONE);
     window.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
     window.run();
@@ -483,6 +494,7 @@ fn tout_voir_cadre_au_dessus_du_tiroir() {
 fn ctrl_z_d_un_champ_intact_ne_touche_que_le_schema() {
     let mut window = wide();
     show(&mut window, "PC-101");
+    unfold_size(&mut window, "Normal");
     window.get_by_role_and_label(Role::RadioButton, "Grand").click();
     window.run();
     tab(&mut window, "Réseau");
@@ -502,6 +514,7 @@ fn ctrl_z_d_un_champ_intact_ne_touche_que_le_schema() {
 fn ctrl_z_menu_affichage_ouvert_ne_defait_qu_une_chose() {
     let mut window = wide();
     show(&mut window, "PC-101");
+    unfold_size(&mut window, "Normal");
     window.get_by_role_and_label(Role::RadioButton, "Grand").click();
     window.run();
     let large = device(&window, "PC-101");
@@ -900,6 +913,13 @@ fn la_taille_et_le_verrou_s_annulent_d_un_pas() {
     let mut window = wide();
     show(&mut window, "SW-Core");
     let before = window.state().session().document().clone();
+    // Repliée, elle dit la taille ; dépliée, elle le reste d'un équipement à l'autre.
+    assert!(
+        window
+            .query_by_role_and_label(Role::RadioButton, "Grand")
+            .is_none()
+    );
+    unfold_size(&mut window, "Normal");
     window.get_by_role_and_label(Role::RadioButton, "Grand").click();
     window.run();
     settle(&mut window);
@@ -916,11 +936,18 @@ fn la_taille_et_le_verrou_s_annulent_d_un_pas() {
         "Description",
         "Statut : En service",
         "Criticité : Non précisée",
-        "Normal",
+        "Ajouter un câble",
     ] {
         key(&mut window, Key::Tab);
         assert_eq!(focused(&window).as_deref(), Some(own));
     }
+    // Une ligne et son nom pour les câbles, « Ajouter » pour les relations, puis la taille.
+    for _ in 0..4 {
+        key(&mut window, Key::Tab);
+    }
+    assert_eq!(focused(&window).as_deref(), Some("Taille sur le plan : Normal"));
+    key(&mut window, Key::Tab);
+    assert_eq!(focused(&window).as_deref(), Some("Normal"));
     key(&mut window, Key::ArrowRight);
     assert_eq!(focused(&window).as_deref(), Some("Grand"));
     assert!(chosen(&window, "Grand"));
@@ -973,8 +1000,13 @@ fn le_clavier_suffit() {
         key(&mut window, Key::ArrowLeft);
     }
     assert_eq!(focused(&window).as_deref(), Some("Général"));
-    // Le nom, la description, le statut, la criticité, la taille.
-    for _ in 0..5 {
+    unfold_size(&mut window, "Normal");
+    window
+        .get_by_role_and_label(Role::Button, "Criticité : Non précisée")
+        .focus();
+    window.run();
+    // « Ajouter » un câble, le câble et son nom, « Ajouter » une relation, le titre de la taille, puis elle.
+    for _ in 0..6 {
         key(&mut window, Key::Tab);
     }
     assert!(
@@ -1009,6 +1041,7 @@ fn le_lecteur_d_ecran_a_tout_ce_qui_se_voit() {
             .query_by_role_and_label(Role::TabPanel, "Général")
             .is_some()
     );
+    unfold_size(&mut window, "Normal");
     assert!(
         window
             .query_by_role_and_label(Role::RadioGroup, "Taille sur le plan")

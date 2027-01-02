@@ -1,0 +1,194 @@
+//! L'onglet « Réseau » d'un équipement (planche 2T) : le masque et la plage sous son adresse, ce qui étonne dans sa passerelle, et les
+//! VLAN que disent ses ports.
+
+use super::{address_doubt, quoted};
+use crate::addresses::{self, Written};
+use crate::addressing::{Addressing, Subnet};
+use crate::legend::{declared, tagged};
+use crate::review::{VlanSet, voice};
+use crate::texts::count;
+use kyf_model::{Device, Document, ObjectId, PortVlans, VlanId, one_line};
+use kyf_scene::Token;
+use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, Ipv4Addr};
+
+/// Le titre des VLAN de ses ports.
+pub const PORT_VLANS: &str = "VLAN de ses ports";
+/// Ce qui s'y lit quand il n'y en a pas.
+pub const NO_PORT_VLAN: &str = "Aucun VLAN.";
+/// Combien se montrent d'abord.
+pub const MOST_PORT_VLANS: usize = 24;
+
+/// Sous une adresse : son masque en toutes lettres, et la plage déclarée où elle tombe. Le milieu est le masque. `None` : elle ne se lit
+/// pas, ou rien n'est à en dire. Une adresse tapée se lit aussi.
+pub fn mask_note(address: &str, addressing: Option<&Addressing>) -> Option<[String; 3]> {
+    let Written { address, prefix } = addresses::read(&one_line(address)).ok()?;
+    let range = addressing.and_then(|own| {
+        let vlan = own.ranges.get(own.range_of(address)?)?.vlan.as_ref()?;
+        Some(match &vlan.name {
+            Some(name) => format!("dans {}, VLAN {}.", quoted(name), vlan.number),
+            None => format!("dans le VLAN {}.", vlan.number),
+        })
+    });
+    let mask = prefix.map(|prefix| match address {
+        IpAddr::V4(_) => {
+            let bits = u32::MAX.checked_shl(32 - prefix.min(32)).unwrap_or(0);
+            ("Masque ", Ipv4Addr::from_bits(bits).to_string(), "")
+        }
+        IpAddr::V6(_) => ("", prefix.to_string(), " bits de réseau"),
+    });
+    match (mask, range) {
+        (None, None) => None,
+        (None, Some(range)) => Some([capital(&range), String::new(), String::new()]),
+        (Some((before, mask, after)), None) => Some([before.to_owned(), mask, format!("{after}.")]),
+        (Some((before, mask, after)), Some(range)) => {
+            Some([before.to_owned(), mask, format!("{after} · {range}")])
+        }
+    }
+}
+
+fn capital(text: &str) -> String {
+    let mut signs = text.chars();
+    let first = signs.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(signs).collect()
+}
+
+/// Ce qui étonne dans une passerelle : elle ne se lit pas, ou n'est dans aucun des sous-réseaux de l'équipement. Ce n'est jamais un
+/// refus. Sans masque écrit nulle part, on ne sait pas.
+pub fn gateway_doubt(device: &Device, text: &str) -> Option<String> {
+    let line = one_line(text);
+    let parts = line
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    let own = std::iter::once(&device.address).chain(device.interfaces.iter().map(|port| &port.address));
+    let own = own.flatten().filter_map(|text| addresses::read(text).ok());
+    let own = own.filter_map(|one| {
+        // `/32` et `/128` ne disent que l'équipement lui-même.
+        let most = if one.address.is_ipv4() { 32 } else { 128 };
+        Subnet::of(one.address, one.prefix.filter(|prefix| *prefix < most)?)
+    });
+    let own: Vec<Subnet> = own.collect();
+    parts.into_iter().find_map(|part| {
+        let Ok(Written { address, .. }) = addresses::read(part) else {
+            return address_doubt(part);
+        };
+        // Une passerelle en `fe80::` est sur le lien, quel que soit le sous-réseau.
+        if matches!(address, IpAddr::V6(own) if own.is_unicast_link_local()) {
+            return None;
+        }
+        let mut same = own.iter().filter(|one| one.is_six() == address.is_ipv6());
+        let first = same.clone().next()?;
+        let is_in = same.any(|one| one.has(address));
+        (!is_in).then(|| format!("{address} n'est pas dans {first}."))
+    })
+}
+
+/// Un VLAN que disent des ports de l'équipement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortVlan {
+    /// Son numéro.
+    pub number: VlanId,
+    /// Son nom, peut-être vide. `None` : le schéma ne le déclare pas.
+    pub name: Option<String>,
+    /// La teinte de sa couleur.
+    pub shade: Option<Token>,
+    /// Le premier de ses ports.
+    pub first: ObjectId,
+    /// Combien de ports le portent.
+    pub ports: usize,
+}
+
+impl PortVlan {
+    /// Ce qui suit le numéro.
+    pub fn shown_name(&self) -> &str {
+        self.name.as_deref().unwrap_or_default()
+    }
+
+    /// « VLAN 10, Bureaux, 12 ports ».
+    pub fn spoken(&self) -> String {
+        let name = match self.name.as_deref() {
+            None => ", pas déclaré".to_owned(),
+            Some("") => String::new(),
+            Some(name) => format!(", {name}"),
+        };
+        format!("VLAN {}{name}, {}", self.number, ports(self.ports))
+    }
+}
+
+/// Les VLAN des ports d'un équipement : ils se déduisent d'eux, et ne peuvent pas les contredire.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PortsVlans {
+    /// Par numéro.
+    pub all: Vec<PortVlan>,
+    /// Combien de ports disent « tous », sans en nommer.
+    pub open: usize,
+}
+
+impl PortsVlans {
+    /// « Tous les VLAN passent par 2 ports. »
+    pub fn open_note(&self) -> Option<String> {
+        (self.open > 0).then(|| format!("Tous les VLAN passent par {}.", ports(self.open)))
+    }
+}
+
+/// « 1 port », « 12 ports ».
+pub(super) fn ports(number: usize) -> String {
+    let end = if number == 1 { "" } else { "s" };
+    format!("{} port{end}", count(number))
+}
+
+/// Ce que dit chaque port : l'agrégat d'abord, même sans VLAN, puis le port lui-même.
+pub(super) fn said<'a>(
+    document: &'a Document,
+    device: &'a Device,
+) -> impl Iterator<Item = (&'a ObjectId, Option<&'a PortVlans>)> {
+    let mut bundles: HashMap<&ObjectId, Option<&PortVlans>> = HashMap::new();
+    for bundle in document.aggregates().iter().filter(|one| one.device == device.id) {
+        for port in &bundle.members {
+            bundles.entry(port).or_insert(bundle.vlans.as_ref());
+        }
+    }
+    device.interfaces.iter().map(move |port| {
+        let own = bundles.get(&port.id).copied();
+        (&port.id, own.unwrap_or(port.vlans.as_ref()))
+    })
+}
+
+/// Les VLAN des ports de cet équipement.
+pub fn port_vlans(document: &Document, id: &ObjectId) -> PortsVlans {
+    let Some(device) = document.device(id) else {
+        return PortsVlans::default();
+    };
+    let declared = declared(document);
+    let mut all: BTreeMap<u16, PortVlan> = BTreeMap::new();
+    let mut open = 0;
+    for (port, vlans) in said(document, device) {
+        let Some(vlans) = vlans else { continue };
+        let mut own = tagged(vlans).map(VlanSet::new).unwrap_or_default();
+        if own.is_all() {
+            open += 1;
+            own = VlanSet::default();
+        }
+        for vlan in [vlans.untagged, voice(vlans)].into_iter().flatten() {
+            own.put(vlan);
+        }
+        for number in own.numbers().filter_map(VlanId::new) {
+            let known = all.entry(number.number()).or_insert_with(|| {
+                let known = declared.get(&number);
+                PortVlan {
+                    number,
+                    name: known.map(|vlan| one_line(&vlan.name)),
+                    shade: known.and_then(|vlan| vlan.color).map(super::shade),
+                    first: port.clone(),
+                    ports: 0,
+                }
+            });
+            known.ports += 1;
+        }
+    }
+    PortsVlans {
+        all: all.into_values().collect(),
+        open,
+    }
+}

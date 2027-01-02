@@ -22,6 +22,7 @@ mod pages;
 pub(super) mod reader;
 mod relations;
 mod together;
+mod typed;
 mod witness;
 
 const NOTHING: Hidden = Hidden {

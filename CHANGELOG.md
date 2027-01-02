@@ -165,6 +165,10 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Une adresse écrite quelque part, même mal, n'est jamais dite libre : dans un nom, une description, une note, une zone ou une relation, elle est « À vérifier ».
 - L'adressage se copie, ou s'exporte en tableau, masqué si on le demande. Le tableau dit les zones, les notes et les relations qu'il n'a pas.
 - Le tiroir de droite est plus large et plus aéré, et son en-tête en dit plus : le cadre de l'image montre le statut, un nom long passe à la ligne et se change sur place, d'un clic ou par F2, l'adresse se copie sans son masque, et « ··· » centre l'équipement sur la vue.
+- « Général » montre les câbles d'un équipement, à part de ses relations : un clic sur un nom choisit l'équipement d'en face, et « Ajouter » en tire un de plus. La taille sur le plan se replie en bas.
+- « Réseau » écrit le masque en toutes lettres et la plage de l'adresse, et reçoit la passerelle et les serveurs DNS. Une passerelle hors du sous-réseau se signale, sans rien bloquer.
+- « Réseau » montre aussi les VLAN des ports. « Ajouter » en donne un à une suite de ports, en accès ou tagué : ce que cela change se lit avant, et un seul Ctrl+Z le reprend.
+- « Inventaire » commence par l'emplacement et finit par des notes techniques. Passerelle, serveurs DNS et notes se masquent à l'export, ou se signalent.
 
 ### Retiré
 

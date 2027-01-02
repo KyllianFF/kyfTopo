@@ -1,12 +1,13 @@
 //! Les pièces du tiroir : un libellé, un choix court, une phrase sous un champ.
 
-use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
+use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong, written as letters};
 use crate::widgets::{Glyph, SMALL_HEIGHT, bound_to, clip_node, focus_ring, written};
 use eframe::egui::{
     self, Color32, CornerRadius, EventFilter, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, TextFormat, Ui, UiBuilder, WidgetInfo, accesskit::Role, pos2, text::LayoutJob, vec2,
 };
 use kyf_app::model::ObjectId;
+use kyf_scene::font::Face;
 
 /// Le dessin devant une phrase, et ce qu'il prend avant elle.
 const SIGN: (f32, f32) = (14.0, 20.0);
@@ -23,6 +24,8 @@ pub enum Tone {
     Warning,
     /// Bon à savoir.
     Plain,
+    /// La même chose, avec son milieu en chasse fixe. Elle suit ce qui se tape.
+    Digits,
     /// Rien ne se change.
     Locked,
     /// Cela va.
@@ -57,7 +60,7 @@ impl Note {
         let (color, sign) = match self.tone {
             Tone::Alert => (palette.alert, Some(Glyph::Warning)),
             Tone::Warning => (palette.warning, Some(Glyph::Warning)),
-            Tone::Plain => (palette.second, None),
+            Tone::Plain | Tone::Digits => (palette.second, None),
             Tone::Agreed => (palette.second, Some(Glyph::Check)),
             Tone::Locked => (palette.ink, Some(Glyph::Lock)),
         };
@@ -69,9 +72,14 @@ impl Note {
         job.append(before, 0.0, plain.clone());
         // Sans rien où mener, le milieu est seulement en gras.
         let line = if self.to.is_some() { 1.0 } else { 0.0 };
+        let font = if self.tone == Tone::Digits {
+            letters(Face::Mono, SMALL)
+        } else {
+            strong(SMALL)
+        };
         let underlined = TextFormat {
             underline: Stroke::new(line, color),
-            ..TextFormat::simple(strong(SMALL), color)
+            ..TextFormat::simple(font, color)
         };
         job.append(link, 0.0, underlined);
         job.append(after, 0.0, plain);

@@ -462,9 +462,14 @@ impl Properties {
         self.entry(ui, see, row, Vec::new(), asks);
         ui.add_space(ROWS);
         self.noted(ui, see, device, asks);
+        self.wires(ui, see, device, asks);
+        self.relations(ui, see, device, asks);
         super::cable::section(ui, see.palette);
-        label(ui, see.palette, details::SIZE);
-        ui.add_space(UNDER_LABEL);
+        let now = details::SIZES.iter().find(|(size, _)| *size == own.size);
+        let now = now.map_or("", |(_, name)| *name);
+        if !self.sizes(ui, see.palette, now) {
+            return;
+        }
         let chosen = details::SIZES.iter().position(|(size, _)| *size == own.size);
         let parts = details::SIZES.map(|(_, name)| name);
         let is_ready = see.session.changes();
@@ -472,7 +477,6 @@ impl Properties {
         let asked = choice(ui, see.palette, what, &parts, chosen, is_ready, &mut self.own);
         let asked = asked.and_then(|rank| details::SIZES.get(rank));
         asks.extend(asked.map(|(size, _)| Ask::Size(*size)));
-        self.relations(ui, see, device, asks);
     }
 
     /// Un champ, son libellé et ses phrases.
@@ -569,7 +573,7 @@ impl Properties {
         all.extend(
             notes
                 .into_iter()
-                .filter(|note| !is_typing || note.tone == Tone::Plain),
+                .filter(|note| !is_typing || matches!(note.tone, Tone::Plain | Tone::Digits)),
         );
         let all = self.steady(ui, &row.field, all);
         (response, all)

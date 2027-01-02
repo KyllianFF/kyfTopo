@@ -156,3 +156,46 @@ fn les_vlan_d_un_port_en_agregat_se_reglent_sur_l_agregat() {
     let off = done(&start, &set_ports("a", "p1", PortSetting::Disabled(true)));
     assert_eq!(off.aggregates(), start.aggregates());
 }
+
+/// Un VLAN tagué de plus garde tout le reste, même l'écriture d'une liste ; et il ne s'écrit pas deux fois.
+#[test]
+fn un_vlan_tague_s_ajoute_sans_rien_retirer() {
+    let start = office();
+    let own = |document: &kyf_model::Document| port(document, "b", "p1").vlans.clone().unwrap();
+    let also = |number| vlans("p1", VlanSetting::AlsoTagged(vlan(number).unwrap()));
+    let access = done(&start, &vlans("p1", VlanSetting::Access(vlan(10))));
+    let tagged = done(&access, &also(99));
+    assert_eq!(own(&tagged).mode, PortMode::Trunk);
+    assert_eq!(
+        (own(&tagged).untagged, own(&tagged).tagged),
+        (vlan(10), list("99"))
+    );
+    // Non tagué, il y passe déjà.
+    idle(&tagged, &also(10));
+    let some = done(&start, &vlans("p1", VlanSetting::Tagged(list("10-20,30,40"))));
+    idle(&some, &also(15));
+    let more = done(&some, &also(25));
+    assert_eq!(own(&more).tagged.unwrap().to_string(), "10-20,25,30,40");
+    assert_eq!(
+        own(&done(&some, &also(4094))).tagged.unwrap().to_string(),
+        "10-20,30,40,4094"
+    );
+    // Un port en accès garde sa liste : elle compte de nouveau, et le VLAN déjà dedans suffit.
+    let back = done(&some, &vlans("p1", VlanSetting::Access(vlan(7))));
+    let again = own(&done(&back, &also(30)));
+    assert_eq!((again.mode, again.untagged), (PortMode::Trunk, vlan(7)));
+    assert_eq!(again.tagged.unwrap().to_string(), "10-20,30,40");
+}
+
+/// Une liste pleine le reste : rien ne s'en efface pour faire de la place.
+#[test]
+fn une_liste_pleine_ne_perd_rien() {
+    let full: Vec<String> = (1..=kyf_model::MAX_VLAN_RANGES)
+        .map(|rank| (rank * 2).to_string())
+        .collect();
+    let start = done(
+        &office(),
+        &vlans("p1", VlanSetting::Tagged(list(&full.join(",")))),
+    );
+    idle(&start, &vlans("p1", VlanSetting::AlsoTagged(vlan(4001).unwrap())));
+}

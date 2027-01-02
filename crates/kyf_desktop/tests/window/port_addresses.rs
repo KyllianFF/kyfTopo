@@ -735,11 +735,18 @@ fn la_colonne_des_noms_prend_la_place_qu_il_y_a() {
     long_names(&mut window);
     let name = "GigabitEthernet1/0/2";
     assert!(drawn(&window).contains(&name.to_owned()), "{:?}", drawn(&window));
+    // Les VLAN des ports sont au-dessus : la rangée peut être plus bas que le bord.
+    window.get_by_label(&field(name)).focus();
+    window.run();
+    settle(&mut window);
     let wide_row = window.get_by_label(&field(name)).rect();
     assert!(wide_row.width() >= 160.0, "{wide_row:?}");
     let mut short = sized([470.0, 540.0], Sample::Siege);
     give(&mut short, "SW-Core", "1/3", "10.0.253.1/30");
     network(&mut short, "SW-Core");
+    short.get_by_label(&field("1/3")).focus();
+    short.run();
+    settle(&mut short);
     let short_row = short.get_by_label(&field("1/3")).rect();
     assert!(short_row.left() < wide_row.left() && short_row.width() > wide_row.width());
 }
@@ -751,10 +758,11 @@ fn la_liste_se_reduit_sans_bouger_le_filtre() {
     for (size, rows, is_below) in [
         ([470.0, 540.0], 3, false),
         ([620.0, 540.0], 3, false),
-        ([620.0, 540.0], 0, true),
+        ([620.0, 540.0], 0, false),
         // Le doublon de 1/6 propose aussi la prochaine libre : le bouton est plus bas.
         ([900.0, 700.0], 3, false),
-        ([1280.0, 800.0], 3, true),
+        ([1280.0, 800.0], 0, true),
+        ([1280.0, 1100.0], 3, true),
     ] {
         let mut window = sized(size, Sample::Siege);
         network(&mut window, "SW-Core");

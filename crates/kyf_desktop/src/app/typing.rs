@@ -273,7 +273,9 @@ impl App {
                 Ask::Addressing => self.open_addressing(ui),
                 Ask::Give(device, port, offer) => self.give_address(&device, port, &offer, ui.ctx()),
                 Ask::Relate(command) => self.relate(&command, ui.ctx()),
+                Ask::Grant(command, said) => self.grant_vlan(&command, said, ui.ctx()),
                 Ask::Choose { relation, by_key } => self.choose_relation(ui, relation, by_key, bars),
+                Ask::Cable { cable, by_key } => self.choose_cable(ui, cable, by_key, bars),
                 Ask::Review { by_key } => self.back_to_review(ui, by_key),
                 Ask::Go(id) => {
                     self.keep_field(ui.ctx());
@@ -328,6 +330,21 @@ impl App {
             let name = name(self.session(), device, &port).unwrap_or_default();
             self.properties.tell(work, details::port_added(&name));
             self.properties.welcome(port);
+        }
+    }
+
+    /// Donne un VLAN à des ports depuis l'onglet Réseau. Refusé, le formulaire garde ce qui y est écrit.
+    fn grant_vlan(&mut self, command: &Command, said: String, ctx: &Context) {
+        self.keep_field(ctx);
+        let Some(work) = self.open.shown() else { return };
+        match self.session_mut().play(command) {
+            Ok(report) => {
+                self.properties.fold_grant();
+                if report.is_some() {
+                    self.properties.tell(work, said);
+                }
+            }
+            Err(refused) => self.refuse(&refused, ctx),
         }
     }
 

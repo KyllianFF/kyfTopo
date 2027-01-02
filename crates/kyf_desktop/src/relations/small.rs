@@ -2,7 +2,7 @@
 
 use super::{KIND, TURN, UNKNOWN, kinds};
 use crate::cables::walk;
-use crate::properties::related::{ROW, Rows, rows};
+use crate::properties::related::{Picked, ROW, Rows, rows};
 use crate::theme::{Palette, TEXT, regular, shadow, strong};
 use crate::widgets::{
     Button, Field, GAP, Glyph, HEIGHT, ISLAND_PAD, Look, bound, enter_field, panel_frame, scroll_edge,
@@ -372,7 +372,9 @@ impl RelationBar {
                         rows(ui, palette, "petite liste", held, (&mut self.row, &mut self.own))
                     });
                     scroll_edge(ui, palette, &shown);
-                    changes.extend(shown.inner.map(|(id, by_key)| Change::Only(id, by_key)));
+                    if let Some(Picked::Relation(id, by_key)) = shown.inner {
+                        changes.push(Change::Only(id, by_key));
+                    }
                 });
                 bound(ui);
             });

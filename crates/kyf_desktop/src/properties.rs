@@ -8,6 +8,7 @@ pub mod all;
 mod bundles;
 mod cable;
 mod front;
+mod grant;
 mod head;
 mod inventory;
 pub mod panel;
@@ -20,6 +21,7 @@ mod spare;
 mod union;
 pub mod vlans;
 mod voice;
+mod wires;
 
 pub use cable::Deed;
 
@@ -210,9 +212,16 @@ pub enum Ask {
     Give(ObjectId, Option<ObjectId>, Offer),
     /// Noter cette relation, ajoutée depuis l'équipement.
     Relate(Command),
+    /// Donner un VLAN à des ports, et ce qu'il faut en dire une fois fait.
+    Grant(Command, String),
     /// Ne choisir que cette relation. `by_key` : le clavier va à elle dans le tiroir.
     Choose {
         relation: ObjectId,
+        by_key: bool,
+    },
+    /// Ne choisir que ce câble, de la même façon.
+    Cable {
+        cable: ObjectId,
         by_key: bool,
     },
     /// Revenir à la revue.
@@ -339,6 +348,8 @@ pub struct Properties {
     inventory: inventory::Inventory,
     links: cable::Links,
     related: related::Related,
+    wired: wires::Wired,
+    granted: grant::Granted,
     picture: Option<(String, Drawings)>,
     /// On y est venu d'un point de la revue, pour ce que l'on montre : « Revue » y revient.
     from_review: bool,
@@ -373,6 +384,7 @@ impl Properties {
             || self.ports.is_naming()
             || self.links.is_naming()
             || self.related.is_typing()
+            || self.granted.is_typing()
     }
 
     /// Vrai si le clavier est dans un champ où rien n'est tapé : Ctrl+Z est alors pour le schéma.
@@ -382,6 +394,7 @@ impl Properties {
             || self.ports.rests(ctx)
             || self.links.rests(ctx)
             || self.related.rests(ctx)
+            || self.granted.rests(ctx)
     }
 
     /// Vrai si le dernier champ quitté avait changé, que cela se soit écrit ou non.
@@ -414,7 +427,7 @@ impl Properties {
     pub fn close(&mut self) {
         (self.is_open, self.is_refused, self.waits) = (false, true, false);
         (self.active, self.enters, self.from_review) = (None, None, false);
-        (self.ports.form, self.related.form) = (None, None);
+        (self.ports.form, self.related.form, self.granted.form) = (None, None, None);
         self.heading.is_open = false;
         self.links.close();
     }
@@ -429,6 +442,7 @@ impl Properties {
     pub fn give_up_form(&mut self) -> bool {
         self.links.give_up()
             || self.give_up_relation()
+            || self.give_up_grant()
             || self.ports.form.take_if(|form| form.is_named()).is_some()
     }
 
@@ -526,7 +540,7 @@ impl Properties {
             return true;
         }
         let Some(active) = self.active.take_if(|active| !active.is_intact()) else {
-            if self.fold_union() || self.fold_relation() {
+            if self.fold_union() || self.fold_relation() || self.fold_grant() {
                 return true;
             }
             let back = (self.tab == Tab::Ports).then(|| self.ports.escape()).flatten();
@@ -677,6 +691,12 @@ impl Properties {
             (self.links.form, self.related.form) = (None, None);
             self.heading.is_open = false;
         }
+        // Aller aux VLAN du schéma met le tiroir de côté : ce que l'on donnait attend son retour.
+        let (is_open, target) = (self.is_open, self.target.as_ref());
+        self.granted.form.take_if(|form| {
+            let is_there = target.is_some_and(|own| form.is_for(own.work, own.only()));
+            !is_open || !is_there
+        });
         let is_gone = |work: Work, objects: &[ObjectId]| {
             let own = self.target.as_ref().filter(|_| is_shown);
             own.is_none_or(|own| own.work != work || own.written() != objects)

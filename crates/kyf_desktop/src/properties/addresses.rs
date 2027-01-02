@@ -3,7 +3,7 @@
 //! Seuls les ports qui ont une adresse ont une rangée. Celle d'un port qui n'en a pas ne dure que tant qu'elle a le clavier : quittée
 //! vide, elle s'en va sans laisser de pas à annuler.
 
-use super::panel::{Row, See};
+use super::panel::{ROWS, Row, See};
 use super::pieces::{Note, Tone};
 use super::{Ask, Enter, Entry, Properties, entry_id};
 use crate::bar::menu_frame;
@@ -57,6 +57,8 @@ pub(super) struct Network {
     laid: Option<Laid>,
     doubts: Option<Doubts>,
     list: Option<List>,
+    /// Ce qui se lit sous l'adresse de gestion, et pour quel texte.
+    mask: Option<((Work, ObjectId, String), Option<Note>)>,
 }
 
 impl Network {
@@ -107,10 +109,12 @@ impl Properties {
         asks: &mut Vec<Ask>,
     ) {
         self.doubt(see, device, own);
+        self.number(see, device);
         // Comme les noms : un signe caché du fichier y retournerait le texte.
         let address = one_line(own.address.unwrap_or_default());
         let (ports, under) = self.lay(ui, see, (device, own));
         let mut notes = self.doubts_of(&Entry::Address);
+        notes.splice(0..0, self.mask(see, device, &address));
         notes.extend(own.address_note.clone().map(|note| Note::new(Tone::Plain, note)));
         let row = Row {
             device,
@@ -126,8 +130,23 @@ impl Properties {
         };
         let top = ui.cursor().top();
         self.entry(ui, see, row, notes, asks);
+        // Un signe vient de s'y taper : le masque le suit à l'image d'après, sans attendre un geste.
+        let now = self.typed_in(&Entry::Address).unwrap_or(&address);
+        if self
+            .network
+            .mask
+            .as_ref()
+            .is_some_and(|((.., typed), _)| typed != now)
+        {
+            ui.ctx().request_repaint();
+        }
         self.addressing_link(ui, see.palette, top, asks);
         self.spare(ui, see, (device, None), asks);
+        ui.add_space(ROWS);
+        self.reach(ui, see, device, asks);
+        if let Some(own) = see.session.document().device(device) {
+            self.vlans_of_ports(ui, see, own, asks);
+        }
 
         super::cable::section(ui, see.palette);
         title(ui, see.palette, details::PORT_ADDRESSES);
@@ -169,6 +188,25 @@ impl Properties {
         } else {
             self.network.list = None;
         }
+    }
+
+    /// Le masque de l'adresse de gestion et sa plage, tels qu'on les tape. La plage reste celle d'avant tant que l'adressage se relit.
+    fn mask(&mut self, see: &See<'_>, device: &ObjectId, address: &str) -> Option<Note> {
+        let typed = self.typed_in(&Entry::Address).unwrap_or(address).to_owned();
+        let key = (see.work, device.clone(), typed);
+        let known = self.spares.addressing();
+        if known.is_none()
+            && let Some((_, note)) = self.network.mask.as_ref().filter(|(own, _)| *own == key)
+        {
+            return note.clone();
+        }
+        let note = details::mask_note(&key.2, known).map(|parts| Note {
+            tone: Tone::Digits,
+            parts,
+            to: None,
+        });
+        self.network.mask = Some((key, note.clone()));
+        note
     }
 
     /// Les rangées à poser, et la phrase sous elles.

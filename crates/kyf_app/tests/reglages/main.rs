@@ -6,6 +6,7 @@ mod content;
 mod files;
 mod front;
 mod inventory;
+mod network;
 mod port_list;
 mod typed;
 
