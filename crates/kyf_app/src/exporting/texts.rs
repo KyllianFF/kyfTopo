@@ -7,7 +7,7 @@ use super::{Done, Format, MAX_SIDE, Unmade, Unwritten};
 use crate::file_texts::{self, Asked, Button, Phrase};
 use crate::files::{Failure, shown_name};
 use crate::texts::{Notice, count};
-use kyf_exchange::to_drawio::{Loss, Place, Report, WriteError};
+use kyf_exchange::to_drawio::{Loss, Place};
 use kyf_model::VlanId;
 use kyf_storage::Cause;
 use std::collections::BTreeSet;
@@ -22,7 +22,7 @@ pub const PREVIEW: &str = "Aperçu";
 /// Au-dessus des valeurs que l'on peut masquer. Un fichier de kyfTopo a aussi ce que son plan ne montre pas.
 pub fn shows(format: Format) -> &'static str {
     match format {
-        Format::Kyftopo => "Ce fichier contient",
+        Format::Kyftopo | Format::KyfRev => "Ce fichier contient",
         _ => "Ce fichier montre",
     }
 }
@@ -54,6 +54,15 @@ pub fn following(vlan: VlanId) -> String {
 
 /// Au-dessus de l'image, quand le plan n'y tient pas.
 pub const PART: &str = "Une partie du plan, à faire glisser";
+/// À droite de « Aperçu » : la page qu'il montre, son rang à partir de 0 puis combien sortent, et vrai si elle n'y tient pas.
+pub fn shown_page(page: Option<(usize, usize)>, is_part: bool) -> String {
+    let Some((rank, count)) = page else {
+        return if is_part { PART.to_owned() } else { String::new() };
+    };
+    let slides = if is_part { ", à faire glisser" } else { "" };
+    format!("Page {} sur {}{slides}", rank + 1, self::count(count))
+}
+
 /// Quand rien ne se masque.
 pub const NOTHING: &str = "Ni adresse, ni nom d'équipement.";
 /// Dans un dessin d'un autre programme, quand des objets ont des détails.
@@ -70,12 +79,13 @@ pub const CITED: usize = 3;
 const QUOTED: usize = 40;
 
 /// Un format de la liste : son nom, ce qu'il permet, et lequel c'est.
-pub const FORMATS: [(&str, &str, Format); 7] = [
+pub const FORMATS: [(&str, &str, Format); 8] = [
     (
         "kyfTopo (.kyftopo)",
         "Tout, pour le rouvrir ici.",
         Format::Kyftopo,
     ),
+    ("kyfRev (.json)", "Pour le rouvrir dans kyfRev.", Format::KyfRev),
     ("draw.io", "À retoucher dans draw.io.", Format::DrawIo),
     (
         "Visio (.vsdx)",
@@ -105,6 +115,7 @@ pub fn short(format: Format) -> Option<&'static str> {
 pub fn change(format: Format) -> &'static str {
     match format {
         Format::Kyftopo => "Dans ce fichier\u{a0}:",
+        Format::KyfRev => "Dans kyfRev, ceci change\u{a0}:",
         Format::DrawIo => "Dans draw.io, ceci change\u{a0}:",
         Format::Visio => "Dans Visio, ceci change\u{a0}:",
         Format::Svg | Format::Png => "Dans cette image\u{a0}:",
@@ -119,7 +130,7 @@ pub fn subject(name: &str) -> String {
 }
 
 /// Le singulier pour un seul, sinon le pluriel, après leur nombre.
-fn many(number: usize, one: &str, several: &str) -> String {
+pub(super) fn many(number: usize, one: &str, several: &str) -> String {
     let words = if number < 2 { one } else { several };
     format!("{} {words}", count(number))
 }
@@ -310,17 +321,29 @@ pub(super) fn stays_printed([has_pages, has_title, has_author]: [bool; 3], told:
     format!("{start}\u{a0}: {}.", listed(&all, names.len() < 2))
 }
 
+/// Dans un fichier que l'on rouvre, quand des valeurs y sont masquées.
+pub(super) const REPLACED: &str =
+    "les valeurs masquées sont remplacées pour de bon\u{a0}: le rouvrir ne les rend pas";
+
 /// Ce qu'il faut savoir d'un fichier de kyfTopo. `hides` : il a des adresses que son plan ne montre pas.
-/// `has_images` : ses notes ont des images.
-pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool, has_images: bool) -> Vec<String> {
+/// `has_images` : ses notes ont des images. `pages` : combien il en a.
+pub(super) fn kept(
+    is_masked: bool,
+    has_more: bool,
+    hides: bool,
+    has_images: bool,
+    pages: usize,
+) -> Vec<String> {
     let mut all = Vec::new();
+    // En premier : plus bas, la ligne pourrait se replier.
+    if pages > 1 {
+        all.push(EVERY_PAGE.to_owned());
+    }
     if hides {
         all.push(HIDDEN.to_owned());
     }
     if is_masked {
-        all.push(
-            "les valeurs masquées sont remplacées pour de bon\u{a0}: le rouvrir ne les rend pas".to_owned(),
-        );
+        all.push(REPLACED.to_owned());
         if has_more {
             all.push("ce qu'une version plus récente de kyfTopo y a ajouté n'est pas repris".to_owned());
         }
@@ -334,52 +357,37 @@ pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool, has_images: boo
     all
 }
 
-/// Ce qu'un dessin ou une image prend d'un schéma de plusieurs pages.
+/// Ce qu'une image prend d'un schéma de plusieurs pages.
 pub(super) fn one_page(name: &str) -> String {
     format!("seule la page «\u{a0}{name}\u{a0}» est reprise")
 }
 
-/// Les renvois d'une page : un dessin ne les a pas.
-pub(super) fn no_exits(number: usize) -> Option<String> {
-    let one = "renvoi vers une autre page n'y est pas";
-    let several = "renvois vers d'autres pages n'y sont pas";
-    (number > 0).then(|| many(number, one, several))
+/// Les ports et leurs VLAN, dans un dessin.
+pub(super) const AS_TEXT: &str = "les réglages de port et de VLAN deviennent du texte";
+/// Ce qu'un dessin a de plus que le plan.
+pub(super) const WITH_LEGEND: &str = "une légende des VLAN s'ajoute sous le plan";
+/// Le fichier de kyfTopo ou pour kyfRev d'un schéma de plusieurs pages : il ne s'en laisse aucune.
+pub const EVERY_PAGE: &str = "toutes les pages y sont";
+
+/// Ce que les étiquettes ne disent pas, et qui manque donc à un dessin.
+pub(super) fn off(names: &[&str]) -> String {
+    format!(
+        "ce que les étiquettes du plan ne disent pas n'y est pas ({})",
+        names.join(", ")
+    )
 }
 
-/// Ce qui change dans un dessin, d'après ce qui l'a écrit.
-pub(super) fn changes(report: &Report) -> Vec<String> {
-    let mut all = Vec::new();
-    let shown = &report.shown;
-    if shown.ports + shown.port_vlans > 0 {
-        all.push("les réglages de port et de VLAN deviennent du texte".to_owned());
-    }
-    let off = [
-        (Loss::AddressOff, "adresses"),
-        (Loss::PortOff, "ports"),
-        (Loss::VlanOff, "VLAN"),
-        (Loss::ModeOff, "modes"),
-        (Loss::SpeedOff, "débits"),
-    ];
-    let off: Vec<&str> = off
-        .iter()
-        .filter(|(loss, _)| report.count(*loss) > 0)
-        .map(|(_, name)| *name)
-        .collect();
-    if !off.is_empty() {
-        all.push(format!(
-            "ce que les étiquettes du plan ne disent pas n'y est pas ({})",
-            off.join(", ")
-        ));
-    }
-    let own = report
-        .losses()
-        .iter()
-        .filter_map(|(loss, number)| said(*loss, *number));
-    all.extend(own);
-    if shown.vlans > 0 {
-        all.push("une légende des VLAN s'ajoute sous le plan".to_owned());
-    }
-    all
+/// Les renvois qui nomment une page que ce fichier n'a pas, avec son équipement. `is_picture` : l'image n'a pas de case à cocher.
+pub(super) fn named_apart(number: usize, is_picture: bool) -> Option<String> {
+    let (one, several) = if is_picture {
+        ("renvoi nomme une autre page", "renvois nomment d'autres pages")
+    } else {
+        (
+            "renvoi nomme une page non cochée",
+            "renvois nomment des pages non cochées",
+        )
+    };
+    (number > 0).then(|| many(number, one, several))
 }
 
 /// Les agrégats dont la négociation vient d'une version plus récente : un dessin ne la porte pas.
@@ -401,7 +409,11 @@ pub(super) fn pictured(
     waiting: usize,
     cut: usize,
 ) -> Vec<String> {
-    let mut all = Vec::new();
+    // Ce que l'image n'a pas passe avant ce qu'elle est.
+    let mut all = lacking(waiting, cut);
+    if !is_readable {
+        all.push("à cette taille, les noms ne se liront pas\u{a0}: l'image SVG reste nette".to_owned());
+    }
     match pixels {
         Some(((width, height), is_reduced)) => {
             let size = format!("{} × {} pixels", count(width as usize), count(height as usize));
@@ -416,10 +428,6 @@ pub(super) fn pictured(
         }
         None => all.push("les textes se cherchent et se copient".to_owned()),
     }
-    if !is_readable {
-        all.push("à cette taille, les noms ne se liront pas\u{a0}: l'image SVG reste nette".to_owned());
-    }
-    all.extend(lacking(waiting, cut));
     all
 }
 
@@ -443,11 +451,13 @@ pub(super) fn lacking(waiting: usize, cut: usize) -> Vec<String> {
     all
 }
 
-fn said(loss: Loss, number: usize) -> Option<String> {
+pub(super) fn said(loss: Loss, number: usize) -> Option<String> {
     let all = |one: &str, several: &str| Some(many(number, one, several));
     match loss {
-        // Dits ensemble, plus haut.
+        // Dits ensemble : voir [`off`].
         Loss::AddressOff | Loss::PortOff | Loss::VlanOff | Loss::ModeOff | Loss::SpeedOff => None,
+        // Dit en premier, et seulement si des noms sortent : voir [`named_apart`].
+        Loss::DeadExit => None,
         Loss::PortAddress => all("adresse de port n'y est pas", "adresses de ports n'y sont pas"),
         Loss::SparePort => all("port sans câble n'y est pas", "ports sans câble n'y sont pas"),
         Loss::PortDetail => all(
@@ -498,6 +508,19 @@ fn said(loss: Loss, number: usize) -> Option<String> {
             "câble en tirets prend ceux de Visio, un peu différents",
             "câbles en tirets prennent ceux de Visio, un peu différents",
         ),
+        Loss::Exit => all(
+            "câble entre deux pages n'y est qu'un renvoi",
+            "câbles entre deux pages n'y sont que des renvois",
+        ),
+        Loss::SharedDevice => all(
+            "équipement est sur plusieurs pages\u{a0}: réimporté, il y en aura un par page",
+            "équipements sont sur plusieurs pages\u{a0}: réimportés, il y en aura un par page",
+        ),
+        Loss::TitleOff => Some("le titre du schéma n'y est pas\u{a0}: chaque page porte son nom".to_owned()),
+        Loss::PageName => all(
+            "nom de page change\u{a0}: Visio les veut différents, et de 31 caractères au plus",
+            "noms de pages changent\u{a0}: Visio les veut différents, et de 31 caractères au plus",
+        ),
         Loss::Title => Some("le nom de la page est coupé à 31 caractères".to_owned()),
         Loss::Vlan => all(
             "VLAN manque à la légende\u{a0}: un autre a le même numéro",
@@ -507,7 +530,7 @@ fn said(loss: Loss, number: usize) -> Option<String> {
 }
 
 /// Ce texte, coupé s'il est trop long pour une citation.
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     if text.chars().nth(QUOTED).is_none() {
         return text.to_owned();
     }
@@ -533,6 +556,15 @@ pub fn left(all: &[Left], cited: usize) -> Vec<String> {
 /// Le bouton qui montre celles que l'on ne cite pas : « et 4 autres ».
 pub fn others(number: usize) -> String {
     format!("et {}", many(number, "autre", "autres"))
+}
+
+/// Le bouton qui montre la suite d'un avertissement replié : « Voir les 8 autres ».
+pub fn more(number: usize) -> String {
+    if number == 1 {
+        "Voir l'autre".to_owned()
+    } else {
+        format!("Voir les {} autres", count(number))
+    }
 }
 
 /// Celui qui les cache de nouveau.
@@ -608,10 +640,9 @@ fn listed(all: &[impl AsRef<str>], has_and: bool) -> String {
 /// Pourquoi rien n'est prêt.
 pub fn unmade(why: &Unmade) -> String {
     let code = match why {
-        Unmade::Write(WriteError::TooLarge) => {
-            return "Ce schéma est trop gros pour ce format.".to_owned();
-        }
+        Unmade::TooLarge(format, pages) => return too_large(*format, *pages),
         Unmade::Write(error) => error.code(),
+        Unmade::KyfRev(why) => return super::back::refused(why),
         Unmade::Format(error) => error.code(),
         Unmade::Model(error) => error.code(),
         Unmade::Empty => return "Rien à exporter\u{a0}: le schéma est vide.".to_owned(),
@@ -621,6 +652,26 @@ pub fn unmade(why: &Unmade) -> String {
         Unmade::Crash => Failure::Crash.code(),
     };
     format!("Ce schéma ne peut pas s'exporter dans ce format ({code}). Il n'a pas changé.")
+}
+
+/// Un dessin trop gros : pourquoi, et quoi faire. `pages` : combien il en aurait.
+fn too_large(format: Format, pages: usize) -> String {
+    let name = if format == Format::Visio {
+        "Visio"
+    } else {
+        "draw.io"
+    };
+    if pages > 1 {
+        return format!(
+            "Ces {} pages sont trop grosses pour un seul fichier {name}. Décochez-en une partie, exportez, puis exportez les autres dans un \
+             deuxième fichier.",
+            count(pages)
+        );
+    }
+    format!(
+        "Cette page est trop grosse pour un fichier {name}. Partagez ses équipements entre plusieurs pages, puis exportez-les en plusieurs \
+         fichiers."
+    )
 }
 
 /// Le message de la fin.
@@ -697,6 +748,11 @@ pub fn unwritten(path: &Path, why: &Unwritten) -> Asked {
     let other = [Button::Cancel, OTHER_NAME];
     match why {
         Unwritten::Exists => file_texts::replace(path),
+        Unwritten::Taken => ask(
+            not_written(),
+            "Un fichier porte déjà ce nom. L'export pour kyfRev est toujours un nouveau fichier\u{a0}: choisissez un autre nom.".to_owned(),
+            &other,
+        ),
         Unwritten::Open => ask(
             not_written(),
             format!(

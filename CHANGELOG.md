@@ -138,6 +138,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Un schéma repris de kyfRev garde les équipements présents sur plusieurs pages, les câbles d'une page à une autre, ses zones, ses notes et son inventaire. Les zones et les notes ne se voient pas encore.
 - Une page illisible n'arrête plus l'import : le compte rendu la nomme, et les autres arrivent.
 - Les relations d'un schéma de kyfRev sont comptées et restent dans son fichier d'origine.
+- Exporter plusieurs pages d'un coup vers draw.io et Visio : vous cochez les pages, et les renvois d'une page à l'autre restent des liens.
+- Exporter vers kyfRev (.json), toujours dans un nouveau fichier. Ce que kyfRev ne sait pas garder est dit avant.
 
 ### Corrigé
 

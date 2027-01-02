@@ -1,5 +1,10 @@
 //! Les cellules d'un schéma : ses câbles et leurs étiquettes, les ellipses de ses agrégats, ses équipements, et la légende.
 
+mod exits;
+
+pub use exits::{Way, only_end};
+
+use super::pages::{Book, Past, Seen};
 use super::said::SaidPorts;
 use super::{Loss, Options, Report};
 use crate::drawio::MAX_BYTES;
@@ -86,12 +91,14 @@ fn numbers(vlans: &PortVlans) -> Numbers<'_> {
 
 /// Vrai si cette étiquette de câble finit par « voix 30 ». Celles des VLAN ont un cadre, pas celles des ports : un nom n'y trompe pas.
 fn says_voice(label: &Label) -> bool {
+    label.frame.is_some() && label.lines.iter().any(|line| ends_with_voice(line.text()))
+}
+
+/// Vrai si ce texte de VLAN finit par « voix 30 ».
+fn ends_with_voice(text: &str) -> bool {
     let is_number = |text: &str| !text.is_empty() && text.bytes().all(|sign| sign.is_ascii_digit());
-    let ends = |text: &str| {
-        text.rsplit_once("voix ")
-            .is_some_and(|(_, number)| is_number(number))
-    };
-    label.frame.is_some() && label.lines.iter().any(|line| ends(line.text()))
+    text.rsplit_once("voix ")
+        .is_some_and(|(_, number)| is_number(number))
 }
 
 /// Ce que l'étiquette d'un câble dit de ses VLAN.
@@ -154,9 +161,18 @@ pub struct Wire<'w> {
     pub route: &'w [Point],
 }
 
+/// Le trait qu'une étiquette accompagne.
+#[derive(Clone, Copy)]
+pub enum Owner {
+    /// Un câble, par son rang dans le document.
+    Cable(usize),
+    /// Un renvoi, par son rang sur sa page.
+    Exit(usize),
+}
+
 /// Une étiquette de câble.
 pub struct Tag<'w> {
-    pub link: usize,
+    pub owner: Owner,
     /// Le tracé de son câble.
     pub route: &'w [Point],
     pub place: Rect,
@@ -204,32 +220,46 @@ pub trait Ink {
     fn ring(&mut self, link: usize, ring: &Ellipse, token: Token);
     fn node(&mut self, node: &Node);
     fn entry(&mut self, entry: &Entry);
+    /// Un renvoi : son trait, puis son cadre. Toujours avant son équipement.
+    fn exit(&mut self, way: &Way);
 }
 
 /// Dessine tout le plan. Aucune date, aucun auteur, aucun identifiant du schéma : un identifiant peut venir d'un nom.
-/// `None` si le fichier est trop gros.
+/// `None` si le fichier est trop gros. `past` : ce que les pages d'avant ont déjà dit. `book` : les pages du fichier ; sans elles, les
+/// renvois ne s'écrivent pas.
 pub fn draw<I: Ink>(
     document: &Document,
     layout: &Layout,
     drawing: &Drawing,
     options: &Options,
     ink: I,
-) -> Option<(I, Report)> {
+    (past, book): (Past, Option<&Book>),
+) -> Option<(I, Past)> {
     let mut writer = Writer {
         document,
         options,
         view: view(),
         ink,
-        report: Report::default(),
+        report: past.report,
+        seen: past.seen,
     };
     writer.cables(layout, drawing);
+    if let Some(book) = book {
+        writer.exits(drawing, book);
+    }
     writer.devices(drawing);
     if let Some(bounds) = drawing.scene.on_screen(&writer.view) {
         writer.legend(&bounds);
     } else {
-        writer.report.add(Loss::VlanOff, document.vlans().len());
+        writer.seen.unsaid_vlans = document.vlans().len();
     }
-    (!writer.is_full()).then_some((writer.ink, writer.report))
+    (!writer.is_full()).then_some((
+        writer.ink,
+        Past {
+            report: writer.report,
+            seen: writer.seen,
+        },
+    ))
 }
 
 /// Le fond d'une étiquette encadrée.
@@ -266,6 +296,7 @@ struct Writer<'a, I> {
     view: View,
     ink: I,
     report: Report,
+    seen: Seen,
 }
 
 impl<'a, I: Ink> Writer<'a, I> {
@@ -304,8 +335,11 @@ impl<'a, I: Ink> Writer<'a, I> {
                 continue;
             };
             let route = route(cable, link, first);
+            // Un câble que la page d'avant montrait déjà n'a rien à dire de plus.
+            let before = (!self.seen.links.insert(link.id.clone())).then(|| self.report.clone());
             if a == b && (link.waypoints.is_empty() || route.len() < 3) {
                 self.report.add(Loss::LoopCable, 1);
+                self.back_to(before);
                 continue;
             }
             self.report.shown.links += 1;
@@ -314,6 +348,7 @@ impl<'a, I: Ink> Writer<'a, I> {
             }
             let says_ports = [&link.a, &link.b].map(|end| names.has(rank, end));
             let data = self.cable_data(link, *said, says_speed, says_ports, &ports, &mut told);
+            self.back_to(before);
             let devices = self.document.devices();
             let ends = [a, b].map(|rank| {
                 (
@@ -352,6 +387,13 @@ impl<'a, I: Ink> Writer<'a, I> {
             self.ink.ring(link, &ring, token);
         }
         self.count_ports(&ports, &told);
+    }
+
+    /// Oublie ce qui vient de se compter, s'il l'était déjà.
+    fn back_to(&mut self, before: Option<Report>) {
+        if let Some(before) = before {
+            self.report = before;
+        }
     }
 
     /// Les étiquettes de câble qui s'écrivent, rangées par câble. Celles qui n'ont pas de place sont comptées.
@@ -500,14 +542,18 @@ impl<'a, I: Ink> Writer<'a, I> {
         let mut names = HashSet::new();
         let mut twins = 0;
         for (place, port) in ports.all.iter().enumerate() {
+            let Some(owner) = self.document.devices().get(ports.owners[place]) else {
+                continue;
+            };
+            let is_new = !self.seen.devices.contains(&owner.id);
             let is_wired = told.wired.contains(&place);
             // Son câble mène à une autre page : c'est son renvoi qui se dit.
             let leaves = port.wired_elsewhere && self.document.beyond().is_some();
             self.report
-                .add(Loss::SparePort, usize::from(!is_wired && !leaves));
+                .add(Loss::SparePort, usize::from(is_new && !is_wired && !leaves));
             self.report
-                .add(Loss::PortAddress, usize::from(port.address.is_some()));
-            if told.named.contains(&place) {
+                .add(Loss::PortAddress, usize::from(is_new && port.address.is_some()));
+            if told.named.contains(&place) && self.seen.ports.insert((owner.id.clone(), port.id.clone())) {
                 let has_detail = port.role.is_some()
                     || port.disabled
                     || !matches!(port.kind, PortKind::Copper | PortKind::Fiber)
@@ -517,7 +563,10 @@ impl<'a, I: Ink> Writer<'a, I> {
             }
         }
         self.report.add(Loss::TwinPort, twins);
-        let groups = self.document.aggregates();
+        let groups = self.document.aggregates().iter();
+        let groups: Vec<_> = groups
+            .filter(|group| self.seen.aggregates.insert(group.id.clone()))
+            .collect();
         self.report.add(Loss::Aggregate, groups.len());
         let told = groups.iter().filter(|group| group.lacp.is_some());
         self.report.add(Loss::Negotiation, told.count());
@@ -537,7 +586,7 @@ impl<'a, I: Ink> Writer<'a, I> {
         let first = label.lines.first();
         self.report.shown.voices += usize::from(says_voice(label));
         self.ink.tag(&Tag {
-            link,
+            owner: Owner::Cable(link),
             route,
             place: self.on_plan(&placed.place),
             size,
@@ -563,17 +612,26 @@ impl<'a, I: Ink> Writer<'a, I> {
                 .iter()
                 .map(|device| kyf_catalog::find_or_generic(&device.kind)),
         );
-        self.report
-            .add(Loss::PlainIcon, if has_icons { 0 } else { devices.len() });
+        let new = devices
+            .iter()
+            .filter(|device| !self.seen.devices.contains(&device.id));
+        let plain = if has_icons { 0 } else { new.count() };
+        self.report.add(Loss::PlainIcon, plain);
         for (rank, device) in devices.iter().enumerate() {
             if self.is_full() {
                 return;
             }
             let kind = kyf_catalog::find_or_generic(&device.kind);
+            let is_new = self.seen.devices.insert(device.id.clone());
+            let before = (!is_new).then(|| self.report.clone());
+            if !is_new {
+                self.seen.again.insert(device.id.clone());
+            }
             self.report
                 .add(Loss::UnknownKind, usize::from(kind.key != &*device.kind));
             self.report.add(Loss::Lock, usize::from(device.locked));
             self.device(rank, device, kind, has_icons, labels.get(&rank).copied());
+            self.back_to(before);
         }
     }
 
@@ -641,6 +699,10 @@ impl<'a, I: Ink> Writer<'a, I> {
                 token: vlan.color.map_or(Token::Text, tint),
                 data: &data,
             });
+        }
+        // Les VLAN sont les mêmes sur toutes les pages.
+        if std::mem::replace(&mut self.seen.vlans, true) {
+            return;
         }
         self.report.shown.vlans = seen.len();
         self.report.shown.numbers += seen.len();

@@ -10,7 +10,10 @@ use kyf_model::{
 use std::io::Read as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod apart;
+mod both;
 mod images;
+mod pages;
 /// Le petit lecteur de PDF des essais de `kyf_render`.
 #[path = "../../../kyf_render/src/pdf/reader.rs"]
 pub(super) mod reader;
@@ -649,9 +652,9 @@ fn sans_masque_le_fichier_est_celui_que_kyftopo_enregistre() {
     assert_eq!(made.changes[0], "rien ne se perd");
 }
 
-/// Le fichier de kyfTopo, le PDF et le tableau ont toutes les pages ; tout le reste n'a que celle que l'on regarde, et le dit.
+/// Une image n'a que la page que l'on regarde, et le dit ; tout le reste a toutes les pages.
 #[test]
-fn un_dessin_n_a_que_la_page_que_l_on_regarde() {
+fn une_image_n_a_que_la_page_que_l_on_regarde() {
     let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
     let mut session = open(pages).unwrap_or_else(|_| panic!("illisible")).session;
     for page in 0..session.document().page_count() {
@@ -671,8 +674,7 @@ fn un_dessin_n_a_que_la_page_que_l_on_regarde() {
                     "{format:?}, page {page}"
                 );
                 let says = made.changes.contains(&texts::one_page(&name));
-                let has_all = matches!(format, Format::Kyftopo | Format::Pdf | Format::Csv);
-                assert_eq!(says, !has_all, "{format:?}");
+                assert_eq!(says, format.is_picture(), "{format:?}");
                 // L'aperçu montre cette page.
                 let shown = made.session.sheet();
                 assert_eq!(shown.devices().len(), session.sheet().devices().len());
@@ -725,7 +727,7 @@ fn une_negociation_plus_recente_qui_se_perd_se_dit() {
     }
 }
 
-/// Un fichier qui se regarde seulement : ce qui manque à un dessin se dit toujours, et le fichier de kyfTopo a toutes ses pages.
+/// Un fichier qui se regarde seulement : une image dit sa page, et le fichier de kyfTopo les a toutes.
 #[test]
 fn une_page_seule_se_dit_meme_dans_un_fichier_plus_recent() {
     let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
@@ -739,7 +741,7 @@ fn une_page_seule_se_dit_meme_dans_un_fichier_plus_recent() {
         let mut opened = kyf_format::read(pages).unwrap();
         opened.access = access.clone();
         let session = crate::files::shown(pages, opened).session;
-        for format in [Format::DrawIo, Format::Svg, Format::Kyftopo] {
+        for format in [Format::DrawIo, Format::KyfRev, Format::Svg, Format::Kyftopo] {
             let subject = Subject {
                 saving: session.saving(),
                 name: "Plan".to_owned(),
@@ -747,7 +749,12 @@ fn une_page_seule_se_dit_meme_dans_un_fichier_plus_recent() {
             let made = make(&subject, wish(format, NAMES)).unwrap_or_else(|why| panic!("{why:?}"));
             let said = made.changes.contains(&texts::one_page("Vue d'ensemble"));
             let is_whole = format == Format::Kyftopo;
-            assert_eq!(said, !is_whole, "{access:?}, {format:?} : {:?}", made.changes);
+            assert_eq!(
+                said,
+                format.is_picture(),
+                "{access:?}, {format:?} : {:?}",
+                made.changes
+            );
             if is_whole {
                 assert_eq!(kyf_format::read(&made.bytes).unwrap().document.page_count(), 3);
             }
@@ -771,16 +778,20 @@ fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
         let says = |text: &str| made.changes.iter().any(|line| line.contains(text));
         let whole = made.lacks.as_ref().map_or("", |lacks| &*lacks.whole);
         let is_own = format == Format::Kyftopo;
-        let is_table = format == Format::Csv;
         let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
+        if format == Format::KyfRev {
+            // Il a les zones et les notes ; leurs dessins et les relations, non.
+            assert!(made.lacks.is_none() && !says(missing));
+            assert!(says("entre équipements n'y"), "{:?}", made.changes);
+            continue;
+        }
         assert_eq!(says(missing), is_drawing, "{format:?} : {:?}", made.changes);
         for name in ["zones", "notes du plan", "relations entre équipements"] {
             let is_told = whole.contains(name) || is_drawing;
             assert_eq!(is_told, !is_own, "{format:?} : {name}, {whole}");
         }
         assert_eq!(says("les images n'y sont pas"), is_own, "{:?}", made.changes);
-        let is_whole = is_own || is_table || format == Format::Pdf;
-        assert_eq!(says("seule la page"), !is_whole, "{:?}", made.changes);
+        assert_eq!(says("seule la page"), format.is_picture(), "{:?}", made.changes);
         if is_own {
             let again = kyf_format::read(&made.bytes).unwrap();
             let counts = |document: &Document| {
@@ -856,11 +867,11 @@ fn leaving() -> Session {
     Session::new(Document::paged("", pages, devices, links).unwrap())
 }
 
-/// Les renvois restent dans une image, sans rien dire de ce qui est masqué. Un dessin n'en a pas, et le dit.
+/// Les renvois restent dans une image et dans un dessin, sans rien dire de ce qui est masqué.
 #[test]
 fn les_renvois_se_masquent_sans_disparaitre() {
     let session = leaving();
-    let missing = "2 renvois vers d'autres pages n'y sont pas".to_owned();
+    let missing = "3 câbles entre deux pages n'y sont que des renvois".to_owned();
     for format in Format::ALL {
         for hidden in [NOTHING, NAMES, ADDRESSES, BOTH] {
             let subject = Subject {
@@ -882,7 +893,13 @@ fn les_renvois_se_masquent_sans_disparaitre() {
             }
             assert_eq!(made.names, 4, "{case} : deux sur la page, deux dans ses renvois");
             assert_eq!(made.addresses, 1, "{case}");
-            assert!(made.stays.contains("de pages"), "{case} : {:?}", made.stays);
+            // « Masquer les noms » remplace aussi celui des pages que l'image n'a pas.
+            assert_eq!(
+                made.stays.contains("de pages"),
+                !hidden.names,
+                "{case} : {:?}",
+                made.stays
+            );
             let own = made.session.sheet().beyond().map(|beyond| beyond.leads.len());
             assert_eq!(own, Some(2), "{case} : l'aperçu les a aussi");
             if format != Format::Svg {
@@ -996,7 +1013,7 @@ fn ce_que_le_plan_cache_reste_dans_le_fichier_et_se_dit() {
                 }
                 let holds = holds(&made.bytes, "10.77.12.3");
                 let is_shown = level != Level::Names;
-                let has_all = is_ours || format == Format::Csv;
+                let has_all = is_ours || matches!(format, Format::KyfRev | Format::Csv);
                 assert_eq!(
                     holds,
                     !hidden.addresses && (has_all || is_shown),
@@ -1030,7 +1047,7 @@ fn ce_qui_reste_se_dit() {
     };
     let document = Document::new("Plan", vec![device(0, "SW-Core"), device(1, "SW")], Vec::new()).unwrap();
     for format in Format::ALL {
-        let count = usize::from(format == Format::Kyftopo);
+        let count = usize::from(matches!(format, Format::Kyftopo | Format::KyfRev));
         let plain = Subject {
             saving: Session::new(document.clone()).saving(),
             name: "Plan".to_owned(),
@@ -1245,6 +1262,7 @@ impl Folder {
             open: Vec::new(),
             imported: Vec::new(),
             replaces: false,
+            is_always_new: false,
             secrecy: Secrecy::Ordinary,
             in_clear: false,
         }
@@ -1389,6 +1407,7 @@ fn export(path: PathBuf, content: &str) -> Order {
         open: Vec::new(),
         imported: Vec::new(),
         replaces: true,
+        is_always_new: false,
         secrecy: Secrecy::Ordinary,
         in_clear: false,
     }
