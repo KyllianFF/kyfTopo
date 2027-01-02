@@ -423,12 +423,15 @@ impl Properties {
     }
 
     /// Ctrl+A dans l'onglet Ports choisit ses ports, pas les équipements du plan. Dans un champ, il choisit le texte. À donner avant le plan.
-    pub fn take_all(&mut self, ctx: &Context) {
-        let Some(focused) = ctx.memory(|memory| memory.focused()) else {
-            return;
-        };
+    /// `is_beside` : le dernier clic était dans le tiroir.
+    pub fn take_all(&mut self, ctx: &Context, is_beside: bool) {
+        let focused = ctx.memory(|memory| memory.focused());
         let zone = self.own.get(self.ports.zone.clone()).unwrap_or_default();
-        if ctx.text_edit_focused() || !zone.contains(&focused) {
+        let is_here = match focused {
+            Some(focused) => zone.contains(&focused),
+            None => is_beside && !zone.is_empty(),
+        };
+        if ctx.text_edit_focused() || !is_here {
             return;
         }
         ctx.input_mut(|input| {

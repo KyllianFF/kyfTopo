@@ -306,6 +306,17 @@ impl Canvas {
         focused.is_some_and(|focused| self.zones.iter().any(|(id, _)| *id == focused))
     }
 
+    /// Le clavier quitte le plan, s'il y est.
+    pub fn leave_keyboard(&self, ui: &Ui) {
+        if self.has_keyboard(ui) {
+            ui.memory_mut(|memory| {
+                if let Some(focused) = memory.focused() {
+                    memory.surrender_focus(focused);
+                }
+            });
+        }
+    }
+
     /// Vrai si le cadre du clavier se voit autour de l'objet courant.
     pub fn rings(&self, ui: &Ui) -> bool {
         !self.is_quiet && self.has_keyboard(ui)

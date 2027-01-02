@@ -16,8 +16,8 @@ use crate::widgets::{
     written,
 };
 use eframe::egui::{
-    Color32, Context, CursorIcon, EventFilter, FontId, Id, Key, Modifiers, Pos2, Rect, Response, Sense,
-    Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
+    Color32, Context, CursorIcon, Event, EventFilter, FontId, Id, Key, Modifiers, Popup, Pos2, Rect,
+    Response, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
     accesskit::{Role, Toggled},
     pos2, vec2,
 };
@@ -95,6 +95,8 @@ pub(super) struct Ports {
     /// Ce que l'onglet a posé, dans ce que le tiroir a posé, et si Ctrl+A vient d'y choisir tous les ports.
     pub(super) zone: Range<usize>,
     pub(super) takes_all: bool,
+    /// Le clavier y est venu d'un clic : son cadre attend une touche.
+    pub(super) is_quiet: bool,
     /// La hauteur de leur bande, si elle reste en haut du tiroir, et si la liste a de quoi défiler pour elle.
     band: f32,
     is_pinned: bool,
@@ -306,12 +308,24 @@ pub(super) fn filter_id(key: &(Work, ObjectId)) -> Id {
     Id::unique(("Filtre des ports", key.0, &key.1))
 }
 
+/// Vrai si ce qui vient d'être pressé l'a été à la souris, ou par un lecteur d'écran alors que le clavier n'est nulle part.
+pub(super) fn is_pointed(ui: &Ui) -> bool {
+    ui.input(|input| input.pointer.any_released()) || ui.memory(|memory| memory.focused().is_none())
+}
+
 /// Vrai si ce port est de ceux que l'on montre, a ce que l'on cherche et porte ce VLAN.
 fn passes(line: &PortLine, shown: Shown, text: &str, vlan: Option<VlanId>) -> bool {
     shown.takes(line) && vlan.is_none_or(|vlan| line.carries(vlan)) && line.matches(text)
 }
 
 impl Ports {
+    /// Un clic mène le clavier à la liste, à l'image suivante, quand elle est relue : sur la ligne où il était si elle se montre encore,
+    /// sinon sur la première.
+    fn comes_back(&mut self, ui: &Ui) {
+        (self.returns, self.is_quiet) = (true, true);
+        ui.ctx().request_repaint();
+    }
+
     /// Déplie ce port, et l'amène sous les yeux.
     pub(super) fn unfold(&mut self, port: ObjectId) {
         self.row = Some(port.clone());
@@ -589,9 +603,15 @@ impl Properties {
             self.ports.checked.clear();
             (self.ports.bulk, self.ports.form) = (None, None);
         }
+        if ui.input(|input| {
+            let mut events = input.events.iter();
+            events.any(|event| matches!(event, Event::Key { pressed: true, .. }))
+        }) {
+            self.ports.is_quiet = false;
+        }
         self.ports.read(ui, see, device);
         if std::mem::take(&mut self.ports.returns) {
-            self.enters = Some(Enter::First);
+            self.enters.get_or_insert(Enter::First);
         } else if let Some(enters) = self.ports.stranded(ui, &key) {
             self.enters.get_or_insert(enters);
         }
@@ -604,11 +624,18 @@ impl Properties {
             (self.enters, self.focused) = (Some(Enter::At(id)), Some(id));
         }
         self.first(&key);
+        if self.ports.is_quiet
+            && let Some(Enter::At(id)) = self.enters
+        {
+            // À la souris, rien ne défile.
+            self.focused = Some(id);
+        }
         let waited = self.enters.clone();
         let Some(seen) = self.ports.seen.clone() else {
             return;
         };
         self.ports.holder = Holder::None;
+        let asked = asks.len();
         let (count, from) = (seen.list.lines.len(), self.own.len());
         self.summary(ui, see, &key, &seen.list, asks);
         self.bundles(ui, see, &key, asks);
@@ -661,6 +688,23 @@ impl Properties {
             // Ce qui était attendu n'est pas venu : il ne prendra pas le clavier plus tard.
             self.enters = None;
         }
+        // Ce qui va ailleurs, un lien ou un port retiré, mène le clavier lui-même.
+        let stays = |ask: &Ask| matches!(ask, Ask::Play(Command::SetPorts { .. } | Command::SetLacp { .. }));
+        if self.enters.is_none() && asks.iter().skip(asked).all(stays) && self.is_lost(ui) {
+            self.ports.comes_back(ui);
+        }
+    }
+
+    /// Vrai si l'on vient de cliquer dans cet onglet sans que rien n'y prenne le clavier : une case, « Reliés », le vide entre deux lignes.
+    fn is_lost(&self, ui: &Ui) -> bool {
+        let at = ui.input(|input| {
+            let pointer = &input.pointer;
+            pointer.interact_pos().filter(|_| pointer.any_click())
+        });
+        at.is_some_and(|at| ui.clip_rect().contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()))
+            && ui.memory(|memory| memory.focused().is_none())
+            && !self.ports.lands
+            && !Popup::is_any_open(ui.ctx())
     }
 
     /// La place de la bande des ports choisis, entre le filtre et la liste.
@@ -1014,6 +1058,7 @@ impl Properties {
             self.ports.checked.clear();
             (self.ports.bulk, self.ports.offers) = (None, false);
             (self.ports.draft, self.ports.voice) = (None, None);
+            self.ports.is_quiet = is_pointed(ui);
             self.enters = Some(Enter::First);
         }
         // Deux rangs : le second est à ces boutons. Un seul : ils sont devant la croix.
@@ -1278,6 +1323,7 @@ impl Properties {
         if checks && takes {
             self.ports.turn(&line.id);
         } else if checks || response.clicked() {
+            self.ports.is_quiet = is_pointed(ui);
             self.ports.row = Some(line.id.clone());
             ui.memory_mut(|memory| memory.request_focus(id));
             if is_open {
@@ -1334,7 +1380,9 @@ impl Properties {
             let edge = Stroke::new(1.0, palette.rule);
             ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, edge);
         }
-        focus_ring(ui, &response, rect.shrink(2.0), palette);
+        if !self.ports.is_quiet {
+            focus_ring(ui, &response, rect.shrink(2.0), palette);
+        }
         if short.is_some() || laid.is_cut {
             response.on_hover_text(line.spoken());
         }

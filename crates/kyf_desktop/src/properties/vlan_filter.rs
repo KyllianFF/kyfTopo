@@ -92,6 +92,7 @@ impl Properties {
         if response.clicked() {
             // La liste n'est relue qu'à l'image suivante : le clavier y va alors.
             self.ports.returns = self.ports.every_vlan().is_some();
+            self.ports.is_quiet = super::ports::is_pointed(ui);
             ui.ctx().request_repaint();
         }
         let is_cut = needs > line.width();

@@ -211,6 +211,8 @@ pub struct App {
     refused_texts: refused_texts::RefusedTexts,
     /// Le clic en cours a quitté une saisie qui n'a rien écrit.
     gives_up: bool,
+    /// Le dernier clic était dans le tiroir, et le clavier n'est pas revenu au plan depuis : Suppr n'y retire rien.
+    is_beside: bool,
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
@@ -357,6 +359,7 @@ impl App {
             lost: String::new(),
             refused_texts: refused_texts::RefusedTexts::default(),
             gives_up: false,
+            is_beside: false,
             carries: false,
             menu: Menu::default(),
             tidying: Tidying::default(),
@@ -619,6 +622,7 @@ impl App {
         if let Some(typed) = unkept {
             self.write(typed, false, ui.ctx());
         }
+        self.stay_beside(ui);
         if !is_asking {
             self.page_keys(ui);
             self.type_on(ui);
@@ -673,12 +677,13 @@ impl App {
                         || self.relation_bar.is_intact(ui.ctx())
                         || self.properties.is_intact(ui.ctx()) && !self.properties.redoes(ui.ctx())
                         || self.vlans.is_intact(ui.ctx())),
-            spares: self.keyboard.is_some_and(|(id, _)| {
-                self.properties.holds(id)
-                    || self.vlans.holds(id)
-                    || self.addressing.holds(id)
-                    || self.all_relations.holds(id)
-            }),
+            spares: self.is_beside
+                || self.keyboard.is_some_and(|(id, _)| {
+                    self.properties.holds(id)
+                        || self.vlans.holds(id)
+                        || self.addressing.holds(id)
+                        || self.all_relations.holds(id)
+                }),
             veiled: is_asking,
             previews: self.insert.ghost().is_some(),
         };
@@ -707,6 +712,7 @@ impl App {
             self.pointed.clear();
         }
         if self.canvas.pressed {
+            self.is_beside = false;
             self.catalog.close();
             self.insert.close();
             self.review.stay_out();

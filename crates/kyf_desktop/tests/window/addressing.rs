@@ -167,7 +167,7 @@ fn sized(size: [f32; 2], document: Document) -> Window {
 
 /// Attend que le panneau, ou l'onglet Réseau, montre bien ce document.
 #[track_caller]
-fn wait(window: &mut Window) {
+pub(crate) fn wait(window: &mut Window) {
     window.run_steps(25);
     let start = Instant::now();
     while !window.state().addressing().is_settled(window.state().session()) {
@@ -584,7 +584,7 @@ const GIVE: &str = "La donner à PC-201";
 fn le_reseau_s_ouvre_avant_le_premier_calcul() {
     let mut window = two_ports_closed();
     let gate = hold_back(&mut window);
-    tab(&mut window, "Réseau");
+    super::properties::tab_at_once(&mut window, "Réseau");
     for _ in 0..120 {
         window.step();
         assert!(window.query_by_label(GIVE).is_none());

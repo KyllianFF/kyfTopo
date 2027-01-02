@@ -2,10 +2,10 @@
 //! filtre, et Ctrl+A choisit les ports montrés.
 
 use super::add::letters;
-use super::modify::{focused, names_chosen};
+use super::modify::{at as center, click, focused, names_chosen};
 use super::port_list::{cell_with, check, ports, press, show, to_top, unfold};
-use super::ports::key;
-use super::properties::{DRAWER, device, enter, sized, value};
+use super::ports::{id, key, put};
+use super::properties::{DRAWER, alt_enter, calm, device, enter, is_open, sized, tab, value};
 use super::vlan_filter::{give, only_30};
 use super::*;
 use kyf_app::{Command, VlanSetting};
@@ -267,5 +267,257 @@ fn ctrl_a_choisit_les_ports_montres() {
         with_ctrl(&mut window, Key::A);
         assert!(!says(&window, "ports choisis"), "{size:?}");
         assert_eq!(names_chosen(&window), ["SW-Core"]);
+    }
+}
+
+/// Un clic de la souris là, et c'est tout : les touches suivent aussitôt.
+fn hit(window: &mut Window, place: egui::Pos2) {
+    click(window, place, Modifiers::NONE);
+    window.run();
+}
+
+/// La case qui choisit tous les ports montrés.
+fn hit_all(window: &mut Window) {
+    to_top(window);
+    let all = window.get_by_role_and_label(Role::CheckBox, "Tous les ports");
+    let place = all.rect().center();
+    hit(window, place);
+}
+
+/// Combien de cadres magenta du clavier se voient dans le tiroir.
+fn rings(window: &Window) -> usize {
+    let drawer = area(window, DRAWER);
+    let color = kyf_desktop::theme::Palette::of(Theme::Light).focus;
+    let shapes = window.output().shapes.iter();
+    let rings = shapes.filter(|one| match &one.shape {
+        egui::Shape::Rect(rect) => rect.stroke.color == color && drawer.contains_rect(rect.rect),
+        _ => false,
+    });
+    rings.count()
+}
+
+/// À la souris, tout ce qui commande la liste y laisse le clavier, sur la ligne cliquée, sinon sur la première. Suppr n'y fait rien, Ctrl+A
+/// reste dans la liste, et le cadre du clavier attend une touche.
+#[test]
+fn un_clic_dans_les_ports_laisse_le_clavier_a_la_liste() {
+    type Act = fn(&mut Window);
+    let acts: [(&str, &str, Act); 11] = [
+        ("une case", "1/6", |window| check(window, "1/6")),
+        ("une ligne", "1/6", |window| unfold(window, "1/6")),
+        ("tous les ports", "1/1", hit_all),
+        ("Reliés", "1/3", |window| show(window, "Reliés")),
+        ("Libres", "1/1", |window| show(window, "Libres")),
+        ("Tous", "1/1", |window| show(window, "Tous")),
+        ("la façade", "1/5", |window| {
+            cell_with(window, "1/5", Modifiers::NONE)
+        }),
+        ("la façade et Ctrl", "1/5", |window| {
+            cell_with(window, "1/5", Modifiers::COMMAND);
+        }),
+        ("un vide", "1/1", |window| {
+            let drawer = area(window, DRAWER);
+            hit(window, drawer.left_bottom() + vec2(5.0, -5.0));
+        }),
+        ("un réglage", "1/6", |window| {
+            unfold(window, "1/6");
+            let name = "Trunk";
+            window
+                .get_by_role_and_label(Role::RadioButton, name)
+                .scroll_to_me();
+            window.run();
+            settle(window);
+            let place = window.get_by_role_and_label(Role::RadioButton, name).rect();
+            hit(window, place.center());
+            settle(window);
+            let own = device(window, "SW-Core").interfaces[5].vlans.clone();
+            assert_eq!(own.unwrap().mode, kyf_app::model::PortMode::Trunk);
+        }),
+        ("la bande", "1/6", |window| {
+            check(window, "1/6");
+            press(window, "Désactiver");
+        }),
+    ];
+    for size in SIZES {
+        for (what, name, act) in acts {
+            let mut window = sized(size, Sample::Siege);
+            give(&mut window, 24);
+            ports(&mut window, "SW-Core");
+            act(&mut window);
+            let on = format!("{size:?} {what} : {}", at(&window));
+            assert!(at(&window).starts_with(&format!("Port {name},")), "{on}");
+            assert_eq!(rings(&window), 0, "{on}");
+            stays_in_list(&mut window, &on);
+            key(&mut window, Key::ArrowDown);
+            settle(&mut window);
+            assert_eq!(rings(&window), 1, "{on}");
+        }
+
+        // Le titre, au-dessus : rien n'y prend le clavier, et Ctrl+A reste pour les ports.
+        let mut window = sized(size, Sample::Siege);
+        give(&mut window, 24);
+        ports(&mut window, "SW-Core");
+        let top = area(&window, DRAWER).center_top();
+        hit(&mut window, top + vec2(0.0, 4.0));
+        stays_in_list(&mut window, "le titre");
+
+        // La croix du VLAN montré.
+        let mut window = sized(size, Sample::Siege);
+        give(&mut window, 24);
+        only_30(&mut window, "SW-Core");
+        to_top(&mut window);
+        press(&mut window, DROP);
+        let on = format!("{size:?} {}", at(&window));
+        assert!(at(&window).starts_with("Port 1/1,"), "{on}");
+        assert_eq!(rings(&window), 0, "{on}");
+        stays_in_list(&mut window, &on);
+    }
+}
+
+/// Suppr ne retire rien, et Ctrl+A choisit des ports.
+#[track_caller]
+fn stays_in_list(window: &mut Window, what: &str) {
+    let before = window.state().session().document().clone();
+    key(window, Key::Delete);
+    with_ctrl(window, Key::A);
+    assert!(says(window, "ports choisis"), "{what}");
+    assert_eq!(names_chosen(window), ["SW-Core"], "{what}");
+    key(window, Key::Delete);
+    assert_eq!(*window.state().session().document(), before, "{what}");
+}
+
+/// Ce qui se clique au clavier, lui, le garde : Espace sur « Reliés », puis les flèches.
+#[test]
+fn au_clavier_le_choix_des_ports_garde_le_clavier() {
+    let mut window = sized(SIZES[1], Sample::Siege);
+    ports(&mut window, "SW-Core");
+    window.get_by_role_and_label(Role::RadioButton, "Tous").focus();
+    window.run();
+    key(&mut window, Key::ArrowRight);
+    settle(&mut window);
+    assert_eq!(at(&window), "Reliés");
+    key(&mut window, Key::Space);
+    settle(&mut window);
+    assert_eq!(at(&window), "Reliés");
+}
+
+/// Après un clic n'importe où dans le tiroir, Suppr ne retire pas l'équipement, même si rien n'y prend le clavier. Un clic sur le plan, ou Tab
+/// jusqu'à lui, le lui rend.
+#[test]
+fn apres_un_clic_dans_le_tiroir_suppr_ne_retire_pas_l_equipement() {
+    type Act = fn(&mut Window);
+    let acts: [(&str, Act); 9] = [
+        ("le titre", |window| {
+            let drawer = area(window, DRAWER);
+            hit(window, drawer.center_top() + vec2(0.0, 4.0));
+        }),
+        ("le bas", |window| {
+            let drawer = area(window, DRAWER);
+            hit(window, drawer.left_bottom() + vec2(5.0, -5.0));
+        }),
+        ("un onglet", |window| tab(window, "Inventaire")),
+        ("à côté d'un menu ouvert", |window| {
+            let menu = window.get_by_role_and_label(Role::Button, "Criticité : Non précisée");
+            menu.click();
+            window.run();
+            assert!(
+                window
+                    .query_by_role_and_label(Role::MenuItemRadio, "Critique")
+                    .is_some()
+            );
+            let drawer = area(window, DRAWER);
+            hit(window, drawer.center_top() + vec2(0.0, 4.0));
+            settle(window);
+        }),
+        ("le même onglet", |window| tab(window, "Général")),
+        ("Réseau", |window| {
+            tab(window, "Réseau");
+            let drawer = area(window, DRAWER);
+            hit(window, drawer.center());
+        }),
+        ("un VLAN", |window| only_30(window, "SW-Core")),
+        ("le vide des ports", |window| {
+            tab(window, "Ports");
+            settle(window);
+            let drawer = area(window, DRAWER);
+            hit(window, drawer.left_bottom() + vec2(5.0, -5.0));
+        }),
+        ("la liste d'un réglage", |window| {
+            window
+                .get_by_role_and_label(Role::Button, "Criticité : Non précisée")
+                .click();
+            window.run();
+            window
+                .get_by_role_and_label(Role::MenuItemRadio, "Critique")
+                .click();
+            window.run();
+            settle(window);
+        }),
+    ];
+    for size in SIZES {
+        for (what, act) in acts {
+            let mut window = sized(size, Sample::Siege);
+            give(&mut window, 24);
+            put(&mut window, "SW-Core", pos2(150.0, 150.0));
+            let own = id(&window, "SW-Core");
+            window.state_mut().session_mut().select(Some(own));
+            // Le clavier est sur le plan, puis un clic va dans le tiroir.
+            alt_enter(&mut window);
+            key(&mut window, Key::Escape);
+            settle(&mut window);
+            alt_enter(&mut window);
+            assert!(is_open(&window), "{size:?} {what}");
+            act(&mut window);
+            let on = format!("{size:?} {what} : {}", at(&window));
+            let before = window.state().session().document().clone();
+            key(&mut window, Key::Delete);
+            settle(&mut window);
+            assert_eq!(*window.state().session().document(), before, "{on}");
+
+            // Même avec tout le plan choisi entre-temps.
+            with_ctrl(&mut window, Key::A);
+            key(&mut window, Key::Delete);
+            settle(&mut window);
+            assert_eq!(*window.state().session().document(), before, "{on}");
+
+            // Le plan, lui, le reprend d'un clic.
+            let own = id(&window, "SW-Core");
+            window.state_mut().session_mut().select(Some(own));
+            window.run();
+            let place = center(&window, "SW-Core");
+            click(&mut window, place, Modifiers::NONE);
+            calm(&mut window);
+            key(&mut window, Key::Delete);
+            settle(&mut window);
+            let names = window.state().session().document().devices().iter();
+            let names: Vec<_> = names.map(|own| own.name.clone()).collect();
+            assert_eq!(names, ["FW"], "{on}");
+        }
+    }
+}
+
+/// Un câble cliqué dans « Général » prend le clavier sur le plan : Suppr retire ce câble, jamais l'équipement.
+#[test]
+fn un_cable_clique_dans_general_se_retire_seul() {
+    for size in SIZES {
+        let mut window = sized(size, Sample::Siege);
+        give(&mut window, 24);
+        let own = id(&window, "SW-Core");
+        window.state_mut().session_mut().select(Some(own));
+        alt_enter(&mut window);
+        let all = window.query_all_by_role(Role::Button);
+        let all = all.filter_map(|node| node.accesskit_node().label());
+        let all: Vec<String> = all.collect();
+        let cable = all
+            .iter()
+            .find(|name| name.contains("1/3") && name.contains("FW"));
+        press(&mut window, cable.unwrap_or_else(|| panic!("{all:?}")));
+        key(&mut window, Key::Delete);
+        settle(&mut window);
+        let document = window.state().session().document();
+        assert_eq!(
+            (document.devices().len(), document.links().len()),
+            (2, 1),
+            "{size:?}"
+        );
     }
 }

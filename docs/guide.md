@@ -226,7 +226,7 @@ La liste complète se cherche dans « Paramètres », « Raccourcis ».
 | `R` | relation |
 | `V` · `H` | sélection · déplacer le plan (ou `Espace` maintenu) |
 | `F2` · `Alt+Entrée` | renommer · propriétés |
-| `Suppr` | retirer ce qui est choisi |
+| `Suppr` | retirer ce qui est choisi ; après un clic dans le tiroir, rien, tant que l'on ne revient pas au plan |
 | `Ctrl+Z` · `Ctrl+Y` | annuler · rétablir |
 | `Ctrl+C` · `Ctrl+V` · `Ctrl+D` | copier · coller · dupliquer |
 | `Ctrl+A` · `Ctrl+F` | tout choisir, ou tous les ports montrés dans l'onglet « Ports » · chercher un équipement |
