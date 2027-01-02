@@ -1,8 +1,9 @@
 //! Les textes de l'adressage.
 
-use super::{Addressing, Range, Reason, Stray};
+use super::{Addressing, Mentioned, Range, Reason, Source, Stray, Uncounted};
 use crate::plan::Version;
 use crate::texts::{Notice, count};
+use kyf_exchange::to_drawio::Place;
 use kyf_model::{Device, Document, Vlan, one_line};
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -41,6 +42,8 @@ pub const UNCOUNTED: &str = "Pas comptées";
 pub const GATEWAY: &str = "passerelle";
 /// Une passerelle que des équipements notent, et que personne ne porte.
 pub(super) const NOBODY: &str = "Aucun équipement";
+/// Une adresse écrite quelque part, sans être à personne.
+pub(super) const TO_CHECK: &str = "À vérifier";
 /// Une plage dont personne ne dit la passerelle.
 pub const NO_GATEWAY: &str = "pas notée";
 /// Une plage pleine.
@@ -249,8 +252,12 @@ pub(super) fn apart(range: &Range) -> String {
 }
 
 /// Pourquoi une adresse ne compte pas. Vide si le texte le dit assez : « DHCP ».
-pub(super) const fn reason(own: Reason) -> &'static str {
-    match own {
+pub(super) fn reason(own: &Uncounted) -> String {
+    let is_gateway = matches!(own.source, Source::Gateway { .. });
+    let why = match own.reason {
+        Reason::Words if is_gateway => "mal écrite",
+        // Une adresse s'y lit quand même.
+        Reason::Words if !own.readable.is_empty() => "mal écrite",
         Reason::Words => "",
         Reason::NoMask => "sans masque",
         Reason::WrongMask => "masque impossible",
@@ -258,7 +265,52 @@ pub(super) const fn reason(own: Reason) -> &'static str {
         Reason::Broadcast => "adresse de diffusion",
         Reason::Local => "adresse locale",
         Reason::Alone => "seule dans sa plage",
+    };
+    let start = match (is_gateway, own.reason) {
+        (true, Reason::Words) => "passerelle ",
+        (true, _) => "passerelle, ",
+        (false, _) => "",
+    };
+    let end = if own.is_held { ", tenue pour prise" } else { "" };
+    format!("{start}{why}{end}")
+}
+
+/// « PC-1 et 2 autres ».
+pub(super) fn and_others(name: String, others: usize) -> String {
+    match others {
+        0 => name,
+        1 => format!("{name} et 1 autre"),
+        _ => format!("{name} et {} autres", count(others)),
     }
+}
+
+/// « À vérifier, écrite sur PC-1 ».
+pub(super) fn to_check(place: &str) -> String {
+    let rest = place.trim_start_matches('É');
+    format!("{TO_CHECK}, é{rest}")
+}
+
+/// Où est écrite une adresse qui n'est à personne.
+pub(super) fn mentioned(own: &Addressing, place: Mentioned) -> String {
+    let text = match place {
+        Mentioned::Device(rank) => {
+            let device = own.document().devices().get(rank);
+            return device.map_or_else(String::new, |own| {
+                format!("Écrite sur {}", crate::review::name(own))
+            });
+        }
+        Mentioned::Vlan(rank) => {
+            let vlan = own.document().vlans().get(rank);
+            return vlan.map_or_else(String::new, |own| format!("Écrite dans {}", of_vlan(own)));
+        }
+        Mentioned::Text(Some(Place::NoteText)) => "Écrite dans une note",
+        Mentioned::Text(Some(Place::AreaName)) => "Écrite dans une zone",
+        Mentioned::Text(Some(Place::RelationName)) => "Écrite dans une relation",
+        Mentioned::Text(Some(Place::PageName)) => "Écrite dans le nom d'une page",
+        Mentioned::Text(Some(Place::Title)) => "Écrite dans le titre du schéma",
+        Mentioned::Text(_) => "Écrite ailleurs sur ce schéma",
+    };
+    text.to_owned()
 }
 
 /// Le VLAN où un texte est écrit.
@@ -282,16 +334,23 @@ pub(super) fn found(number: usize) -> String {
 
 /// Ce que l'on sait d'une adresse que personne n'a : ce qu'elle est, où, et si elle est libre.
 pub(super) fn asked(own: &Addressing, address: IpAddr) -> (&'static str, String, bool) {
+    let place = own.mentioned(address).map(|place| mentioned(own, place));
     let Some(range) = own.range_of(address).and_then(|rank| own.ranges.get(rank)) else {
+        if let Some(place) = place {
+            return (TO_CHECK, place, false);
+        }
         return ("Pas sur ce schéma", "Dans aucune de ses plages".to_owned(), false);
     };
+    let at = super::key(address);
+    if let Some(place) = place.filter(|_| range.subnet.gives(at)) {
+        return (TO_CHECK, place, false);
+    }
     let place = if range.vlan.is_some() {
         format!("Dans {}, {}", name(range), range.subnet)
     } else {
         format!("Dans {}, pas déclarée", range.subnet)
     };
     let (first, last) = range.subnet.ends();
-    let at = super::key(address);
     if range.subnet.gives(at) {
         ("Libre sur ce schéma", place, true)
     } else if at == first {
@@ -335,15 +394,27 @@ pub fn copied_table(own: &Addressing) -> Notice {
     said(several(own.ranges.len(), "plage"), text)
 }
 
-/// « 10.0.10.2 est à PC-201. », avec de quoi l'annuler. `now` : l'état du schéma qui en vient.
-pub fn given(address: IpAddr, name: &str, now: Version) -> Notice {
+/// « 10.0.10.2 est à PC-201. », avec de quoi l'annuler. `before` : l'adresse qu'elle remplace, qui se dit. `now` : l'état du schéma qui en
+/// vient.
+pub fn given(address: IpAddr, name: &str, before: Option<&str>, now: Version) -> Notice {
+    let name = kyf_model::shorten(name, 40).0;
+    let before = one_line(before.unwrap_or_default());
+    let text = match before.trim() {
+        "" => format!(" est à {name}."),
+        before => format!(
+            " est à {name}, à la place de {}.",
+            kyf_model::shorten(before, 40).0
+        ),
+    };
     Notice {
         undoes: Some(now),
-        ..said(
-            address.to_string(),
-            format!(" est à {}.", kyf_model::shorten(name, 40).0),
-        )
+        ..said(address.to_string(), text)
     }
+}
+
+/// « 10.0.10.2 n'est plus libre. »
+pub fn no_longer_free(address: IpAddr) -> Notice {
+    said(address.to_string(), " n'est plus libre.".to_owned())
 }
 
 /// « Prochaine libre dans Bureaux : », suivie de l'adresse.

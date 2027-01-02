@@ -1,7 +1,7 @@
 //! Chercher dans l'adressage : une adresse ou son début, un équipement, un VLAN par son nom ou son numéro.
 
 use super::lines::add_taken;
-use super::{Addressing, Line, Range, Source, Subnet, Taken};
+use super::{Addressing, Holder, Line, Mentioned, Range, Source, Subnet, Taken};
 use crate::addresses::read;
 use kyf_model::fold;
 use std::net::IpAddr;
@@ -61,6 +61,7 @@ impl Addressing {
             return Vec::new();
         }
         let asked = Asked::new(text);
+        let is_alone = matches!(asked, Asked::Address(_));
         // Le nom de chaque équipement ne se lit qu'une fois : il peut avoir des centaines d'adresses.
         let names: Vec<bool> = match &asked {
             Asked::Words(text, _) => {
@@ -88,14 +89,30 @@ impl Addressing {
                 let all = if is_whole { &mut whole } else { &mut found };
                 add_taken(range, taken, &own.content, all);
             }
+            // À personne, mais écrites quelque part : elles ne se taisent pas.
+            for (doubt, one) in own.content.doubts.iter().enumerate() {
+                let is_said = |place: Mentioned| matches!(place, Mentioned::Device(rank) if names[rank]);
+                if is_whole {
+                    whole.push(Line::Doubt { range, doubt });
+                } else if !is_alone
+                    && (is_said(one.place)
+                        || [one.first, one.last].map(|own| asked.is_address(own)) != [false; 2])
+                {
+                    found.push(Line::Doubt { range, doubt });
+                }
+            }
         }
         whole.append(&mut found);
         let mut found = whole;
         for (rank, one) in self.uncounted.iter().enumerate() {
-            let is_named = matches!(one.source, Source::Holder(own) if names[own.device]);
+            let is_named = match one.source {
+                Source::Holder(Holder { device, .. }) | Source::Gateway { device, .. } => names[device],
+                Source::Vlan(_) => false,
+            };
             let is_said = match &asked {
                 Asked::Words(text, _) => fold(&one.text).contains(text),
-                _ => one.address.is_some_and(|address| asked.is_address(address)),
+                // Prise dans une plage, elle y est déjà dite.
+                _ => !one.is_held && one.address.is_some_and(|address| asked.is_address(address)),
             };
             if is_named || is_said {
                 self.add_left(rank, &mut found);
@@ -104,7 +121,10 @@ impl Addressing {
         if let (true, Asked::Address(address)) = (found.is_empty(), &asked) {
             return vec![Line::Asked(*address)];
         }
-        let is_one = |line: &&Line| matches!(line, Line::Taken { .. } | Line::Left(_));
+        let is_one = |line: &&Line| match line {
+            Line::Left(rank) => self.uncounted.get(*rank).is_some_and(|one| !one.is_held),
+            line => matches!(line, Line::Taken { .. } | Line::Doubt { .. }),
+        };
         let count = found.iter().filter(is_one).count();
         found.insert(0, Line::Count(count));
         found

@@ -41,8 +41,12 @@ fn document() -> Document {
 }
 
 fn made(hidden: Hidden) -> Made {
+    made_of(document(), hidden)
+}
+
+fn made_of(document: Document, hidden: Hidden) -> Made {
     let subject = Subject {
-        saving: Session::new(document()).saving(),
+        saving: Session::new(document).saving(),
         name: "Siège".to_owned(),
     };
     let wish = Wish {
@@ -99,4 +103,42 @@ fn les_noms_et_les_adresses_se_masquent() {
     assert_ne!(cell(1, 5), cell(2, 5));
     assert!(cell(1, 2).starts_with("Adresse "));
     assert!(made.left.is_empty(), "{:?}", made.left);
+}
+
+/// Un VLAN qui a la plage d'un autre, ou une plage vide, garde sa ligne : sans elle, rien ne dirait qu'il existe.
+#[test]
+fn une_plage_sans_ligne_a_elle_en_garde_une() {
+    let vlan = |number: u16, name: &str, subnet: &str| Vlan {
+        details: kyf_model::noted(VlanDetails {
+            subnets: vec![subnet.to_owned()],
+            ..VlanDetails::default()
+        }),
+        ..Vlan::new(
+            ObjectId::new(format!("v{number}")),
+            VlanId::new(number).unwrap(),
+            name,
+        )
+    };
+    let devices = vec![device("PC-1", "10.0.10.9/24"), device("PC-2", "10.0.10.10 (VIP)")];
+    let vlans = vec![
+        vlan(10, "Bureaux", "10.0.10.0/24"),
+        vlan(11, "Jumeau", "10.0.10.0/24"),
+        vlan(12, "Vide", "10.0.12.0/24"),
+    ];
+    let document = Document::new("Siège", devices, Vec::new()).unwrap();
+    let made = made_of(document.with_vlans(vlans).unwrap(), SHOWN);
+    assert_eq!(
+        lines(&made)[1..],
+        [
+            "10;Bureaux;10.0.10.0/24;;10.0.10.9;PC-1;;Page 1",
+            "10;Bureaux;10.0.10.0/24;;10.0.10.10;PC-2;;Page 1",
+            "11;Jumeau;10.0.10.0/24;;;;;",
+            "12;Vide;10.0.12.0/24;;;;;",
+        ]
+    );
+    assert_eq!((made.names, made.addresses), (2, 2));
+    let told = "2 plages n'ont qu'une ligne, sans adresse\u{a0}: vides, ou déjà listées pour un autre VLAN";
+    assert!(made.changes.iter().any(|text| text == told), "{:?}", made.changes);
+    // « 10.0.10.10 (VIP) » est mal écrite, mais elle est dans le tableau.
+    assert!(!made.changes.iter().any(|text| text.contains("n'y est pas")));
 }

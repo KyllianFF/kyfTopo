@@ -53,7 +53,8 @@ impl Addressing {
         taken.flat_map(|one| &one.holders).map(|own| own.device)
     }
 
-    /// Une ligne par adresse prise, et par équipement qui l'a : un doublon en fait deux. `shown` : le même document, où les noms se lisent
+    /// Une ligne par adresse prise, et par équipement qui l'a : un doublon en fait deux. Une plage vide, ou qu'un autre VLAN a déjà, garde une
+    /// ligne sans adresse. `shown` : le même document, où les noms se lisent
     /// s'ils sont masqués.
     pub(crate) fn rows(&self, shown: &Document) -> Vec<Row> {
         let vlans = declared(shown);
@@ -64,11 +65,15 @@ impl Addressing {
             let name = number.and_then(|number| vlans.get(&number));
             let name = name.map_or_else(String::new, |vlan| vlan.name.trim().to_owned());
             let number = number.map_or_else(String::new, |number| number.to_string());
+            let gateways = gateways(range);
             // Une plage que deux VLAN déclarent a les mêmes adresses : elles ne sortent qu'une fois.
-            if !done.insert(range.subnet) {
+            let is_twin = !done.insert(range.subnet);
+            if is_twin || range.content.taken.is_empty() {
+                let [address, device, port, pages] = Default::default();
+                let subnet = range.subnet.to_string();
+                rows.push([number, name, subnet, gateways, address, device, port, pages]);
                 continue;
             }
-            let gateways = gateways(range);
             for one in &range.content.taken {
                 let holders = one.holders.iter().filter_map(|own| {
                     let device = shown.devices().get(own.device)?;

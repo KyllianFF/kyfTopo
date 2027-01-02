@@ -1,4 +1,4 @@
-//! L'adressage en tableau (planche 2R) : une ligne par adresse prise, toutes pages confondues.
+//! L'adressage en tableau (planche 2R) : une ligne par adresse prise, toutes pages confondues, et une par plage qui n'en a pas à elle.
 //!
 //! Le calcul se fait sur le vrai schéma : une fois les adresses masquées, il n'y aurait plus de plage à trouver. Chaque valeur passe ensuite
 //! par le même masque que le reste. Les noms viennent du schéma déjà masqué.
@@ -6,7 +6,7 @@
 use super::mask::{Hidden, Mask, Reading};
 use super::table::Table;
 use super::{Unmade, going, texts};
-use crate::addressing::{Addressing, Row};
+use crate::addressing::{Addressing, Row, Source};
 use kyf_exchange::to_drawio::Place;
 use kyf_model::Document;
 use std::collections::HashSet;
@@ -88,7 +88,11 @@ pub(super) fn list(
         (says(7) && has_pages, Place::PageName),
     ];
     let listed: HashSet<usize> = own.devices().collect();
-    let changes = texts::ranges(original.devices().len() - listed.len(), own.uncounted.len());
+    let bare = shown.iter().filter(|row| row[ADDRESS].is_empty()).count();
+    // Mal écrite, une adresse a quand même sa ligne. Une passerelle n'en aurait pas.
+    let lost = own.uncounted.iter();
+    let lost = lost.filter(|one| !one.is_held && !matches!(one.source, Source::Gateway { .. }));
+    let changes = texts::ranges(original.devices().len() - listed.len(), lost.count(), bare);
     let has_numbers = shown.iter().any(|row: &Row| !row[0].is_empty());
     Ok(Ranges {
         places: places

@@ -167,11 +167,22 @@ pub const LISTINGS: [(&str, Listing); 2] = [
 ];
 
 /// Dans un tableau de l'adressage : ce qu'est une ligne, puis ce qui n'y est pas.
-pub(super) fn ranges(devices: usize, uncounted: usize) -> Vec<String> {
+pub(super) fn ranges(devices: usize, uncounted: usize, bare: usize) -> Vec<String> {
     let mut all = vec![
         "une ligne par adresse prise\u{a0}: VLAN, nom, plage, passerelle, adresse, équipement, port, page"
             .to_owned(),
     ];
+    if bare > 0 {
+        let own = many(bare, "plage n'a", "plages n'ont");
+        let why = if bare > 1 {
+            "vides, ou déjà listées"
+        } else {
+            "vide, ou déjà listée"
+        };
+        all.push(format!(
+            "{own} qu'une ligne, sans adresse\u{a0}: {why} pour un autre VLAN"
+        ));
+    }
     if devices > 0 {
         let own = many(devices, "équipement n'y est pas", "équipements n'y sont pas");
         all.push(format!("{own}\u{a0}: sans adresse qui compte dans une plage"));

@@ -95,7 +95,7 @@ struct List {
 }
 
 /// Une place à part, au même nom quoi qu'il y ait avant elle.
-fn part(ui: &mut Ui, place: Rect, name: impl std::hash::Hash + std::fmt::Debug) -> Ui {
+pub(super) fn part(ui: &mut Ui, place: Rect, name: impl std::hash::Hash + std::fmt::Debug) -> Ui {
     ui.new_child(UiBuilder::new().max_rect(place).scope_id(Id::unique(name)))
 }
 

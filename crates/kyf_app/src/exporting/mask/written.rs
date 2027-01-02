@@ -173,6 +173,84 @@ pub(super) fn address_at(text: &[char], at: usize) -> Option<Found> {
     })
 }
 
+/// Les adresses que l'on lit dans ce texte, sous n'importe quelle écriture, même douteuse : mieux vaut en lire une de trop. Chacune est une
+/// suite, de la première à la dernière : « 10.0.0.1-20 » en dit vingt. De « 10.0.0.1-10.0.9.1 », on ne retient que les deux bouts : c'est
+/// plutôt un lien.
+pub fn addresses_in(text: &str) -> Vec<(IpAddr, IpAddr)> {
+    let mut all = Vec::new();
+    // Une longue note se lit ligne par ligne : presque aucune n'en a.
+    for line in text.lines().filter(|line| may_have_address(line)) {
+        addresses_on(line, &mut all);
+    }
+    all
+}
+
+fn addresses_on(line: &str, all: &mut Vec<(IpAddr, IpAddr)>) {
+    let mut text: Vec<char> = Vec::with_capacity(line.len());
+    for sign in line.chars() {
+        match sign {
+            _ if sign.is_ascii() => text.push(sign.to_ascii_lowercase()),
+            // Ces signes ne se voient pas, et viennent d'un copier-coller.
+            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' => {}
+            _ => text.extend(folded(sign.encode_utf8(&mut [0; 4])).0),
+        }
+    }
+    let mut at = 0;
+    while at < text.len() {
+        let may_start = text[at].is_ascii_hexdigit() || text[at] == ':';
+        let Some(found) = may_start.then(|| address_at(&text, at)).flatten() else {
+            at += 1;
+            continue;
+        };
+        let (last, end) = last_of(&text, at, &found);
+        all.push((found.address, last));
+        // « 1.10.0.10.1 » : rien ne dit où elle commence.
+        let goes_on = after_dot(&text, end).is_some_and(|at| byte_at(&text, at).is_some());
+        at = if goes_on { at + 1 } else { end.max(at + 1) };
+    }
+}
+
+/// Faux s'il n'a pas quatre nombres, ni deux fois deux points : c'est le cas de presque tous les noms.
+fn may_have_address(text: &str) -> bool {
+    let (mut numbers, mut colons, mut is_inside) = (0, 0, false);
+    for sign in text.chars() {
+        let is_digit = sign.is_numeric();
+        numbers += usize::from(is_digit && !is_inside);
+        colons += usize::from(simple(sign) == ':');
+        is_inside = is_digit;
+    }
+    numbers >= 4 || colons >= 2
+}
+
+/// La dernière de la suite qui commence par celle-ci, et où elle finit.
+fn last_of(text: &[char], at: usize, found: &Found) -> (IpAddr, usize) {
+    let alone = (found.address, found.end);
+    let next = |end: usize| {
+        (text.get(end) == Some(&'-'))
+            .then(|| address_at(text, end + 1))
+            .flatten()
+    };
+    // « 10.0.0.10-20 »
+    let short = || {
+        let (first, end) = four_at(text, at)?;
+        let (last, _) = byte_at(text, end + 1).filter(|_| text.get(end) == Some(&'-'))?;
+        let [a, b, c, _] = first.octets();
+        let is_read = range_end(text, end) > end;
+        is_read.then(|| (Ipv4Addr::new(a, b, c, last).into(), found.end))
+    };
+    let whole = next(found.end).map(|own| (own.address, own.end));
+    let is_after = |(last, _): &(IpAddr, usize)| match (found.address, last) {
+        (IpAddr::V4(first), IpAddr::V4(last)) => {
+            first <= *last && first.to_bits() >> 8 == last.to_bits() >> 8
+        }
+        (IpAddr::V6(first), IpAddr::V6(last)) => {
+            first <= *last && first.to_bits() >> 16 == last.to_bits() >> 16
+        }
+        _ => false,
+    };
+    whole.or_else(short).filter(is_after).unwrap_or(alone)
+}
+
 /// Un nombre d'une adresse, et où il finit.
 fn byte_at(text: &[char], at: usize) -> Option<(u8, usize)> {
     let digits: String = text

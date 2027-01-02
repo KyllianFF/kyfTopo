@@ -5,6 +5,7 @@ use kyf_model::{
 };
 
 mod chance;
+mod doubtful;
 mod lines;
 mod reading;
 mod speed;

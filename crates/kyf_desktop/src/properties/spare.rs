@@ -1,15 +1,17 @@
 //! Dans l'onglet Réseau (planche 2R) : la prochaine adresse libre quand la sienne est en double, hors de sa plage ou pas encore notée, et le
 //! lien vers « Adressage ».
 
+use super::addresses::part;
 use super::cable::link;
 use super::panel::See;
 use super::{Ask, Enter, Entry, Properties, Tab};
 use crate::theme::{Palette, SMALL, TEXT, regular, strong, written as letters};
-use crate::widgets::{Button, Look, clip_node};
+use crate::widgets::{Button, Look, SMALL_HEIGHT, clip_node};
 use eframe::egui::{
     Id, Rect, Sense, TextFormat, Ui, WidgetInfo, accesskit::Role, pos2, text::LayoutJob, vec2,
 };
 use kyf_app::addressing::{Addressing, texts};
+use kyf_app::files::Work;
 use kyf_app::model::ObjectId;
 use kyf_scene::font::Face;
 use std::collections::HashMap;
@@ -31,8 +33,9 @@ struct Spare {
 #[derive(Default)]
 pub(super) struct Spares {
     known: Option<Arc<Addressing>>,
-    /// Ce qui se montrait à l'image d'avant : rien n'y change tant qu'un bouton est enfoncé.
-    laid: HashMap<(ObjectId, Entry), Spare>,
+    /// Ce qui se montrait à l'image d'avant : rien n'y change tant qu'un bouton est enfoncé, ni à l'image où il se relâche. Un appui garde
+    /// ce qui est tapé, l'adressage se relit, et le bouton visé partirait avant le clic.
+    laid: HashMap<(Work, ObjectId, Entry), Spare>,
 }
 
 fn link_id() -> Id {
@@ -82,11 +85,17 @@ impl Properties {
     }
 
     /// Ce qui se propose pour cet équipement, ou pour ce port.
-    fn proposed(&mut self, ui: &Ui, device: &ObjectId, port: Option<&ObjectId>) -> Option<Spare> {
+    fn proposed(
+        &mut self,
+        ui: &Ui,
+        work: Work,
+        (device, port): (&ObjectId, Option<&ObjectId>),
+    ) -> Option<Spare> {
         let field = port.map_or(Entry::Address, |port| Entry::PortAddress(port.clone()));
-        let key = (device.clone(), field);
+        let key = (work, device.clone(), field);
         // La liste des ports tient à son bouton : il ne bouge pas tant qu'elle est ouverte.
-        if self.network.has_list() || ui.input(|input| input.pointer.any_down()) {
+        let is_held = ui.input(|input| input.pointer.any_down() || input.pointer.any_released());
+        if self.network.has_list() || is_held {
             return self.spares.laid.get(&key).cloned();
         }
         let known = self.spares.known.as_ref();
@@ -112,7 +121,7 @@ impl Properties {
         (device, port): (&ObjectId, Option<&ObjectId>),
         asks: &mut Vec<Ask>,
     ) {
-        let Some(spare) = self.proposed(ui, device, port) else {
+        let Some(spare) = self.proposed(ui, see.work, (device, port)) else {
             return;
         };
         let palette = see.palette;
@@ -142,7 +151,13 @@ impl Properties {
         let button = Button::text(&text, Look::Framed)
             .small()
             .most(ui.available_width());
-        let button = button.show(ui, palette);
+        // Son nom à lui : garder ce qui est tapé retire ou ajoute une phrase au-dessus, et un nom compté changerait avant le clic.
+        let size = vec2(button.needs(ui).min(ui.available_width()), SMALL_HEIGHT);
+        let (place, _) = ui.allocate_exact_size(size, Sense::hover());
+        let button = button.show(
+            &mut part(ui, place, ("Donner une adresse", see.work, device, port)),
+            palette,
+        );
         clip_node(ui, &button);
         self.own.push(button.id);
         if button.clicked() {

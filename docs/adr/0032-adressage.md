@@ -10,7 +10,9 @@
 
 **Rien ne s'énumère.** Une plage est un intervalle, et les trous se lisent entre les adresses prises, triées. Un /8 ou un /64 coûte autant qu'un /30. Au-delà d'un million, en IPv6, le nombre exact n'aide plus : « plus d'un million ».
 
-**Une seule vérité.** Les doublons sont ceux de la Revue, calculés par le même code, avec les mêmes exceptions : paires en haute disponibilité, adresses virtuelles, clusters. L'adressage n'en trouve aucun de son côté.
+**Une adresse qui apparaît quelque part n'est jamais dite libre.** Dans un champ d'adresse mal écrit (« 10.0.10.1 (VIP) », « 10.0.10.1/33 », deux adresses à la suite), ou dans une passerelle, elle est tenue pour prise, et le champ s'annonce. Une adresse que son masque donne pour un réseau ou une diffusion, mais qui est au milieu de la plage déclarée, aussi. Ailleurs (un nom, une description, un DNS, une note, un sous-réseau écrit « 10.0.10.1/24 »), elle ne compte pas comme prise, mais elle est « À vérifier » : elle n'est ni proposée, ni comptée dans les libres, et la recherche dit où elle est écrite. La lecture est celle du masque des exports : mieux vaut en lire une de trop. « 10.0.10.100-10.0.10.200 » retient toute la suite, si elle tient dans un même /24 ; sinon, ses deux bouts seulement.
+
+**Une seule vérité.** Les doublons sont ceux de la Revue, calculés par le même code, avec les mêmes exceptions : paires en haute disponibilité, adresses virtuelles, clusters. L'adressage n'en trouve aucun de son côté. Une adresse secondaire y compte autant que la première.
 
 **La passerelle** est celle que l'on a notée ; sinon, celle du seul équipement qui relie les réseaux par ses interfaces de VLAN ou ses sous-interfaces, dans plusieurs plages. Dans le doute, « pas notée ». Notée mais posée nulle part, elle compte comme prise.
 
@@ -20,8 +22,8 @@
 
 **Le calcul se garde** tant que le schéma n'a pas changé. Il se fait sur un autre fil, après un court repos, et le tableau d'avant reste affiché en attendant. Les listes ne dessinent que ce qui se voit.
 
-**Donner une adresse** est une commande ordinaire, que Ctrl+Z reprend. Elle garde le masque de la plage. En lecture seule, tout se lit et rien ne se donne.
+**Donner une adresse** est une commande ordinaire, que Ctrl+Z reprend. Elle garde le masque de la plage, et le message dit l'adresse qu'elle remplace. Elle est de la même famille : une IPv6 hors de sa plage n'est pas remplacée par une IPv4. Ce qui se tapait s'écrit d'abord ; si l'adresse n'est alors plus libre, elle ne se donne pas. En lecture seule, tout se lit et rien ne se donne.
 
-**À l'export,** le calcul se fait sur le vrai schéma, puis chaque valeur passe par le masque : une fois les adresses masquées, il n'y aurait plus de plage à trouver. Le fichier suit les règles du tableau des équipements (décision 26), formules comprises. Le tableau copié aussi.
+**À l'export,** chaque plage a au moins une ligne : vide, ou déjà listée pour un autre VLAN, elle en garde une sans adresse, et l'export le dit. Le calcul se fait sur le vrai schéma, puis chaque valeur passe par le masque : une fois les adresses masquées, il n'y aurait plus de plage à trouver. Le fichier suit les règles du tableau des équipements (décision 26), formules comprises. Le tableau copié aussi.
 
 **À revoir** si le schéma apprend un jour les étendues DHCP : la prochaine libre devra les éviter.

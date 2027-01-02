@@ -134,7 +134,8 @@ fn au_hasard_aucune_adresse_ne_se_perd() {
                 seen[holder.device] += 1;
             }
         }
-        for one in &own.uncounted {
+        // Prise quand même, elle est déjà dans sa plage.
+        for one in own.uncounted.iter().filter(|one| !one.is_held) {
             if let Source::Holder(holder) = one.source {
                 seen[holder.device] += 1;
             }
@@ -142,6 +143,168 @@ fn au_hasard_aucune_adresse_ne_se_perd() {
         assert!(seen.iter().all(|times| *times == 1), "tirage {round} : {seen:?}");
         for range in own.ranges.iter().filter(|range| range.vlan.is_none()) {
             assert!(!range.content.taken.is_empty(), "tirage {round}");
+        }
+    }
+}
+
+/// Un champ d'adresse, bien ou mal écrit, et toutes les adresses que l'on y lit.
+fn field(dice: &mut Dice, is_six: bool) -> (String, Vec<u32>) {
+    let (a, b) = (dice.draw(256), dice.draw(256));
+    let [one, two] = [a, b].map(|own| text(is_six, own));
+    let most = if is_six { 128 } else { 32 };
+    let port = if is_six {
+        format!("[{one}]:443")
+    } else {
+        format!("{one}:443")
+    };
+    let single = |text: String| (text, vec![a]);
+    match dice.draw(14) {
+        0 => single(one),
+        1 | 2 => single(format!("{one}/{}", most - dice.draw(9))),
+        3 => single(format!("{one} (VIP)")),
+        4 => single(format!("{one}/{}", most + 1)),
+        5 => (format!("{one}, {two}"), vec![a, b]),
+        6 => (format!("{one}/{} puis {two}", most - 8), vec![a, b]),
+        7 => single(port),
+        8 => single(format!("http://{one}/")),
+        9 => single(format!("{}%eth0", one.to_uppercase())),
+        10 => (
+            format!("{one}-{two}"),
+            if a <= b { (a..=b).collect() } else { vec![a, b] },
+        ),
+        11 => ("DHCP".to_owned(), Vec::new()),
+        12 if !is_six => single(format!("010.000.000.{a:03}")),
+        12 => single(format!("2001:0db8:0:0:0:0:0:{a:04x} ?")),
+        _ => (String::new(), Vec::new()),
+    }
+}
+
+/// La règle, tirée au hasard : ce qui apparaît quelque part n'est jamais libre, et tout le reste l'est.
+#[test]
+fn au_hasard_ce_qui_est_ecrit_quelque_part_n_est_jamais_libre() {
+    let mut dice = Dice(23);
+    for round in 0..500 {
+        let is_six = round % 2 == 1;
+        let most = if is_six { 128 } else { 32 };
+        let mut seen = vec![false; 256];
+        let mut draw = |dice: &mut Dice| {
+            let (text, all) = field(dice, is_six);
+            all.iter().for_each(|own| seen[*own as usize] = true);
+            text
+        };
+        let mut devices = Vec::new();
+        for rank in 0..dice.draw(9) {
+            let mut own = pc(&format!("PC-{rank}"), &draw(&mut dice));
+            own = with_port(own, "eth0", PortNature::Physical, &draw(&mut dice));
+            own.interfaces[0].details = kyf_model::noted(PortDetails {
+                more_addresses: vec![draw(&mut dice)],
+                ..PortDetails::default()
+            });
+            own.details = kyf_model::noted(DeviceDetails {
+                gateway: if dice.draw(3) == 0 {
+                    draw(&mut dice)
+                } else {
+                    String::new()
+                },
+                dns: if dice.draw(4) == 0 {
+                    draw(&mut dice)
+                } else {
+                    String::new()
+                },
+                notes: if dice.draw(4) == 0 {
+                    draw(&mut dice)
+                } else {
+                    String::new()
+                },
+                ..DeviceDetails::default()
+            });
+            devices.push(own);
+        }
+        let (mut vlans, mut apart) = (Vec::new(), Vec::new());
+        for rank in 0..dice.draw(5) as u16 {
+            let (own, free) = (dice.draw(256), dice.draw(9));
+            // Sa première adresse ne dit que la plage ; une autre se dit elle-même.
+            if own >> free << free != own {
+                apart.push(own as usize);
+            }
+            let mut one = vlan(
+                rank + 1,
+                "V",
+                &[&format!("{}/{}", text(is_six, own), most - free)],
+            );
+            one.id = id(&format!("v{rank}"));
+            if dice.draw(4) == 0 {
+                one.name = draw(&mut dice);
+            }
+            vlans.push(one);
+        }
+        apart.into_iter().for_each(|own| seen[own] = true);
+        let own = own(devices, vlans);
+        let ends = |range: &Range| {
+            let (first, last) = range.subnet.ends();
+            ((first.1 & 255) as u32, (last.1 & 255) as u32)
+        };
+        for at in 0..256 {
+            // La plus petite plage qui la contient, et si elle peut y servir.
+            let held = own
+                .ranges
+                .iter()
+                .map(ends)
+                .filter(|(first, last)| (*first..=*last).contains(&at));
+            let range = held.min_by_key(|(first, last)| last - first);
+            let is_usable =
+                range.is_some_and(|(first, last)| last - first <= 1 || at != first && (is_six || at != last));
+            let expected = is_usable && !seen[at as usize];
+            let address = ip(&text(is_six, at));
+            let holds = |range: &&Range| {
+                let mut gaps = range.content.gaps.iter();
+                gaps.any(|(first, last)| (key(*first)..=key(*last)).contains(&key(address)))
+            };
+            let is_free = own.ranges.iter().any(|range| holds(&range));
+            assert_eq!(is_free, expected, "tirage {round}, {address}");
+            let said: Vec<String> = own
+                .search(&address.to_string())
+                .iter()
+                .map(|line| own.tell(*line, "x").unwrap().spoken())
+                .collect();
+            let said = said.join(" ");
+            assert_eq!(
+                said.contains("Libre"),
+                expected,
+                "tirage {round}, {address} : {said}"
+            );
+            assert!(
+                !seen[at as usize] || !said.contains("Pas sur ce schéma"),
+                "{address} : {said}"
+            );
+        }
+        for range in &own.ranges {
+            let content = &range.content;
+            let size = |(first, last): &Gap| key(*last).1 - key(*first).1 + 1;
+            assert_eq!(
+                content.free,
+                content.gaps.iter().map(size).sum::<u128>(),
+                "tirage {round}"
+            );
+            let doubts = content
+                .doubts
+                .iter()
+                .map(|one| size(&(one.first, one.last)))
+                .sum::<u128>();
+            let nested: u128 = content
+                .nested
+                .iter()
+                .map(|own| own.ends().1.1 - own.ends().0.1 + 1)
+                .sum();
+            if content.nested.is_empty() {
+                let all = content.free + doubts + content.taken.len() as u128;
+                assert_eq!(
+                    all,
+                    range.subnet.room(),
+                    "tirage {round}, {}, {nested}",
+                    range.subnet
+                );
+            }
         }
     }
 }

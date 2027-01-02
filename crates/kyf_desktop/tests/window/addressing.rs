@@ -10,8 +10,8 @@ use super::review::put;
 use super::*;
 use kyf_app::addressing::texts;
 use kyf_app::model::{
-    Device, Document, End, Interface, Link, Medium, Page, PortMode, PortNature, PortVlans, Position, Vlan,
-    VlanDetails, VlanId,
+    Device, DeviceDetails, Document, End, Interface, Link, Medium, Page, PortMode, PortNature, PortVlans,
+    Position, Vlan, VlanDetails, VlanId,
 };
 use std::sync::Arc;
 
@@ -524,12 +524,156 @@ fn le_reseau_donne_la_prochaine_libre() {
             .clone()
     };
     assert_eq!(port(&window).as_deref(), Some("10.0.10.2/24"));
-    assert!(message(&window).contains("10.0.10.2 est à PC-201."));
+    // Ce qu'elle remplace se dit : rien ne se perd en silence.
+    let said = message(&window);
+    assert!(
+        said.contains("10.0.10.2 est à PC-201, à la place de 10.0.10.101/24."),
+        "{said}"
+    );
     window.run_steps(30);
     calm(&mut window);
     assert!(window.query_by_label("La donner à PC-201").is_none());
     undo(&mut window);
     assert_eq!(port(&window).as_deref(), Some("10.0.10.101/24"));
+}
+
+/// PC-201, avec un second port qui a son adresse, et l'onglet Réseau ouvert.
+fn two_ports() -> Window {
+    let document = planche();
+    let mut devices = document.devices().to_vec();
+    let mut second = Interface::new(object("eth1"), "eth1");
+    second.address = Some("10.0.10.50/24".to_owned());
+    device(&mut devices, "PC-201").interfaces.push(second);
+    let pages = document.pages().to_vec();
+    let links = document.links().to_vec();
+    let vlans = document.vlans().to_vec();
+    let document = Document::paged("Siège", pages, devices, links).unwrap();
+    let mut window = sized([1280.0, 800.0], document.with_vlans(vlans).unwrap());
+    show(&mut window, "PC-201");
+    tab(&mut window, "Réseau");
+    window.run_steps(30);
+    wait(&mut window);
+    window.run_steps(30);
+    window
+}
+
+const GIVE: &str = "La donner à PC-201";
+
+/// Une adresse se tape dans un champ, puis « La donner » se clique : le clic garde la saisie et donne l'adresse, du premier coup.
+#[test]
+fn taper_puis_donner_se_fait_en_un_clic() {
+    for typed in ["10.0.10.40/24", "10.0.10.2/24", "DHCP"] {
+        let mut window = two_ports();
+        super::properties::enter(&mut window, "Adresse de gestion");
+        retype(&mut window, typed);
+        let place = window.get_by_label(GIVE).rect().center();
+        click(&mut window, place, Modifiers::NONE);
+        window.run_steps(30);
+        calm(&mut window);
+        let own = super::properties::device(&window, "PC-201");
+        assert_eq!(own.address.as_deref(), Some(typed));
+        // L'adresse de gestion est souvent celle d'un port : les deux vont ensemble.
+        assert_eq!(
+            own.interfaces[0].address.as_deref(),
+            Some("10.0.10.2/24"),
+            "{typed}"
+        );
+    }
+}
+
+/// Le bouton tient encore pendant que l'adressage se relit, et une adresse prise entre-temps ne se donne pas.
+#[test]
+fn une_adresse_prise_entre_temps_ne_se_donne_pas() {
+    let mut window = two_ports();
+    super::properties::enter(&mut window, "Adresse du port eth1");
+    retype(&mut window, "10.0.10.2/24");
+    let place = window.get_by_label(GIVE).rect().center();
+    click(&mut window, place, Modifiers::NONE);
+    let said = message(&window);
+    assert!(said.contains("10.0.10.2 n'est plus libre."), "{said}");
+    window.run_steps(30);
+    calm(&mut window);
+    let own = super::properties::device(&window, "PC-201");
+    let all = own.interfaces.iter().filter_map(|port| port.address.clone());
+    assert_eq!(all.collect::<Vec<_>>(), ["10.0.10.101/24", "10.0.10.2/24"]);
+    // La suivante se propose, et se donne.
+    assert!(read(&window).contains("10.0.10.3"), "{}", read(&window));
+    press(&mut window, GIVE);
+    calm(&mut window);
+    let own = super::properties::device(&window, "PC-201");
+    assert_eq!(own.interfaces[0].address.as_deref(), Some("10.0.10.3/24"));
+}
+
+/// Mal écrite sur un équipement, ou dans une note, une adresse ne se propose plus et la recherche ne la dit pas libre.
+#[test]
+fn une_adresse_mal_ecrite_ne_se_dit_pas_libre() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = opened(size);
+        let device = id(&window, "PC-102");
+        let command = kyf_app::Command::SetAddress {
+            device,
+            port: None,
+            address: "10.0.10.2 (VIP)".to_owned(),
+        };
+        window.state_mut().session_mut().play(&command).unwrap();
+        wait(&mut window);
+        let row = lines(&window, TABLE).remove(0);
+        assert!(row.contains("prochaine libre 10.0.10.3"), "{size:?} {row}");
+        search(&mut window, "10.0.10.2");
+        let found = lines(&window, DETAIL).join(" | ");
+        assert!(
+            found.contains("PC-102") && !found.contains("Libre"),
+            "{size:?} {found}"
+        );
+        let command = kyf_app::Command::Rename {
+            device: id(&window, "PC-103"),
+            name: "Ancien 10.0.10.3".to_owned(),
+        };
+        window.state_mut().session_mut().play(&command).unwrap();
+        wait(&mut window);
+        search(&mut window, "10.0.10.3");
+        let found = lines(&window, DETAIL);
+        assert_eq!(
+            found,
+            ["10.0.10.3, À vérifier, Écrite sur Ancien 10.0.10.3"],
+            "{size:?}"
+        );
+    }
+}
+
+/// Un autre onglet, panneau ouvert : il montre l'autre schéma, et jamais, même une image, les adresses de celui d'avant.
+#[test]
+fn changer_d_onglet_panneau_ouvert_suit_le_schema() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = opened(size);
+        key(&mut window, Key::ArrowDown);
+        key(&mut window, Key::Enter);
+        settle(&mut window);
+        let first = lines(&window, DETAIL);
+        assert!(first.iter().any(|row| row.contains("PC-104")), "{first:?}");
+        window.key_press_modifiers(Modifiers::COMMAND, Key::N);
+        for _ in 0..40 {
+            window.step();
+            assert!(lines(&window, TABLE).is_empty() && lines(&window, DETAIL).is_empty());
+        }
+        wait(&mut window);
+        assert!(is_shown(&window, PANEL), "{size:?}");
+        assert!(read(&window).contains(texts::EMPTY), "{size:?}");
+        window.key_press_modifiers(Modifiers::COMMAND, Key::Tab);
+        for _ in 0..40 {
+            window.step();
+            // Rien de l'autre : il disait « Aucune adresse ».
+            let rows = lines(&window, DETAIL);
+            assert!(rows.is_empty() || rows == first || rows.iter().all(|row| row.starts_with("10.0.")));
+        }
+        wait(&mut window);
+        assert!(!read(&window).contains(texts::EMPTY), "{size:?}");
+        // Et le clavier y mène encore à un équipement.
+        search(&mut window, "PC-104");
+        key(&mut window, Key::Enter);
+        settle(&mut window);
+        assert_eq!(names_chosen(&window), ["PC-104"], "{size:?}");
+    }
 }
 
 /// « Adressage… », de l'onglet Réseau : le tiroir laisse la place, et revient avec le clavier sur le lien.
@@ -658,6 +802,18 @@ fn mesurer_les_images() {
     for (rank, own) in devices.iter_mut().enumerate() {
         let zone = rank % 400;
         own.address = Some(format!("10.{}.{}.{}/24", zone / 250, zone % 250, rank / 400 + 10));
+        // Et de quoi lire partout : une passerelle mal écrite, deux DNS, et une longue note.
+        own.details = kyf_app::model::noted(DeviceDetails {
+            gateway: format!("10.{}.{}.1 (HSRP)", zone / 250, zone % 250),
+            dns: "10.0.0.53, 10.0.1.53".to_owned(),
+            notes: format!(
+                "{}Ancienne adresse : 10.0.{}.{}.",
+                "Vu en salle 2, baie 14, rien à signaler.\n".repeat(20),
+                zone % 250,
+                rank / 400 + 100
+            ),
+            ..DeviceDetails::default()
+        });
     }
     let vlans = (0..400_usize).map(|rank| Vlan {
         id: object(&format!("v{rank}")),
@@ -672,6 +828,11 @@ fn mesurer_les_images() {
     let document = Document::new("Grand", devices, base.links().to_vec()).unwrap();
     let document = document.with_vlans(vlans.collect()).unwrap();
     let builder = builder(Theme::Light, [1920.0, 1080.0], 1.0).with_step_dt(1.0 / 60.0);
+    let (shared, start) = (Arc::new(document.clone()), Instant::now());
+    let own = kyf_app::addressing::Addressing::new(&shared);
+    let took = start.elapsed().as_secs_f64() * 1000.0;
+    println!("le calcul entier, sur un autre fil : {took:.1} ms");
+    assert!(own.ranges.iter().any(|range| !range.content.doubts.is_empty()));
     let mut window = with(builder, document);
     let image = |window: &mut Window| {
         let start = Instant::now();
@@ -730,6 +891,23 @@ fn mesurer_les_images() {
         (0..4).map(|_| image(&mut window)).collect::<Vec<_>>()
     });
     report("recherche", times.collect());
+    // Taper une adresse dans le tiroir, puis donner la prochaine libre : là, le calcul se fait sur le champ.
+    key(&mut window, Key::Escape);
+    key(&mut window, Key::Escape);
+    key(&mut window, Key::Escape);
+    settle(&mut window);
+    let chosen = window.state().session().document().devices()[3].id.clone();
+    window.state_mut().session_mut().select(Some(chosen));
+    window.run();
+    alt_enter(&mut window);
+    tab(&mut window, "Réseau");
+    settle(&mut window);
+    super::properties::enter(&mut window, "Adresse de gestion");
+    let times = "10.0.9.9/24".chars().flat_map(|sign| {
+        typed(&window, &sign.to_string());
+        (0..4).map(|_| image(&mut window)).collect::<Vec<_>>()
+    });
+    report("frappe, tiroir", times.collect());
 }
 
 #[cfg(windows)]
@@ -737,6 +915,26 @@ mod images {
     use super::*;
     use std::path::PathBuf;
     use std::sync::PoisonError;
+
+    /// La planche, avec des adresses mal écrites, et d'autres écrites dans des noms et des détails. Ouvre le panneau.
+    fn doubtful(window: &mut Window) {
+        let base = planche();
+        let mut devices = base.devices().to_vec();
+        device(&mut devices, "PC-102").address = Some("10.0.10.2 (VIP)".to_owned());
+        device(&mut devices, "PC-103").address = Some("10.0.10.20-29".to_owned());
+        device(&mut devices, "Imprimante-2").name = "Ancien 10.0.10.4".to_owned();
+        for name in ["PC-102", "PC-103", "PC-104"] {
+            device(&mut devices, name).details = kyf_app::model::noted(DeviceDetails {
+                gateway: "10.0.10.1 (HSRP)".to_owned(),
+                dns: "10.0.10.53".to_owned(),
+                ..DeviceDetails::default()
+            });
+        }
+        let links = base.links().to_vec();
+        let document = Document::paged("Siège", base.pages().to_vec(), devices, links).unwrap();
+        put(window, document.with_vlans(base.vlans().to_vec()).unwrap());
+        enter(window);
+    }
 
     /// La planche 2R. Écrit dans le dossier que nomme `KYFTOPO_CAPTURES`.
     #[test]
@@ -746,7 +944,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 14] = [
+        let scenes: [(&str, Act); 18] = [
             ("1-tableau", |window| {
                 enter(window);
             }),
@@ -838,6 +1036,35 @@ mod images {
                 window.step();
             }),
             ("14-texte-150", enter),
+            ("15-doute-plage", |window| {
+                doubtful(window);
+                key(window, Key::Enter);
+                key(window, Key::ArrowDown);
+                key(window, Key::ArrowDown);
+            }),
+            ("16-doute-hors-plage", |window| {
+                doubtful(window);
+                key(window, Key::End);
+                key(window, Key::Enter);
+                press(window, texts::EXPAND);
+            }),
+            ("17-doute-cherche", |window| {
+                doubtful(window);
+                search(window, "10.0.10.4");
+            }),
+            ("18-donnee", |window| {
+                click_on(window, "PC-201");
+                calm(window);
+                if !has_drawer(window) {
+                    alt_enter(window);
+                }
+                tab(window, "Réseau");
+                window.run_steps(30);
+                wait(window);
+                window.run_steps(30);
+                window.get_by_label(GIVE).click_accesskit();
+                window.run();
+            }),
             ("13-lecture-seule", |window| {
                 window.state_mut().session_mut().freeze(true);
                 enter(window);

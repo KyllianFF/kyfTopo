@@ -107,7 +107,9 @@ fn deux_vlan_qui_declarent_la_meme_plage_ont_le_meme_contenu() {
         .map(|one| one.vlan.as_ref().unwrap().number.number());
     assert_eq!(numbers.collect::<Vec<_>>(), [10, 20]);
     assert_eq!(own.ranges[0].content, own.ranges[1].content);
-    assert_eq!(own.ranges[0].content.free, 253);
+    // « 10.0.10.1/24 » dit une plage, et aussi une adresse : elle ne se propose pas.
+    assert_eq!(own.ranges[0].content.free, 252);
+    assert_eq!(own.ranges[0].content.next(), Some(ip("10.0.10.2")));
     assert_eq!(own.ranges[0].overlap, Some(Overlap { with: 1, others: 0 }));
     assert_eq!(own.points(), 1);
 }

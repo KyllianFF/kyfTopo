@@ -6,13 +6,16 @@
 //! - Une adresse, prise ou libre, compte dans la plus petite plage qui la contient, et nulle part ailleurs.
 //! - Notée par plusieurs équipements, ou deux fois par le même, elle n'est prise qu'une fois.
 //! - Le doublon est celui de la Revue : [`AddressBook`], et aucune autre règle.
+//! - Une adresse qui apparaît quelque part n'est jamais dite libre. Mal écrite dans un champ d'adresse, elle est prise, et le champ
+//!   s'annonce. Écrite ailleurs, dans un nom ou une note, elle est à vérifier : voir `mentions`.
 //! - La passerelle est celle que les équipements notent. Si aucun n'en note, c'est l'adresse de l'équipement du réseau qui en a une dans
 //!   plusieurs VLAN : il mène de l'un à l'autre. S'ils sont plusieurs, rien ne dit lequel : elle n'est « pas notée ».
 //! - Une adresse est hors de sa plage si le câble dit un VLAN, et qu'elle n'est dans aucune plage de ce VLAN.
 //!
 //! Rien ne se compte adresse par adresse : une plage est deux nombres, ses adresses sont triées, et ses trous sont ce qui reste.
 
-use crate::addresses::{AddressBook, Unread, Written, read};
+use crate::addresses::{AddressBook, Unread, Written, addresses_of, read};
+use crate::exporting::mask::addresses_in;
 use crate::following::Known;
 use crate::review::relays;
 use kyf_model::{Document, Interface, ObjectId, PortNature, VlanId};
@@ -24,6 +27,7 @@ use subnet::{Key, address, key};
 mod copy;
 mod expected;
 mod lines;
+mod mentions;
 mod search;
 mod subnet;
 pub mod texts;
@@ -31,6 +35,8 @@ pub mod texts;
 pub(crate) use copy::Row;
 use expected::Expected;
 pub use lines::{Kind, Line, Opened, Spot, Told};
+use mentions::Mentions;
+pub use mentions::{Doubt, Mentioned};
 pub use subnet::Subnet;
 
 /// Qui a une adresse : un équipement, ou l'une de ses interfaces. Ce sont des rangs dans le document.
@@ -68,6 +74,8 @@ pub struct Content {
     pub gaps: Vec<Gap>,
     /// Les plages plus petites qui y sont. Leurs adresses, libres ou prises, sont à elles.
     pub nested: Vec<Subnet>,
+    /// Celles qui sont écrites quelque part sans être à personne : elles ne se proposent pas.
+    pub doubts: Vec<Doubt>,
     /// Combien d'adresses sont libres.
     pub free: u128,
     /// Combien de doublons.
@@ -130,6 +138,13 @@ pub enum Source {
     Holder(Holder),
     /// Dans un VLAN : son rang.
     Vlan(usize),
+    /// Dans la passerelle d'un équipement.
+    Gateway {
+        /// Son rang.
+        device: usize,
+        /// Combien d'autres l'écrivent pareil.
+        others: usize,
+    },
 }
 
 /// Pourquoi une adresse n'a pas été comptée.
@@ -164,6 +179,10 @@ pub struct Uncounted {
     pub reason: Reason,
     /// Son doublon, sur la dernière ligne qui a cette adresse.
     pub clashes: Vec<Vec<usize>>,
+    /// Vrai si une adresse s'y lit quand même, et qu'elle est prise dans une plage.
+    pub is_held: bool,
+    /// Les adresses qui s'y lisent.
+    readable: Vec<Key>,
 }
 
 /// L'adressage d'un document. Un par état du document, à garder tant qu'il ne change pas.
@@ -178,6 +197,7 @@ pub struct Addressing {
     /// Combien de points sont à vérifier.
     points: usize,
     expected: Expected,
+    mentions: Mentions,
 }
 
 /// Sans les textes : ils décrivent le réseau de quelqu'un.
@@ -229,6 +249,21 @@ fn uncounted(text: &str, address: Option<IpAddr>, source: Source, reason: Reason
         source,
         reason,
         clashes: Vec::new(),
+        is_held: false,
+        readable: Vec::new(),
+    }
+}
+
+/// Un champ d'adresse mal écrit, et les adresses qui s'y lisent quand même.
+fn unread(text: &str, source: Source, why: Unread) -> Uncounted {
+    let reason = match why {
+        Unread::WrongPrefix { .. } => Reason::WrongMask,
+        Unread::NotAnAddress => Reason::Words,
+    };
+    let found = addresses_in(text).into_iter();
+    Uncounted {
+        readable: found.flat_map(|(first, last)| [key(first), key(last)]).collect(),
+        ..uncounted(text, None, source, reason)
     }
 }
 
@@ -236,10 +271,11 @@ fn uncounted(text: &str, address: Option<IpAddr>, source: Source, reason: Reason
 fn noted<'a>(document: &'a Document, others: &mut Vec<Uncounted>) -> Vec<Noted<'a>> {
     let mut all = Vec::new();
     for (device, own) in document.devices().iter().enumerate() {
-        let ports = own.interfaces.iter().enumerate().flat_map(|(port, own)| {
-            let more = own.details.iter().flat_map(|own| &own.more_addresses);
-            own.address.iter().chain(more).map(move |text| (Some(port), text))
-        });
+        let ports = own
+            .interfaces
+            .iter()
+            .enumerate()
+            .flat_map(|(port, own)| addresses_of(own).map(move |text| (Some(port), text)));
         let texts = own.address.iter().map(|text| (None, text)).chain(ports);
         for (port, text) in texts {
             let text = text.trim();
@@ -270,12 +306,13 @@ fn noted<'a>(document: &'a Document, others: &mut Vec<Uncounted>) -> Vec<Noted<'
                     } else {
                         Reason::Local
                     };
-                    others.push(uncounted(text, Some(written.address), source, reason));
+                    // « 10.0.11.0/24 » est un réseau pour son masque, mais pas dans une plage en /23.
+                    others.push(Uncounted {
+                        readable: vec![key(written.address)],
+                        ..uncounted(text, Some(written.address), source, reason)
+                    });
                 }
-                Err(Unread::WrongPrefix { .. }) => {
-                    others.push(uncounted(text, None, source, Reason::WrongMask));
-                }
-                Err(Unread::NotAnAddress) => others.push(uncounted(text, None, source, Reason::Words)),
+                Err(why) => others.push(unread(text, source, why)),
             }
         }
     }
@@ -350,6 +387,11 @@ impl Tree {
         rank
     }
 
+    /// La même, si elle y est celle d'une machine.
+    fn giving(&self, key: Key) -> Option<usize> {
+        self.smallest(key).filter(|rank| self.all[*rank].gives(key))
+    }
+
     /// Celles qui contiennent cette plage, de la plus petite à la plus grande.
     fn above(&self, rank: usize) -> impl Iterator<Item = usize> {
         std::iter::successors(self.parents[rank], |own| self.parents[*own])
@@ -367,23 +409,65 @@ fn hold(holders: &mut Vec<Holder>, own: Holder) {
     }
 }
 
-/// Les passerelles de chaque plage : celles que l'on note, sinon celle du seul équipement qui mène d'un VLAN à l'autre.
-fn gateways(document: &Document, tree: &Tree, held: &HashMap<usize, Held>) -> HashMap<usize, BTreeSet<Key>> {
+/// Les passerelles que l'on note, dans chaque plage. Ce qui n'en est pas une va dans `others`, une fois par texte : tout un étage a la même.
+fn noted_gateways(
+    document: &Document,
+    tree: &Tree,
+    others: &mut Vec<Uncounted>,
+) -> HashMap<usize, BTreeSet<Key>> {
     let mut all: HashMap<usize, BTreeSet<Key>> = HashMap::new();
-    let notes = document
-        .devices()
-        .iter()
-        .filter_map(|device| device.details.as_ref());
-    for text in notes
-        .map(|details| details.gateway.trim())
-        .filter(|text| !text.is_empty())
-    {
-        let Ok(written) = read(text) else { continue };
-        let key = key(written.address);
-        if let Some(rank) = tree.smallest(key).filter(|rank| tree.all[*rank].gives(key)) {
-            all.entry(rank).or_default().insert(key);
+    let mut told: HashMap<&str, usize> = HashMap::new();
+    for (device, own) in document.devices().iter().enumerate() {
+        let text = own.details.as_ref().map_or("", |own| own.gateway.trim());
+        if text.is_empty() {
+            continue;
         }
+        if let Some(Source::Gateway { others, .. }) = told.get(text).map(|rank| &mut others[*rank].source) {
+            *others += 1;
+            continue;
+        }
+        let source = Source::Gateway { device, others: 0 };
+        let wrong = match read(text) {
+            Ok(written) => {
+                let own = key(written.address);
+                let Some(range) = tree.smallest(own).map(|rank| tree.all[rank]) else {
+                    // Dans aucune plage de ce schéma : rien à y redire.
+                    continue;
+                };
+                if let Some(rank) = tree.giving(own) {
+                    all.entry(rank).or_default().insert(own);
+                    continue;
+                }
+                let reason = match range.ends() {
+                    (first, _) if first == own => Reason::Network,
+                    (_, last) if last == own => Reason::Broadcast,
+                    _ => Reason::Local,
+                };
+                uncounted(text, Some(written.address), source, reason)
+            }
+            Err(why) => {
+                let mut wrong = unread(text, source, why);
+                for own in &wrong.readable {
+                    if let Some(rank) = tree.giving(*own) {
+                        all.entry(rank).or_default().insert(*own);
+                        wrong.is_held = true;
+                    }
+                }
+                wrong
+            }
+        };
+        told.insert(text, others.len());
+        others.push(wrong);
     }
+    all
+}
+
+/// Les passerelles de chaque plage : celles que l'on note, sinon celle du seul équipement qui mène d'un VLAN à l'autre.
+fn gateways(
+    document: &Document,
+    mut all: HashMap<usize, BTreeSet<Key>>,
+    held: &HashMap<usize, Held>,
+) -> HashMap<usize, BTreeSet<Key>> {
     // Ceux qui ont une adresse dans plusieurs plages, par une interface de VLAN ou une sous-interface.
     let mut doors: BTreeMap<usize, BTreeSet<(usize, Key)>> = BTreeMap::new();
     for (rank, own) in held {
@@ -417,7 +501,7 @@ fn gateways(document: &Document, tree: &Tree, held: &HashMap<usize, Held>) -> Ha
 }
 
 /// Les trous d'une plage : ce que ni une adresse prise, ni une plage plus petite n'occupe.
-fn gaps(subnet: Subnet, taken: &[Taken], nested: &[Subnet]) -> (Vec<Gap>, u128) {
+fn gaps(subnet: Subnet, taken: &[Taken], nested: &[Subnet]) -> Vec<Gap> {
     let ((is_six, first), (_, last)) = subnet.usable();
     let points = taken.iter().map(|one| (key(one.address).1, key(one.address).1));
     let blocks = nested.iter().map(|own| {
@@ -426,11 +510,8 @@ fn gaps(subnet: Subnet, taken: &[Taken], nested: &[Subnet]) -> (Vec<Gap>, u128) 
     });
     let mut busy: Vec<(u128, u128)> = points.chain(blocks).collect();
     busy.sort_unstable();
-    let (mut gaps, mut free) = (Vec::new(), 0_u128);
-    let mut add = |from: u128, to: u128| {
-        gaps.push((address((is_six, from)), address((is_six, to))));
-        free = free.saturating_add((to - from).saturating_add(1));
-    };
+    let mut gaps = Vec::new();
+    let mut add = |from: u128, to: u128| gaps.push((address((is_six, from)), address((is_six, to))));
     // `None` : la plage va jusqu'à la dernière adresse qui existe, et elle est occupée.
     let mut next = Some(first);
     for (from, to) in busy {
@@ -443,7 +524,7 @@ fn gaps(subnet: Subnet, taken: &[Taken], nested: &[Subnet]) -> (Vec<Gap>, u128) 
     if let Some(start) = next.filter(|start| *start <= last) {
         add(start, last);
     }
-    (gaps, free)
+    gaps
 }
 
 impl Addressing {
@@ -473,17 +554,31 @@ impl Addressing {
                 range => uncounted.push(one.uncounted(range.map(|rank| tree.all[rank]))),
             }
         }
+        // Mal écrite, une adresse est prise quand même.
+        for one in &mut uncounted {
+            let Source::Holder(holder) = one.source else {
+                continue;
+            };
+            for own in &one.readable {
+                if let Some(rank) = tree.giving(*own) {
+                    let holders = held.entry(rank).or_default().entry(*own).or_default();
+                    hold(holders, holder);
+                    one.is_held = true;
+                }
+            }
+        }
+        let noted_gateways = noted_gateways(document, &tree, &mut uncounted);
         // Le même mot, écrit deux fois sur le même équipement, n'apprend rien de plus.
         uncounted.sort_by_key(|one| one.source);
         let mut seen: HashSet<(Option<usize>, String)> = HashSet::new();
         uncounted.retain(|one| match one.source {
             Source::Holder(own) => seen.insert((Some(own.device), one.text.clone())),
-            Source::Vlan(_) => true,
+            Source::Vlan(_) | Source::Gateway { .. } => true,
         });
 
         let mut clashes = clashes(document);
         let mut points: usize = clashes.values().map(Vec::len).sum();
-        let mut gateways = gateways(document, &tree, &held);
+        let mut gateways = gateways(document, noted_gateways, &held);
         points += gateways.values().filter(|own| own.len() > 1).count();
         let mut nested: Vec<Vec<Subnet>> = vec![Vec::new(); tree.all.len()];
         for (rank, parent) in tree.parents.iter().enumerate() {
@@ -491,13 +586,19 @@ impl Addressing {
                 nested[*parent].push(tree.all[rank]);
             }
         }
+        let mentions = Mentions::new(document);
         let contents: Vec<Arc<Content>> = nested
             .into_iter()
             .enumerate()
             .map(|(rank, nested)| {
                 let own = held.remove(&rank).unwrap_or_default();
                 let gateways = gateways.remove(&rank).unwrap_or_default();
-                Arc::new(content(tree.all[rank], own, &gateways, nested, &mut clashes))
+                Arc::new(content(
+                    tree.all[rank],
+                    (own, &gateways, nested),
+                    &mentions,
+                    &mut clashes,
+                ))
             })
             .collect();
         // Un doublon hors de toute plage se dit là où l'adresse se lit, après la dernière.
@@ -516,6 +617,7 @@ impl Addressing {
             strays,
             uncounted,
             expected,
+            mentions,
         }
     }
 
@@ -535,7 +637,13 @@ impl Addressing {
         self.ranges.is_empty() && self.strays.is_empty() && self.uncounted.is_empty()
     }
 
-    /// Une adresse libre à proposer à cet équipement, ou à ce port, et le rang de sa plage. `None` s'il en a déjà une qui convient, ou si rien
+    /// Où cette adresse est écrite, hors d'un champ d'adresse qui se lit.
+    pub fn mentioned(&self, address: IpAddr) -> Option<Mentioned> {
+        self.mentions.place(address)
+    }
+
+    /// Une adresse libre à proposer à cet équipement, ou à ce port, et le rang de sa plage. Elle est de la même famille que celle qu'elle
+    /// remplace : une IPv4 ne dépanne pas une IPv6. `None` s'il en a déjà une qui convient, ou si rien
     /// ne dit dans quelle plage la prendre.
     pub fn spare(&self, device: &ObjectId, port: Option<&ObjectId>) -> Option<(usize, IpAddr)> {
         let rank = self.document.rank(device)?;
@@ -549,10 +657,14 @@ impl Addressing {
             None => own.address.as_deref(),
         };
         let holder = Holder { device: rank, port };
-        let in_vlan = || {
+        let in_vlan = |before: Option<IpAddr>| {
             let vlan = self.expected.of(holder)?.vlan;
+            let is_same = |range: &Range| {
+                range.vlan.as_ref().is_some_and(|own| own.number == vlan)
+                    && before.is_none_or(|before| range.subnet.is_six() == before.is_ipv6())
+            };
             let all = self.ranges.iter().enumerate();
-            let mut all = all.filter(|(_, range)| range.vlan.as_ref().is_some_and(|own| own.number == vlan));
+            let mut all = all.filter(|(_, range)| is_same(range));
             all.find_map(|(rank, range)| Some((rank, range.content.next()?)))
         };
         let is_written = |text: &str| !text.trim().is_empty();
@@ -560,17 +672,40 @@ impl Addressing {
             // Un poste qui a son adresse sur un port n'en attend pas une seconde.
             let mut ports = own.interfaces.iter();
             let has_one = port.is_none() && ports.any(|port| port.address.as_deref().is_some_and(is_written));
-            return in_vlan().filter(|_| !has_one);
+            return in_vlan(None).filter(|_| !has_one);
         };
         let address = read(text).ok()?.address;
         let is_own = |stray: &Stray| stray.address == address && stray.holder.device == rank;
         if self.strays.iter().any(is_own) {
-            return in_vlan();
+            return in_vlan(Some(address));
         }
         let (at, taken) = self.taken(address)?;
         let is_double = taken.clashes.iter().any(|all| all.contains(&rank));
         let next = self.ranges.get(at)?.content.next();
         next.filter(|_| is_double).map(|next| (at, next))
+    }
+
+    /// Vrai si cette adresse peut aller à cet équipement, ou à ce port : elle est libre, ou déjà à lui. L'adresse de gestion est souvent celle
+    /// d'un port ; deux ports, eux, n'ont pas la même.
+    pub fn gives(&self, address: IpAddr, device: &ObjectId, port: Option<&ObjectId>) -> bool {
+        let Some(rank) = self.document.rank(device) else {
+            return false;
+        };
+        let Some((_, taken)) = self.taken(address) else {
+            let range = self.range_of(address).and_then(|rank| self.ranges.get(rank));
+            let at = key(address);
+            return range.is_some_and(|range| {
+                let after = range.content.gaps.partition_point(|(first, _)| key(*first) <= at);
+                let gap = after.checked_sub(1).and_then(|rank| range.content.gaps.get(rank));
+                gap.is_some_and(|(_, last)| at <= key(*last))
+            });
+        };
+        let ports = self.document.devices()[rank].interfaces.iter();
+        let port = port.and_then(|id| ports.clone().position(|own| own.id == *id));
+        let is_own = |holder: &Holder| {
+            holder.device == rank && (holder.port.is_none() || port.is_none() || holder.port == port)
+        };
+        !taken.holders.is_empty() && taken.holders.iter().all(is_own)
     }
 
     /// La plage où cette adresse est prise, et ce que l'on en sait.
@@ -609,9 +744,8 @@ fn clashes(document: &Arc<Document>) -> HashMap<IpAddr, Vec<Vec<usize>>> {
 /// Ce qu'il y a dans une plage.
 fn content(
     subnet: Subnet,
-    mut held: Held,
-    gateways: &BTreeSet<Key>,
-    nested: Vec<Subnet>,
+    (mut held, gateways, nested): (Held, &BTreeSet<Key>, Vec<Subnet>),
+    mentions: &Mentions,
     clashes: &mut HashMap<IpAddr, Vec<Vec<usize>>>,
 ) -> Content {
     for own in gateways {
@@ -626,13 +760,15 @@ fn content(
             clashes: clashes.remove(&address(own)).unwrap_or_default(),
         })
         .collect();
-    let (gaps, free) = gaps(subnet, &taken, &nested);
+    let (gaps, doubts) = mentions.split(gaps(subnet, &taken, &nested));
+    let size = |(first, last): &Gap| (key(*last).1 - key(*first).1).saturating_add(1);
     Content {
         doubles: taken.iter().map(|one| one.clashes.len()).sum(),
         taken,
+        free: gaps.iter().map(size).fold(0, u128::saturating_add),
         gaps,
         nested,
-        free,
+        doubts,
     }
 }
 

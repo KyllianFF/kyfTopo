@@ -2,7 +2,7 @@
 //!
 //! Une ligne n'est que des rangs : ses textes se font quand elle se voit. Une plage peut en avoir des milliers.
 
-use super::{Addressing, Content, Holder, Source, key, texts};
+use super::{Addressing, Content, Holder, Mentioned, Source, key, texts};
 use kyf_model::ObjectId;
 use std::net::IpAddr;
 
@@ -34,6 +34,13 @@ pub enum Line {
         /// Le rang du trou.
         gap: usize,
     },
+    /// Des adresses écrites quelque part sans être à personne : la plage, et leur rang.
+    Doubt {
+        /// Le rang de la plage.
+        range: usize,
+        /// Leur rang parmi celles de la plage.
+        doubt: usize,
+    },
     /// Une plage plus petite, à sa place dans celle qui la contient.
     Nested {
         /// Le rang de la plage.
@@ -62,7 +69,12 @@ impl Line {
     pub const fn is_stop(self) -> bool {
         matches!(
             self,
-            Self::Taken { .. } | Self::Gap { .. } | Self::Stray(_) | Self::Left(_) | Self::Asked(_)
+            Self::Taken { .. }
+                | Self::Gap { .. }
+                | Self::Doubt { .. }
+                | Self::Stray(_)
+                | Self::Left(_)
+                | Self::Asked(_)
         )
     }
 
@@ -166,16 +178,23 @@ impl Addressing {
                 let own = self.ranges.get(range).and_then(|own| own.content.gaps.get(gap));
                 (own.map(|own| own.0), None)
             }
+            Line::Doubt { range, doubt } => {
+                let own = self
+                    .ranges
+                    .get(range)
+                    .and_then(|own| own.content.doubts.get(doubt));
+                (
+                    own.map(|own| own.first),
+                    own.and_then(|own| written_on(own.place)),
+                )
+            }
             Line::Stray(rank) => {
                 let own = self.strays.get(rank);
                 (own.map(|own| own.address), own.map(|own| own.holder))
             }
             Line::Left(rank) => {
                 let own = self.uncounted.get(rank);
-                let holder = own.and_then(|own| match own.source {
-                    Source::Holder(holder) => Some(holder),
-                    Source::Vlan(_) => None,
-                });
+                let holder = own.and_then(|own| own.source.holder());
                 (own.and_then(|own| own.address), holder)
             }
             _ => (None, None),
@@ -278,6 +297,30 @@ impl Addressing {
                     ..empty
                 }
             }
+            Line::Doubt { range, doubt } => {
+                let own = content(range)?.doubts.get(doubt)?;
+                let note = texts::mentioned(self, own.place);
+                let told = Told {
+                    holder: written_on(own.place),
+                    copied: Some(own.first),
+                    ..empty
+                };
+                if own.first == own.last {
+                    Told {
+                        address: own.first.to_string(),
+                        name: texts::TO_CHECK.to_owned(),
+                        note,
+                        ..told
+                    }
+                } else {
+                    // Une suite prend toute la largeur : ce que l'on en dit va au bout.
+                    Told {
+                        address: format!("{} à {}", own.first, own.last),
+                        end: texts::to_check(&note),
+                        ..told
+                    }
+                }
+            }
             Line::Nested { range, nested } => {
                 let subnet = content(range)?.nested.get(nested)?;
                 let own = self.ranges.iter().find(|range| range.subnet == *subnet)?;
@@ -310,25 +353,20 @@ impl Addressing {
             },
             Line::Left(rank) => {
                 let own = self.uncounted.get(rank)?;
-                let note = texts::reason(own.reason);
-                let (name, end, holder) = match own.source {
-                    Source::Holder(holder) => {
-                        let said = self.holder(holder);
-                        (said.name, said.pages, Some(holder))
-                    }
-                    Source::Vlan(rank) => (
-                        texts::of_vlan(self.document.vlans().get(rank)?),
-                        String::new(),
-                        None,
-                    ),
+                let holder = own.source.holder();
+                let said = holder.map(|holder| self.holder(holder)).unwrap_or_default();
+                let name = match own.source {
+                    Source::Holder(_) => said.name,
+                    Source::Vlan(rank) => texts::of_vlan(self.document.vlans().get(rank)?),
+                    Source::Gateway { others, .. } => texts::and_others(said.name, others),
                 };
                 Told {
                     // « 10.0.60.5 » en chiffres ; « DHCP » en lettres.
                     address: kyf_model::one_line(&own.text),
                     is_address: own.address.is_some(),
                     name,
-                    note: note.to_owned(),
-                    end,
+                    note: texts::reason(own),
+                    end: said.pages,
                     holder,
                     copied: own.address,
                     ..empty
@@ -384,6 +422,25 @@ impl Addressing {
     }
 }
 
+impl Source {
+    /// L'équipement où mène une ligne.
+    fn holder(self) -> Option<Holder> {
+        match self {
+            Self::Holder(holder) => Some(holder),
+            Self::Vlan(_) => None,
+            Self::Gateway { device, .. } => Some(Holder { device, port: None }),
+        }
+    }
+}
+
+/// L'équipement sur lequel c'est écrit.
+fn written_on(place: Mentioned) -> Option<Holder> {
+    match place {
+        Mentioned::Device(device) => Some(Holder { device, port: None }),
+        Mentioned::Vlan(_) | Mentioned::Text(_) => None,
+    }
+}
+
 /// Ce que l'on dit de celui qui a une adresse.
 #[derive(Default)]
 pub(super) struct Said {
@@ -397,10 +454,11 @@ pub(super) struct Said {
 enum Part {
     Taken(usize),
     Gap(usize),
+    Doubt(usize),
     Nested(usize),
 }
 
-/// Ses adresses, ses trous et les plages qu'elle contient, mêlés dans l'ordre.
+/// Ses adresses, ses trous, celles à vérifier et les plages qu'elle contient, mêlés dans l'ordre.
 fn inside(range: usize, own: &Content) -> Vec<Line> {
     let taken = own.taken.iter().enumerate();
     let taken = taken.map(|(rank, one)| (key(one.address), Part::Taken(rank)));
@@ -408,13 +466,16 @@ fn inside(range: usize, own: &Content) -> Vec<Line> {
     let gaps = gaps.map(|(rank, gap)| (key(gap.0), Part::Gap(rank)));
     let nested = own.nested.iter().enumerate();
     let nested = nested.map(|(rank, one)| (one.ends().0, Part::Nested(rank)));
-    let mut parts: Vec<_> = taken.chain(gaps).chain(nested).collect();
+    let doubts = own.doubts.iter().enumerate();
+    let doubts = doubts.map(|(rank, one)| (key(one.first), Part::Doubt(rank)));
+    let mut parts: Vec<_> = taken.chain(gaps).chain(nested).chain(doubts).collect();
     parts.sort_by_key(|(at, _)| *at);
     let mut all = Vec::with_capacity(parts.len());
     for (_, part) in parts {
         match part {
             Part::Taken(taken) => add_taken(range, taken, own, &mut all),
             Part::Gap(gap) => all.push(Line::Gap { range, gap }),
+            Part::Doubt(doubt) => all.push(Line::Doubt { range, doubt }),
             Part::Nested(nested) => all.push(Line::Nested { range, nested }),
         }
     }

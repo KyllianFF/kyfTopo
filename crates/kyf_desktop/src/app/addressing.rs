@@ -7,9 +7,10 @@ use crate::review::Travel;
 use crate::theme::Palette;
 use eframe::egui::{Context, Id, Ui};
 use kyf_app::Command;
-use kyf_app::addressing::texts;
+use kyf_app::addressing::{Addressing, texts};
 use kyf_app::model::ObjectId;
 use std::net::IpAddr;
+use std::sync::Arc;
 
 impl App {
     /// Le panneau, en lecture.
@@ -105,7 +106,8 @@ impl App {
         self.travel = self.open.shown().and_then(|work| Travel::new(work, from, to));
     }
 
-    /// « La donner à… » : l'adresse libre remplace celle de l'équipement, ou de ce port. Un seul pas, que « Annuler » défait.
+    /// « La donner à… » : l'adresse libre remplace celle de l'équipement, ou de ce port. Un seul pas, que « Annuler » défait. Ce qui se tapait
+    /// s'écrit d'abord : si cela prend l'adresse, elle ne se donne pas.
     pub(super) fn give_address(&mut self, port: Option<ObjectId>, address: IpAddr, ctx: &Context) {
         self.keep_typing(ctx);
         let Some(device) = self.session().selected() else {
@@ -120,18 +122,24 @@ impl App {
             }
             None => device.address.clone(),
         };
-        let prefix = self
-            .addressing
-            .known(self.open.session())
-            .and_then(|own| own.ranges.get(own.range_of(address)?))
-            .map(|range| range.subnet.prefix());
+        let session = self.open.session();
+        let known = self.addressing.known(session).cloned();
+        let known = known.unwrap_or_else(|| Arc::new(Addressing::new(session.shared())));
+        if !known.gives(address, &id, port.as_ref()) {
+            return self.say(texts::no_longer_free(address));
+        }
+        let range = known.range_of(address).and_then(|rank| known.ranges.get(rank));
+        let prefix = range.map(|range| range.subnet.prefix());
         let command = Command::SetAddress {
             device: id,
             port,
             address: texts::written(address, prefix, before.as_deref()),
         };
         match self.session_mut().play(&command) {
-            Ok(Some(_)) => self.say(texts::given(address, &name, self.session().version())),
+            Ok(Some(_)) => {
+                let now = self.session().version();
+                self.say(texts::given(address, &name, before.as_deref(), now));
+            }
             Ok(None) => {}
             Err(refused) => self.refuse(&refused, ctx),
         }
