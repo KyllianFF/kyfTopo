@@ -241,7 +241,7 @@ fn l_onglet_montre_les_ports_leur_lien_leur_etat_et_leurs_vlan() {
     assert_eq!(area(&window, DRAWER).width(), 460.0);
     tab(&mut window, "Général");
     settle(&mut window);
-    assert_eq!(area(&window, DRAWER).width(), 340.0);
+    assert_eq!(area(&window, DRAWER).width(), 360.0);
 }
 
 /// Un clic sur l'autre bout y va, et le tiroir suit.
@@ -1667,7 +1667,7 @@ fn l_onglet_tient_de_470_a_3440() {
     for size in [
         [470.0, 540.0],
         [620.0, 540.0],
-        [793.0, 700.0],
+        [813.0, 700.0],
         [900.0, 700.0],
         [1280.0, 800.0],
         [3440.0, 1440.0],
@@ -1679,7 +1679,7 @@ fn l_onglet_tient_de_470_a_3440() {
         let wanted = if size[0] < 620.0 {
             size[0]
         } else {
-            (size[0] - 452.0).clamp(340.0, 460.0)
+            (size[0] - 452.0).clamp(360.0, 460.0)
         };
         assert_eq!(own.width(), wanted, "{size:?}");
         if size[0] > 620.0 {

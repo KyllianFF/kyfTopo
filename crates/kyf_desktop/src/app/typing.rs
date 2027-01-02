@@ -6,6 +6,7 @@ use crate::drawer::Room;
 use crate::properties::panel::See;
 use crate::properties::{self, Ask, Click, Hands, Then, Typed};
 use crate::rename::{Named, place_on};
+use crate::review::Travel;
 use crate::theme::Palette;
 use eframe::egui::{Context, Event, Key, Ui};
 use kyf_app::details;
@@ -205,6 +206,14 @@ impl App {
         }
     }
 
+    /// « Centrer sur la vue » : l'équipement va au milieu de ce que laissent les barres et le tiroir. Rien d'autre ne change.
+    fn center_on(&mut self, device: &ObjectId, bars: &Bars) {
+        let session = self.open.session();
+        let (from, to) = (session.view(), session.view_around(device, bars.insets()));
+        let pair = self.open.shown().zip(to);
+        self.travel = pair.and_then(|(work, to)| Travel::new(work, from, to));
+    }
+
     /// Ferme le tiroir et rend le clavier à l'équipement. `rings` : son cadre se montre.
     pub(super) fn close_properties(&mut self, ui: &Ui, rings: bool) {
         self.keep_field(ui.ctx());
@@ -244,6 +253,7 @@ impl App {
             match ask {
                 Ask::Close { by_key } => self.close_properties(ui, by_key),
                 Ask::Do(action) => self.act(action, bars, ui),
+                Ask::Center(device) => self.center_on(&device, bars),
                 Ask::Lock(locked) => self.set(DeviceSetting::Locked(locked), ui.ctx()),
                 Ask::Size(size) => self.set(DeviceSetting::Size(size), ui.ctx()),
                 // Les ports choisis : on vient de le demander, comme avec Entrée.
@@ -400,7 +410,9 @@ impl App {
                     }
                 }
                 let device = self.session().document().device(&typed.device);
-                let renamed = device.filter(|_| report.is_some() && typed.field == details::Field::Name);
+                let renamed = device.filter(|_| {
+                    report.is_some() && matches!(typed.field, details::Field::Name | details::Field::Title)
+                });
                 if let Some(device) = renamed {
                     let notice = texts::renamed(&device.name);
                     self.properties.tell(typed.work, notice.text);
@@ -469,7 +481,9 @@ impl App {
             let document = self.session().document();
             let own = || details::device(document, &typed.device);
             let value = match &typed.field {
-                details::Field::Name => document.device(&typed.device).map(|device| device.name.clone()),
+                details::Field::Name | details::Field::Title => {
+                    document.device(&typed.device).map(|device| device.name.clone())
+                }
                 details::Field::PortAddress(port) => own().and_then(|own| {
                     let one = own.port_addresses.iter().find(|one| one.port == port)?;
                     Some(one_line(one.address))

@@ -3290,9 +3290,9 @@ fn bandeau_tiroir_et_ports_dans_tous_les_ordres_rendent_la_vue() {
                             });
                         }
                         Drawer => {
-                            let by = 900.0 - 340.0 - 12.0 - 24.0 - 26.0 - at(&bench).x;
+                            let by = 900.0 - 360.0 - 12.0 - 24.0 - 26.0 - at(&bench).x;
                             let drawer = bench.window.state_mut().drawer_mut();
-                            drawer.open(340.0);
+                            drawer.open(360.0);
                             drawer.slide(egui::vec2(by, 0.0), false);
                         }
                         Ports => {

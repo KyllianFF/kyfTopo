@@ -4,7 +4,7 @@
 //! ne dessine que les lignes qui se voient : un équipement peut avoir 4 096 ports.
 
 use super::addresses::shortened;
-use super::panel::{BODY_PAD, See};
+use super::panel::{See, body_pad};
 use super::pieces::{Note, Tone};
 use super::port_fields::Form;
 use super::{Active, Ask, Enter, Entry, Properties};
@@ -420,7 +420,7 @@ impl Properties {
         }
         if self.ports.slack {
             // Une liste courte n'aurait pas de quoi défiler.
-            let room = ui.clip_rect().bottom() - BODY_PAD.y - ui.cursor().top();
+            let room = ui.clip_rect().bottom() - (body_pad(ui).y - 1.0) - ui.cursor().top();
             ui.add_space(room.max(0.0));
         }
     }

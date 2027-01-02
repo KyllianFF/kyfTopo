@@ -29,7 +29,7 @@ pub use bundle::{
 pub use cable::{
     CableDetails, CableEnd, CableVlans, NamedVlan, PortSpeed, Shared, WRITES_BOTH, cable, more_vlans,
 };
-pub use device::{DeviceDetails, PortAddress, address_doubt, device};
+pub use device::{DeviceDetails, MainAddress, PortAddress, address_doubt, device};
 pub use front::{Column, Front, Series, Socket, front};
 pub use inventory::{
     CRITICALITIES, CRITICALITY, DIFFERENT, Day, EMPTY, Known, ONE_BY_ONE, PLACE, STATUS, STATUSES, TOGETHER,

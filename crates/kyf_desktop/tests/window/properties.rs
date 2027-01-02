@@ -120,8 +120,8 @@ fn un_clic_ouvre_le_tiroir_quand_il_a_la_place() {
     for (size, opens) in [
         ([470.0, 540.0], false),
         ([620.0, 540.0], false),
-        ([791.0, 700.0], false),
-        ([793.0, 700.0], true),
+        ([811.0, 700.0], false),
+        ([813.0, 700.0], true),
         ([1280.0, 800.0], true),
         ([3440.0, 1440.0], true),
     ] {
@@ -142,10 +142,10 @@ fn un_clic_ouvre_le_tiroir_quand_il_a_la_place() {
             assert_eq!((own.width(), own.bottom()), (all.width(), all.bottom()));
             assert!(!is_shown(&window, "Outils") && !is_shown(&window, SMALL));
         } else {
-            assert_eq!((own.width(), own.right()), (340.0, all.right() - 12.0));
+            assert_eq!((own.width(), own.right()), (360.0, all.right() - 12.0));
             assert!(!own.intersects(tools), "{size:?} {own:?} {tools:?}");
             let middle = if opens {
-                (size[0] - 352.0) / 2.0
+                (size[0] - 372.0) / 2.0
             } else {
                 size[0] / 2.0
             };
@@ -248,7 +248,7 @@ fn seul_un_clic_l_ouvre_et_il_suit_le_choix() {
 /// Un double clic renomme toujours sur le plan : le tiroir n'arrive pas sous le pointeur entre les deux clics, et le plan ne bouge pas.
 #[test]
 fn un_double_clic_renomme_toujours() {
-    for size in [[793.0, 700.0], [900.0, 700.0], [1280.0, 800.0]] {
+    for size in [[813.0, 700.0], [900.0, 700.0], [1280.0, 800.0]] {
         for name in ["PC-201", "SW-Core", "PC-101"] {
             let mut window = sized(size, Sample::Siege);
             let (place, before) = (at(&window, name), view(&window));
@@ -268,7 +268,7 @@ fn le_plan_laisse_voir_l_equipement() {
     for size in [
         [470.0, 540.0],
         [620.0, 540.0],
-        [793.0, 700.0],
+        [813.0, 700.0],
         [900.0, 700.0],
         [1280.0, 800.0],
     ] {
@@ -1071,7 +1071,7 @@ fn proprietes_est_au_clic_droit_a_toutes_les_tailles() {
     for size in [
         [470.0, 540.0],
         [620.0, 540.0],
-        [791.0, 600.0],
+        [811.0, 600.0],
         [900.0, 700.0],
         [3440.0, 1440.0],
     ] {
@@ -1119,7 +1119,7 @@ fn tiroir_ouvert_la_petite_barre_ne_cache_rien() {
     let (mut whole, mut sign) = (0, 0);
     for size in [
         [620.0, 540.0],
-        [793.0, 600.0],
+        [813.0, 600.0],
         [900.0, 700.0],
         [1280.0, 800.0],
         [3440.0, 1440.0],
@@ -1155,10 +1155,10 @@ fn tiroir_ouvert_la_petite_barre_ne_cache_rien() {
     assert!(whole > 0 && sign > 0, "{whole} {sign}");
 }
 
-/// Verrouillé : le type se lit en entier, et le mot laisse sa place au cadenas.
+/// Verrouillé : le type se lit en entier, et le cadenas le dit en haut, à gauche des boutons.
 #[test]
 fn verrouille_ne_coupe_pas_le_type() {
-    for (name, says) in [("SW-Etage1", false), ("PC-101", true)] {
+    for name in ["SW-Etage1", "PC-101"] {
         let mut window = wide();
         show(&mut window, name);
         window.get_by_label("Actions sur l'équipement").click();
@@ -1178,7 +1178,14 @@ fn verrouille_ne_coupe_pas_le_type() {
             })
             .collect();
         assert!(drawn.contains(&kind), "{kind} {drawn:?}");
-        assert_eq!(drawn.contains(&"Verrouillé".to_owned()), says, "{name}");
+        // Au survol du cadenas, son mot.
+        let more = window.get_by_label("Actions sur l'équipement").rect();
+        window.event(Event::PointerMoved(more.center() - vec2(28.0, 0.0)));
+        window.run_steps(60);
+        let drawn = window.output().shapes.iter().any(
+            |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Verrouillé"),
+        );
+        assert!(drawn, "{name}");
     }
 }
 
@@ -1350,8 +1357,8 @@ mod images {
             for size in [
                 [470.0, 540.0],
                 [620.0, 540.0],
-                [791.0, 600.0],
-                [793.0, 600.0],
+                [811.0, 600.0],
+                [813.0, 600.0],
                 [900.0, 700.0],
                 [1280.0, 800.0],
                 [3440.0, 1440.0],

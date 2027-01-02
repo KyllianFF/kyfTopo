@@ -4,13 +4,11 @@ use super::cable::Chosen;
 use super::pieces::{Note, Tone, choice, label, steps};
 use super::relation::Shown;
 use super::{Active, Ask, Enter, Entry, Properties, Tab, Typed, entry_id};
-use crate::also;
-use crate::bar::drop_down_until;
-use crate::drawings::Drawings;
+use crate::bar::MEDIUM;
 use crate::theme::{Palette, RADIUS_PANEL, SMALL, TEXT, regular, strong};
 use crate::widgets::{
-    Button, Field, GAP, Glyph, Line, Look, SMALL_HEIGHT, announce, bound, bound_to, clip_node, enter_field,
-    focus_ring, menu_rule, scroll_edge, scroll_style, written,
+    Button, Field, GAP, Glyph, Look, SMALL_HEIGHT, announce, bound, bound_to, clip_node, enter_field,
+    focus_ring, scroll_edge, scroll_style, written,
 };
 use eframe::egui::{
     self, Color32, Event, Id, Key, Order, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui,
@@ -19,38 +17,32 @@ use eframe::egui::{
 use kyf_app::details::{self, DeviceDetails, FieldError};
 use kyf_app::files::Work;
 use kyf_app::model::ObjectId;
-use kyf_app::page_texts;
 use kyf_app::review::texts;
 use kyf_app::session::Session;
-use kyf_app::shortcuts::{self, Action};
 
-/// Hauteur de l'en-tête et de la rangée des onglets, filet compris.
+/// Hauteur de l'en-tête d'un câble ou de plusieurs objets, et de la rangée des onglets, filet compris.
 const HEAD: f32 = 59.0;
-const TABS: f32 = 32.0;
+const TABS: f32 = 33.0;
 /// La rangée de « ← Revue ».
 const BACK: f32 = 31.0;
-/// Marges de l'en-tête : à gauche, à droite, en haut ; puis entre ses morceaux.
-const HEAD_PAD: (f32, f32, f32) = (12.0, 8.0, 9.0);
+/// Marges de l'en-tête : à droite, en haut ; puis entre ses morceaux.
+const HEAD_PAD: (f32, f32) = (8.0, 9.0);
 const BETWEEN: f32 = 10.0;
-/// Côté de l'image de l'équipement, et d'un bouton de l'en-tête.
+/// La place du trait d'un câble dans l'en-tête, et le côté d'un bouton.
 pub(super) const PICTURE: f32 = 40.0;
 const SQUARE: f32 = 30.0;
-/// Au bord de la rangée des onglets, puis de chaque côté d'un mot : à l'aise, puis serré.
-const TAB_EDGE: f32 = 6.0;
-const TAB_PAD: (f32, f32) = (6.0, 4.0);
+/// Au bord de la rangée des onglets, de chaque côté d'un mot, à l'aise puis serré, et entre deux onglets quand le tiroir est en bas : de
+/// côté, ils se partagent la largeur.
+const TAB_EDGE: f32 = 9.0;
+const TAB_PAD: (f32, f32) = (7.0, 4.0);
+const TAB_GAP: f32 = 8.0;
 /// Entre un onglet et son nombre.
 const COUNT: f32 = 4.0;
-/// Marges du corps, puis entre deux rangées, et entre un libellé et son champ.
-pub(super) const BODY_PAD: Vec2 = vec2(12.0, 11.0);
+/// Entre deux rangées, et entre un libellé et son champ.
 pub(super) const ROWS: f32 = 9.0;
 pub(super) const UNDER_LABEL: f32 = 3.0;
-/// Un équipement dont la place ne bouge pas.
-const LOCKED: &str = "Verrouillé";
-/// Le bouton « ··· », et sa liste.
-const MORE: &str = "Actions sur l'équipement";
-const MENU: f32 = 230.0;
 /// La croix.
-const CLOSE: &str = "Fermer les propriétés";
+pub(super) const CLOSE: &str = "Fermer les propriétés";
 /// Combien de noms se lisent quand plusieurs objets sont choisis. Le reste ne tiendrait pas.
 const MOST_NAMES: usize = 12;
 
@@ -72,6 +64,12 @@ pub(super) struct Row<'a> {
     pub font: egui::FontId,
 }
 
+/// Les marges du corps : de côté, puis en bas d'une fenêtre étroite. Les filets entre deux rubriques vont d'un bord à l'autre.
+pub(super) fn body_pad(ui: &Ui) -> Vec2 {
+    let is_below = ui.ctx().content_rect().width() < MEDIUM;
+    Vec2::splat(if is_below { 12.0 } else { 16.0 })
+}
+
 impl Properties {
     /// Le pose s'il se voit. Rend ce qu'il demande.
     pub fn show(&mut self, ui: &Ui, see: &See<'_>) -> Vec<Ask> {
@@ -87,6 +85,7 @@ impl Properties {
             refusal.as_deref().unwrap_or_default(),
         );
         self.hush(see.work);
+        self.say_copied(ui);
         announce(ui, "saisie gardée", ui.max_rect().min, &self.said);
         let Some((room, target)) = self.room.zip(self.target.clone()) else {
             return asks;
@@ -142,8 +141,8 @@ impl Properties {
                 let head = rect.with_max_y(rect.top() + HEAD);
                 match (&single, &chosen) {
                     (Some((device, own)), _) => {
-                        self.head(ui, see, head, (title.as_str(), Some(own), None), &mut asks);
-                        let tabs = Rect::from_min_size(head.left_bottom(), vec2(rect.width(), TABS));
+                        let low = self.heads(ui, see, rect, (*device, own), &mut asks);
+                        let tabs = Rect::from_min_size(pos2(rect.left(), low), vec2(rect.width(), TABS));
                         self.tabs(ui, see.palette, tabs, own, &mut asks);
                         let body = rect.with_min_y(tabs.bottom());
                         let name = self.tab.name();
@@ -157,7 +156,7 @@ impl Properties {
                         });
                     }
                     (None, Some(chosen)) => {
-                        self.head(ui, see, head, (title.as_str(), None, Some(chosen)), &mut asks);
+                        self.head(ui, see, head, (title.as_str(), Some(chosen)), &mut asks);
                         let body = rect.with_min_y(head.bottom());
                         self.body(ui, see, body, (Role::Group, &title), |own_ui, ui| match chosen {
                             Chosen::One(link, own) => own_ui.cable(ui, see, (link, own), &mut asks),
@@ -171,15 +170,15 @@ impl Properties {
                         });
                     }
                     (None, None) if target.cables == 0 => {
-                        self.head(ui, see, head, (title.as_str(), None, None), &mut asks);
+                        self.head(ui, see, head, (title.as_str(), None), &mut asks);
                         let body = rect.with_min_y(head.bottom());
                         self.body(ui, see, body, (Role::Group, &title), |own_ui, ui| {
                             own_ui.together(ui, see, &target.devices, &mut asks);
                         });
                     }
                     (None, None) => {
-                        self.head(ui, see, head, (title.as_str(), None, None), &mut asks);
-                        let body = rect.with_min_y(head.bottom()).shrink2(BODY_PAD);
+                        self.head(ui, see, head, (title.as_str(), None), &mut asks);
+                        let body = rect.with_min_y(head.bottom()).shrink2(body_pad(ui));
                         let mut ui = ui.new_child(UiBuilder::new().max_rect(body));
                         Note::new(Tone::Plain, details::CHOOSE_ONE.to_owned()).show(&mut ui, see.palette);
                     }
@@ -218,55 +217,30 @@ impl Properties {
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, line);
     }
 
+    /// L'en-tête d'un câble, d'une relation ou de plusieurs objets. Celui d'un équipement est dans [`super::head`].
     fn head(
         &mut self,
         ui: &mut Ui,
         see: &See<'_>,
         rect: Rect,
-        (title, single, cable): (&str, Option<&DeviceDetails<'_>>, Option<&Chosen<'_>>),
+        (title, cable): (&str, Option<&Chosen<'_>>),
         asks: &mut Vec<Ask>,
     ) {
         let palette = see.palette;
-        let (left, right, top) = HEAD_PAD;
-        let mut x = rect.left() + left;
-        if single.is_some() {
-            self.picture(ui, see, pos2(x, rect.top() + top));
-            x += PICTURE + BETWEEN;
-        }
+        let (right, top) = HEAD_PAD;
+        let mut x = rect.left() + body_pad(ui).x;
         let middle = rect.top() + top + PICTURE / 2.0;
         if let Some(chosen) = cable {
             chosen.trace(ui, see.palette, pos2(x, middle));
             x += PICTURE + BETWEEN;
         }
         let actions = cable.and_then(Chosen::actions);
-        let has_more = single.is_some() || actions.is_some();
         let square =
             |right: f32| Rect::from_center_size(pos2(right - SQUARE / 2.0, middle), Vec2::splat(SQUARE));
         let close = square(rect.right() - right);
         let more = square(close.left() - GAP);
-        let mut end = if has_more { more } else { close }.left() - BETWEEN;
-        let under = match (single, cable) {
-            (Some(own), _) => own.kind.to_owned(),
-            (None, Some(chosen)) => chosen.under(),
-            _ => names(see.session),
-        };
-        if single.is_some_and(|own| own.locked) {
-            let lay = |text: &str, font| ui.painter().layout_no_wrap(text.to_owned(), font, palette.second);
-            let word = lay(LOCKED, regular(SMALL));
-            let at = pos2(end - word.size().x, middle - word.size().y / 2.0);
-            // Le type passe avant le mot : sans la place des deux, le cadenas reste seul.
-            let fits = x + lay(&under, regular(13.0)).size().x <= at.x - 19.0 - BETWEEN;
-            let sign = pos2(if fits { at.x - 12.0 } else { end - 7.0 }, middle);
-            Glyph::Lock.paint_in(ui.painter(), sign, 14.0, palette.second);
-            if fits {
-                ui.painter().galley(at, word, palette.second);
-            } else {
-                let place = Rect::from_center_size(sign, Vec2::splat(SQUARE - 8.0));
-                let sign = ui.interact(place, ui.scope_id().with("cadenas"), Sense::hover());
-                sign.on_hover_text(LOCKED);
-            }
-            end = sign.x - 7.0 - BETWEEN;
-        }
+        let end = if actions.is_some() { more } else { close }.left() - BETWEEN;
+        let under = cable.map_or_else(|| names(see.session), Chosen::under);
         let room = (end - x).max(0.0);
         let name = Rect::from_min_size(pos2(x, rect.top() + top - 1.0), vec2(room, 22.0));
         let kind = Rect::from_min_size(name.left_bottom(), vec2(room, 18.0));
@@ -277,8 +251,7 @@ impl Properties {
             whole.size().x > room
         });
         let node = ui.interact(name.union(kind), ui.scope_id().with("titre"), Sense::hover());
-        let lock = single.filter(|own| own.locked).map_or("", |_| ", verrouillé");
-        let spoken = format!("{title}, {under}{lock}");
+        let spoken = format!("{title}, {under}");
         node.widget_info(|| WidgetInfo::labeled(Role::Heading, true, &spoken));
         match is_cut {
             [false, false] => {}
@@ -286,110 +259,13 @@ impl Properties {
             [false, true] => _ = node.on_hover_text(&under),
             [true, true] => _ = node.on_hover_text(format!("{title}\n{under}")),
         }
-
-        let mut child = ui.new_child(UiBuilder::new().max_rect(close));
-        let button = Button::glyph(CLOSE, Glyph::Close).tip("Fermer (Échap)");
-        let button = button.height(SQUARE).width(SQUARE).show(&mut child, palette);
-        self.own.push(button.id);
-        if button.clicked() {
-            let by_key = !ui.input(|input| input.pointer.any_released());
-            asks.push(Ask::Close { by_key });
-        }
-        let line = Stroke::new(1.0, palette.rule);
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, line);
         // Les commandes de plusieurs objets sont au clic droit.
-        if !has_more {
-            return;
+        if let Some(name) = actions {
+            self.more(ui, see, more, (name, None), asks);
         }
-        let name = actions.unwrap_or(MORE);
-        let mut child = ui.new_child(UiBuilder::new().max_rect(more));
-        let button = Button::glyph(name, Glyph::More).height(SQUARE).width(SQUARE);
-        let button = button.show(&mut child, palette);
-        self.own.push(button.id);
-        let target = see.session.selection();
-        drop_down_until(&button, palette, name, also::closes(ui), |ui| {
-            let is_ready = see.session.changes();
-            if single.is_some()
-                && let Some(page) = also::inside(ui, palette, see.session, target, MENU)
-            {
-                asks.extend(page.map(Ask::Also));
-                return;
-            }
-            if let Some(own) = single {
-                let text = if own.locked {
-                    "Déverrouiller sa place"
-                } else {
-                    "Verrouiller sa place"
-                };
-                let line = Line::new(Role::MenuItem, text, MENU).enabled(is_ready);
-                if line.show(ui, palette).clicked() {
-                    asks.push(Ask::Lock(!own.locked));
-                }
-                menu_rule(ui, palette, MENU);
-                if is_ready {
-                    let page = also::line(ui, palette, see.session, target, MENU);
-                    asks.extend(page.map(Ask::Also));
-                    menu_rule(ui, palette, MENU);
-                }
-            }
-            // Un câble seul ne se copie pas.
-            let copies: &[Action] = if single.is_some() {
-                &[Action::Copy, Action::Duplicate]
-            } else {
-                &[]
-            };
-            for &action in copies {
-                let (name, key) =
-                    shortcuts::of(action).map_or(("", String::new()), |line| (line.name, line.key()));
-                let line = Line::new(Role::MenuItem, name, MENU).key(&key);
-                let line = line.enabled(is_ready || action == Action::Copy);
-                if line.show(ui, palette).clicked() {
-                    asks.push(Ask::Do(action));
-                }
-            }
-            if single.is_some() {
-                menu_rule(ui, palette, MENU);
-            }
-            let key = crate::bar::key(Action::Delete);
-            let is_elsewhere = also::is_elsewhere(see.session, target);
-            let name = if is_elsewhere {
-                page_texts::LEAVE
-            } else {
-                "Retirer"
-            };
-            let line = Line::new(Role::MenuItem, name, MENU).key(&key).alert();
-            if line.enabled(is_ready).show(ui, palette).clicked() {
-                asks.push(Ask::Do(Action::Delete));
-            }
-            if is_elsewhere {
-                let line = Line::new(Role::MenuItem, page_texts::ERASE, MENU).alert();
-                if line.enabled(is_ready).show(ui, palette).clicked() {
-                    asks.push(Ask::Erase);
-                }
-            }
-        });
-    }
-
-    /// L'image de l'équipement.
-    fn picture(&mut self, ui: &Ui, see: &See<'_>, at: egui::Pos2) {
-        let only = self.target.as_ref().and_then(|target| target.devices.first());
-        let Some(device) = only.and_then(|id| see.session.document().device(id)) else {
-            return;
-        };
-        let kind = &*device.kind;
-        if self.picture.as_ref().is_none_or(|(own, _)| own != kind) {
-            self.picture = Some((kind.to_owned(), Drawings::new([kind])));
-        }
-        let Some((_, drawings)) = &mut self.picture else {
-            return;
-        };
-        let side = f64::from(PICTURE * ui.ctx().pixels_per_point());
-        drawings.begin([side; 3], false);
-        let center = at + Vec2::splat(PICTURE / 2.0);
-        drawings.paint(ui.painter(), kind, center, PICTURE);
-        if drawings.late() {
-            ui.ctx().request_repaint();
-        }
+        self.closes(ui, palette, close, asks);
+        let line = Stroke::new(1.0, palette.outline);
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, line);
     }
 
     fn tabs(
@@ -430,12 +306,15 @@ impl Properties {
         let pad = if fits { TAB_PAD.0 } else { TAB_PAD.1 };
         // Encore trop juste : les deux bords donnent ce qu'il manque.
         let edge = ((rect.width() - words - pad * pads) / 2.0).clamp(1.0, TAB_EDGE);
+        let spare = ((rect.width() - 2.0 * edge - words - pad * pads) / (tabs.len() - 1) as f32).max(0.0);
+        let is_below = self.room.is_some_and(|room| room.is_below);
+        let gap = if is_below { spare.min(TAB_GAP) } else { spare };
         let mut left = rect.left() + edge;
         let mut next = None;
         for (tab, name, count) in tabs {
             let width = needs(&name, &count) + 2.0 * pad;
             let place = Rect::from_min_size(pos2(left, rect.top()), vec2(width, rect.height()));
-            left += width;
+            left += width + gap;
             let is_on = tab == self.tab;
             // Celui où les flèches viennent d'aller a déjà le clavier : il n'est retenu qu'à l'image suivante.
             let is_stop = is_on || ui.memory(|memory| memory.has_focus(tab_id(tab)));
@@ -508,7 +387,8 @@ impl Properties {
         }
         self.ports.shift = 0.0;
         let out = scroll.show(&mut child, |ui| {
-            let margin = egui::Margin::symmetric(BODY_PAD.x as i8 - 1, BODY_PAD.y as i8);
+            let pad = body_pad(ui);
+            let margin = egui::Margin::symmetric(pad.x as i8 - 1, pad.y as i8 - 1);
             egui::Frame::new().inner_margin(margin).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 if !see.session.changes() {
@@ -582,7 +462,7 @@ impl Properties {
         self.entry(ui, see, row, Vec::new(), asks);
         ui.add_space(ROWS);
         self.noted(ui, see, device, asks);
-        ui.add_space(ROWS);
+        super::cable::section(ui, see.palette);
         label(ui, see.palette, details::SIZE);
         ui.add_space(UNDER_LABEL);
         let chosen = details::SIZES.iter().position(|(size, _)| *size == own.size);
@@ -653,7 +533,11 @@ impl Properties {
             Some(Enter::Add | Enter::Press(_) | Enter::At(_) | Enter::Union) | None => false,
         };
         let enters = enters && !ui.is_sizing_pass();
-        let field = field.long(row.field.is_long());
+        let mut field = field.long(row.field.is_long());
+        if row.field == Entry::Title {
+            // Le nom reste où il se lisait.
+            field = field.room(super::head::FIELD.0, super::head::FIELD.0);
+        }
         if enters {
             self.enters = None;
         }

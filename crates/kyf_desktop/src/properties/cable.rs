@@ -4,7 +4,7 @@
 //! À venir, après le tracé : « Repérage », quand le fichier en aura les champs.
 
 use super::addresses::shortened;
-use super::panel::{BODY_PAD, PICTURE, ROWS, Row, See, UNDER_LABEL};
+use super::panel::{PICTURE, ROWS, Row, See, UNDER_LABEL, body_pad};
 use super::pieces::{Note, Tone, choice, label};
 use super::ports::{BETWEEN, arrows, option, part};
 use super::relation::Shown;
@@ -136,7 +136,7 @@ fn vlans_id() -> Id {
 pub(super) fn section(ui: &mut Ui, palette: &Palette) {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 2.0 * SECTION - 1.0));
     let line = Stroke::new(1.0, palette.rule);
-    let across = rect.x_range().expand(BODY_PAD.x);
+    let across = rect.x_range().expand(body_pad(ui).x);
     ui.painter().hline(across, rect.center().y.round() + 0.5, line);
 }
 

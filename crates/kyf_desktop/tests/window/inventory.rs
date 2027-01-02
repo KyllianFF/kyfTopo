@@ -686,7 +686,13 @@ fn ce_qui_prend_le_clavier_se_voit() {
                     .map(|tab| tab.bottom());
                 let top = tabs.fold(drawer.top(), f32::max);
                 let is_head = own.role() == Role::Tab
-                    || ["Fermer les propriétés", "Actions sur l'équipement"].contains(&&*label);
+                    || [
+                        "Fermer les propriétés",
+                        "Actions sur l'équipement",
+                        "Changer le nom",
+                    ]
+                    .contains(&&*label)
+                    || label.starts_with("Copier 10.");
                 let is_hidden = !is_head && place.top() < top - 0.5;
                 if !whole && (!drawer.contains_rect(place) || is_hidden) {
                     wrong.push(format!("{name} {mods:?} {label} {place:?}"));

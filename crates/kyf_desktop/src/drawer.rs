@@ -12,7 +12,7 @@ use kyf_app::files::Work;
 use kyf_app::session::Session;
 
 /// Sa largeur, de côté.
-pub const WIDTH: f32 = 340.0;
+pub const WIDTH: f32 = 360.0;
 /// Sa largeur pour une liste à plusieurs colonnes, au plus, et ce qu'il laisse alors à côté de lui.
 const WIDER: (f32, f32) = (460.0, 452.0);
 /// Sa hauteur, au plus, de côté : plus haut, il cacherait un plan pour rien.

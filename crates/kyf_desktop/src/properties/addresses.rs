@@ -13,8 +13,8 @@ use crate::widgets::{
     enter_field, scroll_edge, scroll_style, written,
 };
 use eframe::egui::{
-    Color32, FontId, Id, Key, Modifiers, Popup, PopupCloseBehavior, Rect, ScrollArea, Sense, Stroke, Ui,
-    UiBuilder, Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
+    Color32, FontId, Id, Key, Modifiers, Popup, PopupCloseBehavior, Rect, ScrollArea, Sense, Ui, UiBuilder,
+    Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use kyf_app::addresses::AddressBook;
 use kyf_app::details::{self, BarePort, DeviceDetails};
@@ -30,8 +30,7 @@ const AFTER_NAME: f32 = 8.0;
 /// Le champ d'une adresse, au moins : la colonne des noms ne s'élargit qu'avec ce qu'il laisse.
 const ADDRESS: f32 = 178.0;
 const CROSS: f32 = 28.0;
-/// De part et d'autre du filet, sous le titre du groupe, puis entre deux rangées.
-const AROUND_RULE: f32 = 11.0;
+/// Sous le titre du groupe, puis entre deux rangées.
 const UNDER_TITLE: f32 = 7.0;
 const BETWEEN: f32 = 6.0;
 /// Une ligne de la liste, et combien s'en voient au plus ; la demie dit qu'il y a une suite.
@@ -130,12 +129,7 @@ impl Properties {
         self.addressing_link(ui, see.palette, top, asks);
         self.spare(ui, see, (device, None), asks);
 
-        ui.add_space(AROUND_RULE);
-        let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        let line = Stroke::new(1.0, see.palette.rule);
-        let across = rule.expand2(vec2(super::panel::BODY_PAD.x, 0.0));
-        ui.painter().hline(across.x_range(), rule.center().y, line);
-        ui.add_space(AROUND_RULE - 2.0);
+        super::cable::section(ui, see.palette);
         title(ui, see.palette, details::PORT_ADDRESSES);
         ui.add_space(UNDER_TITLE);
 
@@ -229,7 +223,7 @@ impl Properties {
     /// Les phrases à montrer sous ce champ : celles de l'image d'avant tant qu'un bouton est enfoncé.
     pub(super) fn steady(&mut self, ui: &Ui, field: &Entry, notes: Vec<Note>) -> Vec<Note> {
         let kept = match field {
-            Entry::Name => None,
+            Entry::Name | Entry::Title => None,
             Entry::Detail(_) | Entry::Details(..) => Some(&mut self.inventory.notes),
             Entry::Address | Entry::PortAddress(_) => {
                 let laid = self.network.laid.as_mut();

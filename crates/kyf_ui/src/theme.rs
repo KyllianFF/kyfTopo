@@ -49,6 +49,8 @@ pub struct Palette {
     pub alert: Color32,
     /// Le travail est gardé, mais pas dans son fichier.
     pub warning: Color32,
+    /// « En service », dans le tiroir : le bord de l'image et le carré des listes. Jamais sur le plan, ni seul pour le dire.
+    pub running: Color32,
     /// Ce qui couvre la fenêtre derrière une question.
     pub veil: Color32,
     /// L'ombre de ce qui est posé par-dessus le reste.
@@ -71,6 +73,7 @@ const LIGHT: Palette = Palette {
     focus: Color32::from_rgb(0xc9, 0x0f, 0x78),
     alert: Color32::from_rgb(0xa5, 0x30, 0x1e),
     warning: Color32::from_rgb(0x8a, 0x4b, 0x00),
+    running: Color32::from_rgb(0x1b, 0x73, 0x50),
     veil: Color32::from_black_alpha(0x73),
     shadow: Color32::from_black_alpha(0x38),
 };
@@ -91,6 +94,7 @@ const DARK: Palette = Palette {
     focus: Color32::from_rgb(0xf4, 0x37, 0x89),
     alert: Color32::from_rgb(0xf5, 0xa0, 0x90),
     warning: Color32::from_rgb(0xf0, 0xab, 0x55),
+    running: Color32::from_rgb(0x6f, 0xce, 0x9b),
     veil: Color32::from_black_alpha(0x99),
     shadow: Color32::from_black_alpha(0x80),
 };
@@ -112,6 +116,7 @@ const CONTRAST: Palette = Palette {
     focus: Color32::from_rgb(0xff, 0x7a, 0xd1),
     alert: Color32::from_rgb(0xff, 0xa8, 0xa0),
     warning: Color32::from_rgb(0xff, 0xe0, 0x66),
+    running: Color32::from_rgb(0x6f, 0xce, 0x9b),
     veil: Color32::from_black_alpha(0xcc),
     shadow: Color32::TRANSPARENT,
 };

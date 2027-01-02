@@ -8,6 +8,7 @@ pub mod all;
 mod bundles;
 mod cable;
 mod front;
+mod head;
 mod inventory;
 pub mod panel;
 pub(crate) mod pieces;
@@ -25,7 +26,7 @@ pub use cable::Deed;
 use crate::bar::Bars;
 use crate::drawer::{self, Room};
 use crate::drawings::Drawings;
-use crate::widgets::catch_up_in;
+use crate::widgets::{catch_up_in, enter_field_in};
 use eframe::egui::{Context, Event, Id, Key, Pos2, Rect, Ui, Vec2, vec2};
 use kyf_app::Command;
 use kyf_app::addressing::Offer;
@@ -184,6 +185,8 @@ pub enum Ask {
         by_key: bool,
     },
     Do(Action),
+    /// Mettre l'équipement au milieu de la vue.
+    Center(ObjectId),
     Lock(bool),
     Size(DeviceSize),
     /// Aller à cet autre équipement.
@@ -329,6 +332,7 @@ pub struct Properties {
     offset: f32,
     /// Quand il a commencé à monter du bas.
     opened: Option<f64>,
+    heading: head::Heading,
     network: addresses::Network,
     spares: spare::Spares,
     ports: ports::Ports,
@@ -411,6 +415,7 @@ impl Properties {
         (self.is_open, self.is_refused, self.waits) = (false, true, false);
         (self.active, self.enters, self.from_review) = (None, None, false);
         (self.ports.form, self.related.form) = (None, None);
+        self.heading.is_open = false;
         self.links.close();
     }
 
@@ -505,6 +510,12 @@ impl Properties {
         if self.inventory.close() {
             return true;
         }
+        if std::mem::take(&mut self.heading.is_open) {
+            // Rien n'est tapé : le nom se referme quand même, et le tiroir reste.
+            self.active.take_if(|active| active.typed.field == Entry::Title);
+            self.enters = Some(Enter::At(head::name_id()));
+            return true;
+        }
         let is_bare = |active: &mut Active| {
             matches!(active.typed.field, Entry::PortAddress(_))
                 && active.value.is_empty()
@@ -569,9 +580,13 @@ impl Properties {
         }
     }
 
-    /// Le clavier reste dans ce champ, son texte choisi. Le champ des ports choisis se referme : c'est fait.
+    /// Le clavier reste dans ce champ, son texte choisi. Le champ des ports choisis se referme, et le nom de l'en-tête aussi : c'est fait.
     pub fn stay(&mut self, field: Entry) {
         self.enters = Some(match field {
+            Entry::Title => {
+                self.heading.is_open = false;
+                Enter::At(head::name_id())
+            }
             Entry::PortsAccess(_) | Entry::PortsBoth(..) | Entry::PortsTrunk(_) => {
                 (self.ports.bulk, self.ports.is_done) = (None, false);
                 let is_trunk = matches!(field, Entry::PortsTrunk(_));
@@ -660,6 +675,7 @@ impl Properties {
         if !is_shown || before != self.target {
             // Aller ailleurs abandonne la question : rien n'est encore créé.
             (self.links.form, self.related.form) = (None, None);
+            self.heading.is_open = false;
         }
         let is_gone = |work: Work, objects: &[ObjectId]| {
             let own = self.target.as_ref().filter(|_| is_shown);
@@ -795,10 +811,28 @@ impl Properties {
         Some(active)
     }
 
+    /// F2, sur le nom de l'en-tête : il s'écrit là. Partout ailleurs, F2 reste au plan.
+    fn opens_name(&mut self, ctx: &Context) {
+        let is_asked = |event: &Event| matches!(event, Event::Key { key: Key::F2, pressed: true, modifiers, .. } if !modifiers.any());
+        let is_opened = ctx.input_mut(|input| {
+            let rank = input.events.iter().position(is_asked);
+            rank.map(|rank| input.events.remove(rank)).is_some()
+        });
+        let id = self.target.as_ref().and_then(|own| Some((own.work, own.only()?)));
+        if let Some((work, device)) = id.filter(|_| is_opened) {
+            // Le champ a le clavier dès maintenant : ce qui est tapé à cette même image est pour lui, pas pour le plan.
+            enter_field_in(ctx, entry_id(work, device, &Entry::Title), "", true);
+            self.enters = Some(Enter::Own(Entry::Title));
+        }
+    }
+
     /// Les touches qui quittent un champ et le clic à côté, avant que le plan ne les voie. Rend ce qui se passe ensuite, avec la saisie à
     /// écrire s'il y en a une.
     pub fn listen(&mut self, ctx: &Context) -> Option<(Option<Typed>, Option<Entry>, Then)> {
         let focused = ctx.memory(|memory| memory.focused())?;
+        if focused == head::name_id() && self.room.is_some() {
+            self.opens_name(ctx);
+        }
         let active = self.active.as_mut();
         let active = active.filter(|active| active.id() == focused);
         let (is_field, rect) = (active.is_some(), active.as_ref().map(|active| active.rect));

@@ -276,7 +276,7 @@ fn elle_laisse_leur_place_aux_autres_panneaux() {
     for (size, drawer) in [
         ([900.0, 700.0], 0.0),
         ([1280.0, 800.0], 0.0),
-        ([1280.0, 800.0], 340.0),
+        ([1280.0, 800.0], 360.0),
         ([3440.0, 1440.0], 460.0),
     ] {
         let mut window = plain(size);
@@ -410,8 +410,8 @@ fn resize(window: &mut Window, size: [f32; 2]) {
 /// Elle se plie dès l'image où le tiroir arrive, s'il reste moins de 320 au plan. D'un équipement à l'autre, elle ne bouge pas.
 #[test]
 fn elle_se_plie_avec_le_tiroir_et_n_en_bouge_plus() {
-    // 320 au plan, la légende, le tiroir et leurs marges : 964.
-    for (width, folds) in [(900.0, true), (963.0, true), (964.0, false), (1280.0, false)] {
+    // 320 au plan, la légende, le tiroir et leurs marges : 984.
+    for (width, folds) in [(900.0, true), (983.0, true), (984.0, false), (1280.0, false)] {
         let mut window = plain([width, 700.0]);
         open_legend(&mut window);
         let own = id(&window, "SW-Core");

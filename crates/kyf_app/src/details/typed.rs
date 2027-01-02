@@ -17,6 +17,8 @@ use std::sync::Arc;
 pub enum Field {
     /// Le nom de l'équipement.
     Name,
+    /// Le même nom, écrit dans l'en-tête du tiroir.
+    Title,
     /// Son adresse de gestion.
     Address,
     /// L'adresse de ce port.
@@ -64,6 +66,7 @@ impl Field {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Name => "Nom",
+            Self::Title => "Nouveau nom",
             Self::Address => "Adresse de gestion",
             Self::PortAddress(_) => "Adresse du port",
             Self::Speed => "Débit nominal (Mbit/s)",
@@ -85,7 +88,10 @@ impl Field {
 
     /// Vrai si, vidé, il reprend l'ancien nom quand on le quitte : ce qu'il nomme en a toujours un.
     pub fn is_needed(&self) -> bool {
-        matches!(self, Self::Name | Self::PortName(_) | Self::BundleName(_))
+        matches!(
+            self,
+            Self::Name | Self::Title | Self::PortName(_) | Self::BundleName(_)
+        )
     }
 
     /// Vrai s'il règle plusieurs ports : il ne s'écrit que sur demande, jamais parce qu'on le quitte.
@@ -167,7 +173,7 @@ impl Field {
     /// Ce que le champ accepte de caractères. Un texte collé passe par [`kyf_model::shorten`], avec cette limite.
     pub fn most(&self) -> usize {
         match self {
-            Self::Name => MAX_NAME,
+            Self::Name | Self::Title => MAX_NAME,
             Self::Address
             | Self::PortAddress(_)
             | Self::PortName(_)
@@ -277,7 +283,7 @@ impl Field {
                 objects: devices.to_vec(),
                 detail: Detail::Text(*own, noted(*own, text)?),
             },
-            Self::Name => Command::Rename {
+            Self::Name | Self::Title => Command::Rename {
                 device,
                 name: text.to_owned(),
             },

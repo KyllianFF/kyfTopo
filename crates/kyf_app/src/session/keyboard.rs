@@ -214,6 +214,18 @@ impl Session {
         }
     }
 
+    /// La vue qui met cet équipement, avec ce qui s'écrit à côté, au milieu de ce que laissent les barres. Le zoom reste. Elle est
+    /// seulement rendue : rien ne bouge. `None` s'il n'est pas sur la page.
+    pub fn view_around(&self, id: &ObjectId, insets: Insets) -> Option<View> {
+        let place = self.surrounds(id)?.center();
+        let x = (insets.left + self.size.x - insets.right) / 2.0;
+        let y = (insets.top + self.size.y - insets.bottom) / 2.0;
+        let mut view = self.view;
+        view.origin.x += (place.x - x) / view.zoom;
+        view.origin.y += (place.y - y) / view.zoom;
+        Some(view)
+    }
+
     /// Fait glisser la vue juste assez pour montrer les équipements, les zones et les notes choisis entre les barres.
     pub(crate) fn show_selection(&mut self) {
         let chosen = self.selection().iter().filter_map(|id| self.sheet.device(id));

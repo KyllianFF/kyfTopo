@@ -13,7 +13,7 @@ const SIZES: [[f32; 2]; 5] = [
     [1280.0, 800.0],
     [3440.0, 1440.0],
 ];
-const WIDTHS: [f32; 2] = [340.0, 460.0];
+const WIDTHS: [f32; 2] = [360.0, 460.0];
 /// Entre deux panneaux, ou entre l'un d'eux et le bord.
 const EDGE: f32 = 12.0;
 
@@ -56,7 +56,7 @@ fn close_drawer(window: &mut Window) {
 fn la_barre_du_bas_va_au_milieu_de_la_place_libre() {
     // Au pixel près : la barre la plus courte en fait 417, et 36 de marges.
     let edges = [
-        ([793.0, 600.0], 340.0),
+        ([813.0, 600.0], 360.0),
         ([900.0, 700.0], 447.0),
         ([900.0, 700.0], 448.0),
     ];
@@ -73,7 +73,7 @@ fn la_barre_du_bas_va_au_milieu_de_la_place_libre() {
         let (now, end) = (area(&window, "Outils"), end(size, width));
         let what = format!("{size:?} {width} : {before:?} puis {now:?}");
         let has_room = match width {
-            340.0 => size[0] >= 793.0,
+            360.0 => size[0] >= 813.0,
             447.0 => true,
             448.0 => false,
             _ => size[0] >= 1280.0,
@@ -84,8 +84,8 @@ fn la_barre_du_bas_va_au_milieu_de_la_place_libre() {
                 now.left() >= EDGE - 1.0 && now.right() <= end - EDGE + 1.0,
                 "{what}"
             );
-            // À 1280, un tiroir de 340 la laisse entière ; un de 460 la raccourcit.
-            let is_whole = size[0] >= 3440.0 || size == [1280.0, 800.0] && width == 340.0;
+            // À 1280, un tiroir de 360 la laisse entière ; un de 460 la raccourcit.
+            let is_whole = size[0] >= 3440.0 || size == [1280.0, 800.0] && width == 360.0;
             assert_eq!(now.width() == before.width(), is_whole, "{what}");
         } else {
             assert_eq!(now, before, "{what}");
@@ -341,7 +341,7 @@ fn un_plan_deplace_tiroir_ouvert_ne_revient_pas() {
     for ports in [false, true] {
         let mut window = sized(size, Sample::Siege);
         put(&mut window, "SW-Core", pos2(860.0, 400.0));
-        beside(&mut window, size, 340.0, "SW-Core");
+        beside(&mut window, size, 360.0, "SW-Core");
         if ports {
             letters(&mut window, "c");
             let place = at(&window, "SW-Core");
@@ -366,13 +366,13 @@ fn changer_d_onglet_tiroir_ouvert_rend_la_vue() {
     let mut window = sized(size, Sample::Siege);
     put(&mut window, "SW-Core", pos2(1200.0, 400.0));
     let before = view(&window);
-    beside(&mut window, size, 340.0, "SW-Core");
+    beside(&mut window, size, 360.0, "SW-Core");
     assert!(view(&window) != before);
     window.key_press_modifiers(Modifiers::COMMAND, Key::N);
     settle(&mut window);
     let other = view(&window);
     // Toujours ouvert, il fait encore sa place dans l'autre.
-    assert!((area(&window, "Outils").center().x - end(size, 340.0) / 2.0).abs() <= 1.0);
+    assert!((area(&window, "Outils").center().x - end(size, 360.0) / 2.0).abs() <= 1.0);
     window.key_press_modifiers(Modifiers::COMMAND, Key::Tab);
     settle(&mut window);
     assert_eq!(view(&window), before);
@@ -406,7 +406,7 @@ fn la_fenetre_change_de_taille_tiroir_ouvert() {
                     }
                     let before = view(&window);
                     if opens {
-                        beside(&mut window, from, 340.0, "SW-Core");
+                        beside(&mut window, from, 360.0, "SW-Core");
                     }
                     if opens && ports {
                         letters(&mut window, "c");
@@ -509,13 +509,13 @@ fn le_clavier_ne_revient_pas_sous_le_tiroir() {
 /// La fenêtre change de taille : la barre du bas, plus courte ou plus longue, est au milieu dès la première image.
 #[test]
 fn la_barre_du_bas_est_au_milieu_des_la_premiere_image() {
-    for width in [0.0, 340.0] {
+    for width in [0.0, 360.0] {
         let mut window = sized([1400.0, 800.0], Sample::Siege);
         if width > 0.0 {
             drawer(&mut window, width);
         }
         let taken = if width > 0.0 { width + EDGE } else { 0.0 };
-        for wide in [900.0, 800.0, 1400.0, 1100.0, 3440.0] {
+        for wide in [900.0, 820.0, 1400.0, 1100.0, 3440.0] {
             window.set_size(vec2(wide, 800.0));
             window.step();
             let left = area(&window, "Outils").left();

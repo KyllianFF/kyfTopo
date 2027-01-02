@@ -2,7 +2,8 @@
 //! « Inventaire ». Plusieurs équipements choisis se règlent ensemble, d'un seul pas.
 
 use super::addresses::title;
-use super::panel::{BODY_PAD, ROWS, Row, See, UNDER_LABEL};
+use super::cable::section;
+use super::panel::{ROWS, Row, See, UNDER_LABEL};
 use super::pieces::{Note, Tone, label};
 use super::{Ask, Enter, Entry, Properties, Typed, entry_id};
 use crate::bar::{drop_down, menu_frame};
@@ -26,8 +27,6 @@ use std::sync::Arc;
 /// Entre deux champs côte à côte, et la part du premier pour le statut et la criticité.
 const BETWEEN: f32 = 8.0;
 const STATUS_SHARE: f32 = 1.25 / 2.25;
-/// De part et d'autre du filet entre deux groupes.
-const AROUND_RULE: f32 = 11.0;
 /// La description, au moins et au plus. Plus longue, elle défile dans son champ : le statut reste sous la main.
 const DESCRIPTION: std::ops::RangeInclusive<f32> = 64.0..=166.0;
 /// Un signe dans une liste ou un champ : où est son milieu, et où commence le nom.
@@ -170,16 +169,6 @@ fn halves(ui: &Ui, share: f32) -> [Rect; 2] {
     [whole.with_max_x(middle), whole.with_min_x(middle + BETWEEN)]
 }
 
-/// Un filet entre deux groupes, sur toute la largeur du tiroir.
-fn divide(ui: &mut Ui, see: &See<'_>) {
-    ui.add_space(AROUND_RULE);
-    let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    let across = rule.expand2(vec2(BODY_PAD.x, 0.0));
-    let line = Stroke::new(1.0, see.palette.rule);
-    ui.painter().hline(across.x_range(), rule.center().y, line);
-    ui.add_space(AROUND_RULE);
-}
-
 impl Properties {
     /// Dans « Général » : la description, le statut et la criticité.
     pub(super) fn noted(&mut self, ui: &mut Ui, see: &See<'_>, device: &ObjectId, asks: &mut Vec<Ask>) {
@@ -213,7 +202,7 @@ impl Properties {
                     let (text, value) = value(text);
                     self.text(ui, see, device, (text, &value), asks);
                 }
-                divide(ui, see);
+                section(ui, see.palette);
                 title(ui, see.palette, details::PLACE);
             }
             if rank > 0 {
@@ -229,7 +218,7 @@ impl Properties {
                 },
             );
         }
-        divide(ui, see);
+        section(ui, see.palette);
         let (text, value) = value(Warranty);
         self.text(ui, see, device, (text, &value), asks);
     }
@@ -280,7 +269,7 @@ impl Properties {
         };
         show(self, ui, (DeviceText::Vendor, vendor));
         notes(ui, [&vendor.1, &None]);
-        divide(ui, see);
+        section(ui, see.palette);
         title(ui, see.palette, details::PLACE);
         ui.add_space(ROWS);
         let row = [(DeviceText::Site, site), (DeviceText::Room, room)];
@@ -293,7 +282,7 @@ impl Properties {
         show(self, &mut half, (DeviceText::Rack, rack));
         ui.advance_cursor_after_rect(half.min_rect());
         notes(ui, [&rack.1, &None]);
-        divide(ui, see);
+        section(ui, see.palette);
         Note::new(Tone::Plain, details::ONE_BY_ONE.to_owned()).show(ui, see.palette);
     }
 
