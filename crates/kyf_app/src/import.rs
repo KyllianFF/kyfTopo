@@ -297,7 +297,7 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
         twins: Vec::new(),
         unused: (0, Vec::new()),
         taken: Taken::default(),
-        cut: 0,
+        cut: [0; 2],
         told: Told::default(),
     };
     draft.gather();
@@ -434,7 +434,8 @@ pub struct Draft {
     unused: (usize, Vec<String>),
     /// Ce que gardent les pages cochées, et combien de câbles y perdent un bout.
     taken: Taken,
-    cut: usize,
+    /// Les câbles, puis les relations, d'un équipement gardé qui ne le sont pas.
+    cut: [usize; 2],
     told: Told,
 }
 
@@ -717,7 +718,8 @@ impl Draft {
         let reports = pages.chain([&self.apart]);
         let (mut count, mut texts) = (0, Vec::new());
         match reason {
-            Reason::CableToOtherPage => count += self.cut,
+            Reason::CableToOtherPage => count += self.cut[0],
+            Reason::RelationToOtherPage => count += self.cut[1],
             Reason::VlanOfOtherPage => count += self.unkept,
             Reason::TwinVlan => {
                 count += self.twins.len();

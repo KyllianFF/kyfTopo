@@ -1,9 +1,10 @@
 //! Le menu « Affichage » (planche 2H) : ce qui s'écrit sur le plan, et la forme des câbles. Il reste ouvert, pour comparer.
 
 use crate::bar::{Ask, BETWEEN, EDGE, ISLAND, State};
+use crate::relations::Pick;
 use crate::sheet::{Sheet, said};
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
-use crate::widgets::{Glyph, HEIGHT, announce, clip_node, focus_ring, menu_rule, menu_title};
+use crate::widgets::{Glyph, HEIGHT, Line, announce, clip_node, focus_ring, menu_rule, menu_title};
 use eframe::egui::{
     self, Color32, Context, EventFilter, FocusDirection, Id, Key, Modifiers, Rect, Response, ScrollArea,
     Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
@@ -12,6 +13,9 @@ use kyf_app::ViewSetting;
 use kyf_app::display::{self as words, Level, SHAPES};
 use kyf_app::legend;
 use kyf_app::model::{CableShape, LabelSettings};
+use kyf_app::relations::{self, listing};
+use kyf_app::session::Session;
+use kyf_app::session::relations::Relations;
 
 /// Hauteur d'un niveau, puis celle d'un niveau qui s'explique sur une seconde ligne.
 const ROWS: (f32, f32) = (34.0, 46.0);
@@ -39,6 +43,7 @@ struct Last {
     pass: u64,
     labels: LabelSettings,
     shape: CableShape,
+    relations: Relations,
     said: String,
 }
 
@@ -113,6 +118,11 @@ fn content(ui: &mut Ui, palette: &Palette, state: &State<'_>, width: f32) -> Opt
             said(ui, palette, &still, width, None);
         }
         menu_rule(ui, palette, width);
+        if !document.relations().is_empty() {
+            menu_title(ui, palette, relations::SHOWN, width);
+            picked = related(ui, palette, session, width).or(picked.take());
+            menu_rule(ui, palette, width);
+        }
         menu_title(ui, palette, words::SHAPE, width);
         if let Some(shape) = shapes(ui, palette, shape, changes, width) {
             picked = Some(Ask::View(ViewSetting::Shape(shape)));
@@ -129,12 +139,12 @@ fn content(ui: &mut Ui, palette: &Palette, state: &State<'_>, width: f32) -> Opt
             said(ui, palette, legend::LOCKED, width, Some(Glyph::Lock));
         }
     });
-    remember(ui, labels, shape);
+    remember(ui, (labels, shape, session.relations()));
     picked
 }
 
 /// Dit ce qui vient de changer, par un choix ou par « Annuler ».
-fn remember(ui: &Ui, labels: LabelSettings, shape: CableShape) {
+fn remember(ui: &Ui, (labels, shape, relations): (LabelSettings, CableShape, Relations)) {
     let pass = ui.ctx().cumulative_pass_nr();
     let last: Option<Last> = ui.data(|data| data.get_temp(sheet().id));
     // Une image sans lui : il vient de s'ouvrir, et n'a rien à dire.
@@ -143,6 +153,7 @@ fn remember(ui: &Ui, labels: LabelSettings, shape: CableShape) {
         None => String::new(),
         Some(last) if last.labels != labels => words::says(labels),
         Some(last) if last.shape != shape => words::says_shape(shape).to_owned(),
+        Some(last) if last.relations != relations => relations::says(relations).to_owned(),
         Some(last) => last.said,
     };
     announce(ui, "affichage changé", ui.min_rect().min, &said);
@@ -150,6 +161,7 @@ fn remember(ui: &Ui, labels: LabelSettings, shape: CableShape) {
         pass,
         labels,
         shape,
+        relations,
         said,
     };
     ui.data_mut(|data| data.insert_temp(sheet().id, last));
@@ -269,11 +281,42 @@ fn tick(ui: &mut Ui, palette: &Palette, name: &str, is_on: bool, width: f32) -> 
     response
 }
 
-/// Les trois formes, en boutons joints. Gauche et droite vont de l'une à l'autre.
+/// Ce que l'on voit des relations. Un réglage de l'écran : il sert aussi quand le schéma se regarde seulement.
+fn related(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Option<Ask> {
+    let all = relations::SHOWS.map(|(_, name)| name);
+    let own = session.relations();
+    let on = relations::SHOWS.iter().position(|(one, _)| *one == own);
+    let rank = joined(ui, palette, (&all, on), true, width);
+    let picked = rank.and_then(|rank| relations::SHOWS.get(rank));
+    let picked = picked.map(|(one, _)| Ask::Relations(*one));
+    said(ui, palette, &relations::here(session), width, None);
+    if session.changes() {
+        return picked;
+    }
+    // Le bouton « Relation » n'est pas là : leur liste s'ouvre d'ici.
+    let line = Line::new(Role::MenuItem, listing::OPEN_ALL, width).show(ui, palette);
+    picked.or_else(|| line.clicked().then_some(Ask::Relation(Pick::All)))
+}
+
+/// Les trois formes.
 fn shapes(ui: &mut Ui, palette: &Palette, own: CableShape, changes: bool, width: f32) -> Option<CableShape> {
+    let names = SHAPES.map(|(_, name)| name);
+    let on = SHAPES.iter().position(|(shape, _)| *shape == own);
+    let rank = joined(ui, palette, (&names, on), changes, width)?;
+    SHAPES.get(rank).map(|(shape, _)| *shape)
+}
+
+/// Des boutons joints, dont celui-ci est retenu. Gauche et droite vont de l'un à l'autre. Rend le rang de celui que l'on prend.
+fn joined(
+    ui: &mut Ui,
+    palette: &Palette,
+    (names, on): (&[&str], Option<usize>),
+    changes: bool,
+    width: f32,
+) -> Option<usize> {
     let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT + 6.0), Sense::hover());
     let rect = Rect::from_min_size(rect.min + vec2(MARK.0, 2.0), vec2(width - 2.0 * MARK.0, HEIGHT));
-    let each = rect.width() / SHAPES.len() as f32;
+    let each = rect.width() / names.len() as f32;
     let sense = if changes {
         Sense::click()
     } else {
@@ -281,15 +324,15 @@ fn shapes(ui: &mut Ui, palette: &Palette, own: CableShape, changes: bool, width:
     };
     let mut picked = None;
     let mut all = Vec::new();
-    for (rank, (shape, name)) in SHAPES.into_iter().enumerate() {
+    for (rank, name) in names.iter().copied().enumerate() {
         let left = rect.left() + each * rank as f32;
         let place = Rect::from_min_size(pos2(left, rect.top()), vec2(each, HEIGHT));
         let response = ui.interact(place, sheet().id.with(name), sense);
-        let is_on = shape == own;
+        let is_on = on == Some(rank);
         response.widget_info(|| WidgetInfo::selected(Role::MenuItemRadio, changes, is_on, name));
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_position_in_set(rank);
-            node.set_size_of_set(SHAPES.len());
+            node.set_size_of_set(names.len());
             if !changes {
                 node.set_description(legend::LOCKED.to_owned());
             }
@@ -299,7 +342,7 @@ fn shapes(ui: &mut Ui, palette: &Palette, own: CableShape, changes: bool, width:
             response.scroll_to_me(None);
         }
         if response.clicked() && changes {
-            picked = Some(shape);
+            picked = Some(rank);
         }
         let is_lit = is_on || changes && response.hovered();
         let (fill, ink) = match (is_lit, changes) {

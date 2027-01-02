@@ -25,6 +25,18 @@ mod add;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/addressing.rs"]
+mod addressing;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/areas.rs"]
+mod areas;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/arrange.rs"]
 mod arrange;
 #[allow(
@@ -105,6 +117,12 @@ mod natural;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/notes.rs"]
+mod notes;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/page_list.rs"]
 mod page_list;
 #[allow(
@@ -149,8 +167,22 @@ mod refusals;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/relating.rs"]
+mod relating;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/relations.rs"]
+mod relations;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/review.rs"]
 mod review;
+#[path = "window/spoken.rs"]
+mod spoken;
 #[allow(
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
@@ -186,7 +218,10 @@ fn builder(theme: Theme, size: [f32; 2], density: f32) -> HarnessBuilder<App> {
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(200)
         .with_render_cursor(false)
-        .with_context_setup(theme::install)
+        .with_context_setup(|ctx| {
+            theme::install(ctx);
+            spoken::listen(ctx);
+        })
 }
 
 fn build(builder: HarnessBuilder<App>, sample: Sample) -> Window {

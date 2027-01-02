@@ -16,12 +16,13 @@ const VISIO: &str = "Visio (.vsdx). Expérimental. À retoucher dans Visio.";
 pub(super) const SVG: &str = "Image SVG. Nette à toute taille.";
 const PNG: &str = "Image PNG. Pour un message ou un document.";
 const PDF: &str = "PDF. Une page par feuille. À imprimer, à archiver.";
-pub(super) const CSV: &str = "Tableau (.csv). Les équipements, pour un tableur.";
+pub(super) const CSV: &str = "Tableau (.csv). Les équipements ou l'adressage, pour un tableur.";
 const KYFTOPO: &str = "kyfTopo (.kyftopo). Tout, pour le rouvrir ici.";
 const KYFREV: &str = "kyfRev (.json). Pour le rouvrir dans kyfRev.";
 const REVEAL: &str = "Ouvrir le dossier";
 
 mod export_pages;
+mod export_relations;
 mod export_sheets;
 pub(super) use export_sheets::inventory;
 
@@ -178,12 +179,12 @@ fn ce_qui_est_masque_n_est_pas_dans_le_fichier_ni_dans_son_nom() {
     begin(&mut bench);
     press(&mut bench, DRAWIO);
     ready(&mut bench);
-    hide(&mut bench, "adresses IP");
+    hide(&mut bench, "adresses IP et MAC");
     hide(&mut bench, "noms d'équipements");
     let to = bench.folder.at("Sans rien.drawio");
     bench.plan(&[&to]);
     press(&mut bench, CHOOSE);
-    done(&mut bench, "exporté, adresses IP et noms d'équipements masqués");
+    done(&mut bench, "exporté, adresses et noms d'équipements masqués");
     let text = std::fs::read_to_string(&to).unwrap();
     let document = bench.window.state().session().document().clone();
     for device in document.devices() {
@@ -380,9 +381,9 @@ fn ce_que_le_plan_cache_se_dit_avant_d_exporter() {
         begin(&mut bench);
         assert!(has(&bench.window, "Ce fichier contient") && says(&bench.window));
         // Une fois masquées, elles n'y sont plus.
-        hide(&mut bench, "adresses IP");
+        hide(&mut bench, "adresses IP et MAC");
         assert!(!shows(&bench.window, HIDDEN));
-        hide(&mut bench, "adresses IP");
+        hide(&mut bench, "adresses IP et MAC");
         assert!(shows(&bench.window, HIDDEN));
     }
 }
@@ -428,7 +429,7 @@ fn ce_qui_n_est_pas_masque_se_dit_sous_les_cases() {
             let row = bench.window.get_by_label(&row).rect();
             assert!(row.height() > 30.0, "{size:?} {row:?}");
         }
-        for end in ["adresses IP", "noms d'équipements"] {
+        for end in ["adresses IP et MAC", "noms d'équipements"] {
             // La souris : la case se voit déjà, et la ligne doit se voir aussi sans rien faire.
             let label = to_hide(&bench.window, end);
             bench.window.get_by_label(&label).focus();
@@ -460,7 +461,7 @@ fn ce_qui_n_est_pas_masque_se_dit_sous_les_cases() {
             !text.contains("équipements") && !text.contains("adresses"),
             "{text}"
         );
-        for end in ["adresses IP", "noms d'équipements"] {
+        for end in ["adresses IP et MAC", "noms d'équipements"] {
             hide(&mut bench, end);
         }
         assert_eq!(line(&bench.window), None);
@@ -529,7 +530,7 @@ fn rien_ne_defile_tant_que_tout_tient() {
             begin(&mut bench);
             press(&mut bench, card);
             ready(&mut bench);
-            let ends = ["adresses IP", "noms d'équipements"];
+            let ends = ["adresses IP et MAC", "noms d'équipements"];
             let row = |window: &Window, end| window.get_by_label(&to_hide(window, end)).rect();
             let before = ends.map(|end| row(&bench.window, end));
             for is_hidden in [true, false, true] {
@@ -571,7 +572,7 @@ fn long_names(bench: &mut Bench) {
 #[test]
 fn les_noms_coupes_se_disent_sans_faire_defiler() {
     let said = "2 noms coupés, entiers dans draw.io et Visio";
-    let ends = ["adresses IP", "noms d'équipements"];
+    let ends = ["adresses IP et MAC", "noms d'équipements"];
     let rows = |window: &Window| ends.map(|end| window.get_by_label(&to_hide(window, end)).rect());
     for size in [[900.0, 660.0], [900.0, 700.0], [1280.0, 800.0]] {
         for (card, name) in [(SVG, "Image SVG"), (PNG, "Image PNG")] {
@@ -880,6 +881,36 @@ fn under(window: &Window, at: egui::Pos2) -> Option<(Role, String)> {
     seek(window.root().accesskit_node(), at)
 }
 
+/// En tableau : les équipements, ou l'adressage. Le choix ne sort pas du tableau.
+#[test]
+fn le_tableau_liste_les_equipements_ou_l_adressage() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut bench = siege(builder(Theme::Light, size, 1.0));
+        crate::review::put(&mut bench.window, crate::addressing::planche());
+        begin(&mut bench);
+        choose(&mut bench, CSV, "Tableau (.csv)");
+        let read = crate::review::read(&bench.window);
+        assert!(read.contains("une ligne par équipement"), "{size:?} {read}");
+        press(&mut bench, "Contenu\u{a0}: Adressage");
+        ready(&mut bench);
+        let read = crate::review::read(&bench.window);
+        assert!(read.contains("une ligne par adresse prise"), "{size:?} {read}");
+        assert!(read.contains("2 adresses n'y sont pas"), "{size:?} {read}");
+        let to = bench.folder.at("Plan.csv");
+        bench.plan(&[&to]);
+        press(&mut bench, CHOOSE);
+        done(&mut bench, "exporté");
+        let text = std::fs::read_to_string(&to).unwrap();
+        let mut lines = text.lines();
+        let head = "\u{feff}VLAN;Nom;Plage;Passerelle;Adresse;Équipement;Port;Page";
+        assert_eq!(lines.next(), Some(head));
+        assert_eq!(
+            lines.next(),
+            Some("10;Bureaux;10.0.10.0/24;10.0.10.1;10.0.10.1;SW-Core;Vlan10;Page 1")
+        );
+    }
+}
+
 /// Tout le parcours jusqu'au fichier écrit, dans chaque format, avec et sans masque, à la souris puis par ce que Windows trouve sous un
 /// point, comme une loupe ou un lecteur d'écran.
 #[test]
@@ -913,7 +944,7 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
                 reach(&mut bench, card, Role::RadioButton);
                 ready(&mut bench);
                 if is_masked {
-                    for end in ["adresses IP", "noms d'équipements"] {
+                    for end in ["adresses IP et MAC", "noms d'équipements"] {
                         let label = to_hide(&bench.window, end);
                         last(&bench.window, &label).focus();
                         bench.window.run();
@@ -933,7 +964,7 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
                     },
                 );
                 let bytes = std::fs::read(&to).unwrap();
-                let masked = message(&bench.window).contains("adresses IP et noms d'équipements masqués");
+                let masked = message(&bench.window).contains("adresses et noms d'équipements masqués");
                 assert_eq!(masked, is_masked, "{what}");
                 match card {
                     KYFTOPO if is_masked => {
@@ -1214,7 +1245,7 @@ fn le_fond_d_une_image_se_choisit() {
     }
 }
 
-/// Un dessin n'a pas de fond à choisir. Une image a le sien, et deux cases pour plus tard.
+/// Un dessin n'a pas de fond à choisir. Une image a le sien, et rien de grisé pour plus tard.
 #[test]
 fn le_fond_n_est_qu_aux_images() {
     let mut bench = bench();
@@ -1225,10 +1256,7 @@ fn le_fond_n_est_qu_aux_images() {
         ready(&mut bench);
         assert_eq!(has(&bench.window, clear), is_there, "{card}");
         for later in ["Cartouche", "Légende"] {
-            assert_eq!(has(&bench.window, later), is_there, "{card}");
-            if is_there {
-                assert!(bench.window.get_by_label(later).accesskit_node().is_disabled());
-            }
+            assert!(!has(&bench.window, later), "{card}");
         }
     }
 }
@@ -1243,7 +1271,7 @@ fn les_choix_d_une_image_s_atteignent_au_clavier() {
     press(&mut bench, "Image PNG");
     ready(&mut bench);
     let (addresses, names) = (
-        to_hide(&bench.window, "adresses IP"),
+        to_hide(&bench.window, "adresses IP et MAC"),
         to_hide(&bench.window, "noms d'équipements"),
     );
     let wanted = [
@@ -1321,7 +1349,7 @@ mod images {
             ("i2-png-masque", |bench| {
                 begin(bench);
                 choose(bench, PNG, "Image PNG");
-                hide(bench, "adresses IP");
+                hide(bench, "adresses IP et MAC");
                 hide(bench, "noms d'équipements");
             }),
             ("i3-png-transparent", |bench| {
@@ -1340,7 +1368,7 @@ mod images {
             ("e11-reste", |bench| {
                 long_title(bench);
                 begin(bench);
-                hide(bench, "adresses IP");
+                hide(bench, "adresses IP et MAC");
                 hide(bench, "noms d'équipements");
             }),
             ("e10-avis-replie", |bench| {
@@ -1376,7 +1404,7 @@ mod images {
             ("e3-drawio-masque", |bench| {
                 begin(bench);
                 choose(bench, DRAWIO, "draw.io");
-                hide(bench, "adresses IP");
+                hide(bench, "adresses IP et MAC");
                 hide(bench, "noms d'équipements");
             }),
             ("e4-liste", |bench| {
@@ -1389,7 +1417,7 @@ mod images {
             ("e5-fait", |bench| {
                 begin(bench);
                 choose(bench, VISIO, "Visio (.vsdx)");
-                hide(bench, "adresses IP");
+                hide(bench, "adresses IP et MAC");
                 bench.plan(&[&bench.folder.at("Plan du siege.vsdx")]);
                 press(bench, CHOOSE);
                 done(bench, "exporté");

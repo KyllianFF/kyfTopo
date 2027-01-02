@@ -559,6 +559,14 @@ fn un_dessin_trop_gros_dit_quoi_faire() {
 #[test]
 fn le_plus_grave_se_dit_d_abord() {
     let (document, _) = document(labels(VlanLabels::All, false));
+    // Un équipement lié à lui-même : aucun dessin ne sait le montrer.
+    let own = Relation::new(
+        id("boucle"),
+        RelationKind::default(),
+        id("SW-Accueil"),
+        id("SW-Accueil"),
+    );
+    let document = document.with_relations(vec![own]).unwrap();
     for format in [Format::DrawIo, Format::Visio] {
         let changes = of(&document, without(format, NOTHING, &[]), 0).changes;
         let at = |text: &str| {
@@ -566,7 +574,7 @@ fn le_plus_grave_se_dit_d_abord() {
             found.unwrap_or_else(|| panic!("{format:?} : {text} dans {changes:?}"))
         };
         assert_eq!(at("numéros de série"), 0, "{changes:?}");
-        assert!(at("zones") < at("adresse"), "{changes:?}");
+        assert!(at("relation ne se voit pas") < at("adresse"), "{changes:?}");
         assert!(at("adresses de ports") < at("deviennent du texte"), "{changes:?}");
         assert!(at("sans câble") < at("que des renvois"), "{changes:?}");
         assert_eq!(at("légende"), changes.len() - 1, "{changes:?}");

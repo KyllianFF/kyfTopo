@@ -12,6 +12,7 @@ use crate::widgets::{
 use eframe::egui::{
     Align2, Context, Id, Rect, Response, ScrollArea, Sense, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
+use kyf_app::addressing::texts::OPEN as OPEN_ADDRESSING;
 use kyf_app::details::OPEN_VLANS;
 use kyf_app::following::{Known, texts};
 use kyf_app::model::VlanId;
@@ -32,8 +33,8 @@ const RING: f32 = 4.0;
 /// À partir de tant de VLAN, on les cherche.
 const SEARCHED: usize = 13;
 
-/// Sous la liste : un filet et la dernière ligne.
-const BELOW: f32 = 7.0 + ROW;
+/// Sous la liste : un filet et les deux dernières lignes.
+const BELOW: f32 = 7.0 + 2.0 * ROW;
 
 fn sheet() -> Sheet {
     Sheet {
@@ -106,9 +107,11 @@ fn content(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Opt
     menu_rule(ui, palette, width);
     // Sous les noms : une ligne de menu laisse déjà 10 devant son texte.
     let indent = MARK.0 + MARK.1 - 10.0;
-    let line = Line::new(Role::MenuItem, OPEN_VLANS, width).indent(indent);
-    if line.show(ui, palette).clicked() {
-        picked = Some(Ask::Vlans);
+    for (name, ask) in [(OPEN_VLANS, Ask::Vlans), (OPEN_ADDRESSING, Ask::Addressing)] {
+        let line = Line::new(Role::MenuItem, name, width).indent(indent);
+        if line.show(ui, palette).clicked() {
+            picked = Some(ask);
+        }
     }
     if picked.is_some() {
         ui.close();

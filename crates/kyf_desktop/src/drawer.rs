@@ -36,16 +36,21 @@ pub fn wide(window: f32) -> f32 {
     (window - WIDER.1).clamp(WIDTH, WIDER.0)
 }
 
+/// Ce qu'il prend en bas de cette fenêtre, sur toute la largeur.
+pub fn low(all: Rect) -> Rect {
+    let (share, least, most) = LOW;
+    let height = (share * all.height()).round().clamp(least, most);
+    all.with_min_y(all.bottom() - height)
+}
+
 impl Room {
     /// `bars` : les barres sans le tiroir, avec leur bandeau. `width` : sa largeur, de côté. `low` : sa hauteur s'il est en bas, au lieu de
     /// celle d'habitude.
     pub fn new(ui: &Ui, bars: &Bars, width: f32, low: Option<f32>) -> Self {
         let all = ui.max_rect();
         if all.width() < MEDIUM {
-            let (share, least, most) = LOW;
-            let whole = (share * all.height()).round().clamp(least, most);
             return Self {
-                rect: all.with_min_y(all.bottom() - low.unwrap_or(whole)),
+                rect: low.map_or_else(|| self::low(all), |height| all.with_min_y(all.bottom() - height)),
                 is_below: true,
                 opens_alone: false,
             };

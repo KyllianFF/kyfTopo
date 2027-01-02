@@ -2,10 +2,11 @@
 
 use super::Exporting;
 use super::paper::{PAGES, named};
+use crate::importing::into_view;
 use crate::theme::Palette;
-use crate::widgets::SMALL_HEIGHT;
-use eframe::egui::{Rect, Sense, Ui, pos2, vec2};
-use kyf_app::exporting::{Format, texts};
+use crate::widgets::{Button, Look, SMALL_HEIGHT, clip_node};
+use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
+use kyf_app::exporting::{Format, Wish, texts};
 
 /// Ce que l'anneau du clavier dépasse de son bouton.
 const RING: f32 = 4.0;
@@ -30,6 +31,40 @@ impl Exporting {
         let width = (row.right() - start).min(PAGES.0);
         let place = Rect::from_min_size(pos2(start, row.top()), vec2(width, SMALL_HEIGHT));
         self.page_list(ui, palette, place, false);
+        ui.add_space(4.0);
+    }
+
+    /// Ce que liste un tableau : les équipements, ou l'adressage (planche 2R).
+    pub(super) fn listing(&mut self, ui: &mut Ui, palette: &Palette) {
+        if !self.shows(Format::Csv) {
+            return;
+        }
+        ui.add_space(RING);
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SMALL_HEIGHT), Sense::hover());
+        let start = named(ui, palette, texts::CONTENT, row.min);
+        let mut own = ui.new_child(
+            UiBuilder::new()
+                .max_rect(row.with_min_x(start))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        own.spacing_mut().item_spacing.x = 0.0;
+        for (name, listing) in texts::LISTINGS {
+            let spoken = format!("{}\u{a0}: {name}", texts::CONTENT);
+            let button = Button::text(&spoken, Look::Framed)
+                .shows(name)
+                .small()
+                .held(listing == self.wish.listing);
+            let button = button.show(&mut own, palette);
+            clip_node(&own, &button);
+            into_view(&button);
+            if button.clicked() && listing != self.wish.listing {
+                self.wants(Wish {
+                    listing,
+                    ..self.wish.clone()
+                });
+                ui.ctx().request_repaint();
+            }
+        }
         ui.add_space(4.0);
     }
 }

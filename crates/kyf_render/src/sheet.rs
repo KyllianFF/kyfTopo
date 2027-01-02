@@ -4,7 +4,7 @@
 //! Une feuille est blanche et en couleurs claires, quel que soit le thème : elle s'imprime.
 
 use crate::svg::{self, Color, Escaped, Look, Number};
-use crate::{Ink, Picture, RenderError, mark, picture};
+use crate::{Ink, Picture, RenderError, mark, picture, relation};
 use kyf_scene::font::{Face, letter, width};
 use kyf_scene::label::{Frame, Label, Line, NAME_SIZE, Row, TEXT_SIZE};
 use kyf_scene::path::Path;
@@ -155,6 +155,8 @@ pub enum Mark {
     Letter(String),
     /// Le signe d'un statut.
     Status(Sign),
+    /// Une relation, et vrai si elle va dans les deux sens.
+    Relation(bool),
 }
 
 /// Une ligne de la légende.
@@ -176,7 +178,7 @@ struct Column<'a> {
 impl<'a> Column<'a> {
     fn new(entries: Vec<&'a Entry>) -> Self {
         let sign = |entry: &&Entry| match &entry.mark {
-            Mark::Cable(_) | Mark::Pale(_) => SAMPLE,
+            Mark::Cable(_) | Mark::Pale(_) | Mark::Relation(_) => SAMPLE,
             Mark::Letter(text) => width(Face::Strong, text) * ENTRY,
             Mark::Status(_) => SIDE,
             Mark::Label(text, _) => label(text, None, 0.0).area(1.0).width().max(LEAST),
@@ -412,6 +414,12 @@ impl Sheet {
                         let drawn = sign.alone(Point::new(left + column.signs / 2.0, middle), SIDE);
                         // Écrire dans une chaîne n'échoue jamais.
                         let _ = mark::write(&mut self.svg, &drawn, (Theme::Light, false));
+                        None
+                    }
+                    Mark::Relation(is_mutual) => {
+                        let ends = [Point::new(left, middle), Point::new(left + SAMPLE, middle)];
+                        // Écrire dans une chaîne n'échoue jamais.
+                        let _ = relation::sample(&mut self.svg, ends, *is_mutual, Theme::Light);
                         None
                     }
                     Mark::Label(text, tint) => {

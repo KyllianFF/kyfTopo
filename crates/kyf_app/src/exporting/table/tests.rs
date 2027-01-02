@@ -242,7 +242,7 @@ fn les_numeros_ont_leur_masque() {
     assert_eq!(made.numbers, 5);
     assert_eq!(
         made.stays,
-        "Restent lisibles\u{a0}: le nom du fichier, les noms d'équipements, les descriptions et les adresses IP."
+        "Restent lisibles\u{a0}: le nom du fichier, les noms d'équipements, les descriptions et les adresses."
     );
     let shown = listed(devices(), NOTHING, false);
     assert!(
@@ -287,7 +287,10 @@ fn au_hasard_le_tableau_se_relit() {
         let text: String = (0..draw(9)).map(|_| signs[draw(signs.len())]).collect();
         let mut row = Row::default();
         row[3].clone_from(&text);
-        let table = Table { rows: vec![row] };
+        let table = Table {
+            head: &HEAD,
+            rows: vec![row.into()],
+        };
         let rows = read(&table.bytes());
         assert_eq!((rows.len(), rows[1].len()), (2, HEAD.len()), "{text:?}");
         let own = &rows[1][3];

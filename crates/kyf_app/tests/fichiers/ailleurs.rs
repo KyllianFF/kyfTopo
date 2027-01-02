@@ -3,7 +3,7 @@
 use crate::faux_disque::FakeDress;
 use crate::monde::{A, B, World, bytes, ms, s, small};
 use kyf_app::file_texts::{self, Button};
-use kyf_app::files::{Lock, NotYet, State};
+use kyf_app::files::{Lock, State};
 use kyf_app::tabs::{Choice, Notice, Question};
 use kyf_model::{Area, Device, Document, Extent, Note, NoteKind, ObjectId, Position, Relation, RelationKind};
 use kyf_storage::Disk;
@@ -134,9 +134,9 @@ fn un_schema_de_plusieurs_pages_s_enregistre_en_entier() {
     assert!(saved != before);
 }
 
-/// GARDE : sans relation, des zones et des notes se gardent, et le schéma se modifie. Avec une relation, il se regarde.
+/// Des zones, des notes et des relations se gardent, et le schéma se modifie.
 #[test]
-fn des_zones_se_gardent_et_une_relation_verrouille() {
+fn des_zones_et_une_relation_se_gardent() {
     let device = |name: &str| Device::new(ObjectId::new(name), "switch", name, Position::default());
     let size = Extent {
         width: 50.0,
@@ -156,19 +156,27 @@ fn des_zones_se_gardent_et_une_relation_verrouille() {
     let (a, b) = (ObjectId::new("a"), ObjectId::new("b"));
     let relation = Relation::new(ObjectId::new("r"), RelationKind::Hosting, a, b);
     let related = drawn.clone().with_relations(vec![relation]).unwrap();
-    for (document, lock) in [(drawn, None), (related, Some(Lock::NotYet(NotYet::Relations)))] {
+    for document in [drawn, related] {
         let mut world = World::new();
         world.disk.put(FAR, &bytes(document.clone()));
-        world.open(FAR);
-        assert_eq!(world.state(), lock.map_or(State::Saved, State::ReadOnly));
-        assert_eq!(world.document(), document);
+        let work = world.open(FAR);
+        assert_eq!(
+            (world.state(), world.document()),
+            (State::Saved, document.clone())
+        );
         let clock = file_texts::Clock {
             now: file_texts::Moment::default(),
             local: &|_| file_texts::Moment::default(),
         };
         let banner = file_texts::banner(world.tabs.shown().unwrap(), world.now, clock);
-        let says = banner.is_some_and(|banner| banner.text.contains("relations entre équipements"));
-        assert_eq!(says, lock.is_some());
+        assert_eq!(banner, None);
+        world.edit(20.0);
+        world.tabs.save(work, world.now);
+        world.pass(ms(1_000));
+        let saved = world.read(FAR).unwrap();
+        assert!(saved == world.document() && saved != document);
+        assert_eq!(saved.areas(), document.areas());
+        assert_eq!(saved.relations(), document.relations());
     }
 }
 
@@ -200,7 +208,7 @@ fn un_schema_plus_recent_montre_toutes_ses_pages() {
 }
 
 /// Ce fichier, comme l'écrirait une version plus récente : le numéro de son format change, et sa somme de contrôle avec lui.
-fn newer(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn newer(bytes: &[u8]) -> Vec<u8> {
     let crc = |content: &[u8]| {
         !content.iter().fold(!0_u32, |crc, byte| {
             (0..8).fold(crc ^ u32::from(*byte), |crc, _| {

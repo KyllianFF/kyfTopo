@@ -8,7 +8,7 @@ use kyf_model::{ImageName, ObjectId};
 use std::collections::{BTreeMap, HashMap};
 
 /// Ce qu'une version ne connaît pas d'un fichier, rangé par identifiant à part du document : une commande n'en sait rien, un
-/// objet rendu par « Annuler » le retrouve, et une copie ne le reçoit pas.
+/// objet rendu par « Annuler » le retrouve, et une copie ne le reçoit pas, sauf la sorte d'une relation : voir [`crate::Kinds`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     pub(crate) manifest: Extra,
@@ -54,11 +54,6 @@ impl Kept {
     /// Vrai pour un fichier en lecture seule : [`crate::write`] refusera.
     pub fn is_locked(&self) -> bool {
         self.is_locked
-    }
-
-    /// Interdit de réécrire ce fichier : ce qui l'ouvre ne sait pas modifier tout ce qu'il contient.
-    pub fn lock(&mut self) {
-        self.is_locked = true;
     }
 
     /// Vrai s'il garde quelque chose de cet objet : l'ôter du document l'ôterait aussi du fichier.

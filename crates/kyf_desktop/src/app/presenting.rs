@@ -40,6 +40,7 @@ impl App {
         self.leave_plan(ctx);
         Popup::close_all(ctx);
         self.search.close();
+        self.addressing.close();
         if let Some(id) = focused {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
@@ -86,7 +87,7 @@ impl App {
             self.give_back_keyboard(id, is_keyed);
         }
         // La question qui attendait n'attend plus.
-        if self.open.tabs.question(self.open.now(ctx)).is_some() {
+        if self.question(self.open.now(ctx)).is_some() {
             self.expect_answer();
         }
         ctx.request_repaint();

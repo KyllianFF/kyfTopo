@@ -7,6 +7,7 @@ use super::addresses::shortened;
 use super::panel::{BODY_PAD, PICTURE, ROWS, Row, See, UNDER_LABEL};
 use super::pieces::{Note, Tone, choice, label};
 use super::ports::{BETWEEN, arrows, option, part};
+use super::relation::Shown;
 use super::union::{Form, Of, Seen};
 use super::{Ask, Enter, Entry, Properties, entry_id};
 use crate::cables::{self, SAMPLE, sample};
@@ -78,6 +79,8 @@ impl Links {
 pub(super) enum Chosen<'a> {
     One(ObjectId, Box<CableDetails<'a>>),
     Several(Arc<Seen>),
+    /// Une relation, ou plusieurs.
+    Relation(Shown),
 }
 
 impl Chosen<'_> {
@@ -85,6 +88,7 @@ impl Chosen<'_> {
         match self {
             Self::One(..) => details::CABLE.to_owned(),
             Self::Several(seen) => details::several(0, seen.cables.lines.len()),
+            Self::Relation(own) => own.title(),
         }
     }
 
@@ -92,10 +96,20 @@ impl Chosen<'_> {
         match self {
             Self::One(_, own) => texts::medium_name(own.medium).to_owned(),
             Self::Several(seen) => seen.cables.between.clone(),
+            Self::Relation(own) => own.under(),
         }
     }
 
     /// Le trait dans l'en-tête : deux s'il y a plusieurs câbles.
+    /// Ce que dit « ··· ». `None` : il n'y en a pas.
+    pub(super) fn actions(&self) -> Option<&'static str> {
+        match self {
+            Self::One(..) => Some(details::CABLE_ACTIONS),
+            Self::Relation(Shown::One { .. }) => Some(super::relation::ACTIONS),
+            Self::Several(_) | Self::Relation(Shown::Several(_)) => None,
+        }
+    }
+
     pub(super) fn trace(&self, ui: &Ui, palette: &Palette, at: Pos2) {
         let (medium, rows): (_, &[f32]) = match self {
             Self::One(_, own) => (Some(own.medium), &[0.0]),
@@ -105,6 +119,7 @@ impl Chosen<'_> {
                 let first = first.filter(|own| lines.iter().all(|line| line.medium == *own));
                 (first, &[-5.0, 5.0])
             }
+            Self::Relation(own) => return own.trace(ui, palette, at),
         };
         let left = at.x + (PICTURE - SAMPLE.1) / 2.0;
         for down in rows {
@@ -118,7 +133,7 @@ fn vlans_id() -> Id {
 }
 
 /// Un filet sur toute la largeur du tiroir, entre deux rubriques.
-fn section(ui: &mut Ui, palette: &Palette) {
+pub(super) fn section(ui: &mut Ui, palette: &Palette) {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 2.0 * SECTION - 1.0));
     let line = Stroke::new(1.0, palette.rule);
     let across = rect.x_range().expand(BODY_PAD.x);
@@ -138,7 +153,7 @@ pub(super) fn heading(ui: &mut Ui, palette: &Palette, text: &str) {
 }
 
 /// Un nom souligné, qui mène ailleurs. Trop long, il se coupe.
-fn link(ui: &Ui, palette: &Palette, rect: Rect, (id, text, spoken): (Id, &str, &str)) -> Response {
+pub(super) fn link(ui: &Ui, palette: &Palette, rect: Rect, (id, text, spoken): (Id, &str, &str)) -> Response {
     let font = strong(TEXT);
     let galley = ui
         .painter()
@@ -313,7 +328,7 @@ impl Properties {
     }
 
     /// Donne le clavier à l'objet attendu, une fois dessiné. Ce qui n'est pas venu ne le prendra pas plus tard.
-    fn arrive(&mut self, ui: &Ui) {
+    pub(super) fn arrive(&mut self, ui: &Ui) {
         if let Some(Enter::At(id)) = self.enters
             && !ui.is_sizing_pass()
         {

@@ -1,6 +1,6 @@
 //! Ce qui se demande au disque, et ce qu'il répond. Rien de cela ne porte d'octets : une demande ne coûte rien à la fenêtre.
 
-use super::{Foreign, Moved, NotYet, Note, Removal, Removed, Saving, ShelfJob, ShelfReply};
+use super::{Foreign, Moved, Note, Removal, Removed, Saving, ShelfJob, ShelfReply};
 use crate::plan::Version;
 use crate::session::Session;
 use kyf_format::{Access, FormatError};
@@ -157,8 +157,6 @@ pub enum Lock {
     Right,
     /// Il vient d'une version plus récente, ou contient trop de choses inconnues : le réécrire en perdrait.
     Newer,
-    /// GARDE : il a ce que cette version ne modifie pas encore.
-    NotYet(NotYet),
 }
 
 impl Lock {
@@ -167,7 +165,6 @@ impl Lock {
             (Access::Write, None) => None,
             (Access::Write, Some(Cause::ReadOnly)) => Some(Self::Attribute),
             (Access::Write, Some(_)) => Some(Self::Right),
-            (Access::NotYet(why), _) => Some(Self::NotYet(*why)),
             _ => Some(Self::Newer),
         }
     }

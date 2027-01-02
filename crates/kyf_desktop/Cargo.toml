@@ -24,6 +24,7 @@ eframe.workspace = true
 # Le moteur de dessin et le lecteur d'écran de chaque système sont choisis par `kyf_ui`.
 [target.'cfg(windows)'.dependencies]
 kyf_windows.workspace = true
+arboard.workspace = true
 rfd.workspace = true
 
 [dev-dependencies]

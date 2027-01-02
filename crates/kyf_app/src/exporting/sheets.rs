@@ -241,7 +241,8 @@ pub(super) fn print(
         // Chaque page garde le dessin qu'elle a à l'écran, ou celui de son fichier.
         let memory = saving.drawing(page);
         let legend = Legend::of(&own);
-        let session = redrawn(&own, &memory, document, wish.following);
+        let session = redrawn((&own, document), &memory, wish.following, saving);
+        let legend = legend.relating(&session);
         let legend = match session.following() {
             Some(own) => legend.following(own),
             None => legend,
@@ -292,10 +293,12 @@ pub(super) fn print(
         ..Block::default()
     });
     // Ce qui déborde se dessine d'abord : sa place se sait, et « 1 / 5 » compte toutes les feuilles.
+    let scenes: Vec<_> = plans.iter().map(|plan| plan.session.pictured()).collect();
     let pictures: Vec<Option<Picture<'_>>> = plans
         .iter()
-        .map(|plan| {
-            let picture = Picture::new(plan.session.scene(), Theme::Light, Ground::Nothing)?;
+        .zip(&scenes)
+        .map(|(plan, scene)| {
+            let picture = Picture::new(scene, Theme::Light, Ground::Nothing)?;
             Some(picture.paling(&plan.pale))
         })
         .collect();
@@ -404,7 +407,7 @@ pub(super) fn print(
     })
 }
 
-/// Les lignes d'une légende : les supports, les VLAN, les lettres de leurs étiquettes, puis les statuts.
+/// Les lignes d'une légende : les supports, les VLAN, les lettres de leurs étiquettes, les statuts, puis les relations.
 /// `elsewhere` : le VLAN suivi, si des câbles où il ne passe pas sont pâles.
 fn entries(legend: &Legend, elsewhere: Option<VlanId>) -> Vec<Vec<Entry>> {
     let pale = elsewhere.map(|vlan| Entry {
@@ -430,11 +433,22 @@ fn entries(legend: &Legend, elsewhere: Option<VlanId>) -> Vec<Vec<Entry>> {
             text: details::status_name(*status).to_owned(),
         })
     });
+    let relations = [false, true]
+        .into_iter()
+        .zip(legend::RELATIONS)
+        .zip(legend.relations);
+    let relations = relations
+        .filter(|(_, has)| *has)
+        .map(|((is_mutual, text), _)| Entry {
+            mark: Mark::Relation(is_mutual),
+            text: text.to_owned(),
+        });
     let all = [
         media.chain(pale).collect::<Vec<_>>(),
         vlans.collect(),
         letters.collect(),
         statuses.collect(),
+        relations.collect(),
     ];
     all.into_iter().filter(|sort| !sort.is_empty()).collect()
 }
@@ -446,6 +460,7 @@ struct Union {
     vlans: BTreeMap<u16, Carried>,
     letters: [bool; 2],
     statuses: Vec<Status>,
+    relations: [bool; 2],
 }
 
 impl Union {
@@ -468,6 +483,9 @@ impl Union {
                 self.statuses.push(*status);
             }
         }
+        for (own, has) in self.relations.iter_mut().zip(legend.relations) {
+            *own |= has;
+        }
         for (own, has) in self.letters.iter_mut().zip(legend.letters) {
             *own |= has;
         }
@@ -482,6 +500,7 @@ impl Union {
             vlans: self.vlans.into_values().collect(),
             letters: self.letters,
             statuses,
+            relations: self.relations,
         }
     }
 }

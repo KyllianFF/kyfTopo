@@ -18,6 +18,8 @@ impl App {
         // Dans une petite fenêtre, une tuile ou un câble en main lui prendrait sa place.
         self.tools.disarm(self.open.session_mut());
         self.review.close();
+        self.addressing.close();
+        self.all_relations.close();
         self.vlans.open();
         ui.ctx().request_repaint();
     }

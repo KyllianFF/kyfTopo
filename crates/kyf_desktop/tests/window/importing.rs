@@ -953,13 +953,13 @@ fn un_schema_de_kyfrev_mene_au_meme_compte_rendu() {
         }
         comes(&mut bench, KEEP);
         assert!(
-            has(&bench.window, "1 relation de kyfRev, qui n'est pas un câble"),
+            has(&bench.window, "1 relation qui n'a pas pu être reprise"),
             "{way}"
         );
         assert_eq!(bench.names(), ["Nouveau schéma"]);
         enter(&mut bench);
         assert_eq!(bench.names(), ["Agence nord"], "{way}");
-        // Une relation ferait rouvrir le schéma en lecture seule : elle est dite, et reste au fichier de kyfRev.
+        // Cette relation ne nomme aucun équipement : elle ne peut pas être reprise, et cela se dit.
         let document = bench.window.state().session().document();
         assert_eq!(
             (document.page_count(), document.relations().len()),

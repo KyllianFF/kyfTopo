@@ -39,6 +39,8 @@ pub enum Pressed {
     PutBack,
     /// Copier la saisie que le tiroir n'a pas pu garder.
     CopyLost,
+    /// Copier les textes de notes que le schéma a refusés.
+    CopyUnkept,
 }
 
 /// Quand une phrase se dit, si une autre est à l'écran.
@@ -91,6 +93,11 @@ struct Shown {
 impl Shown {
     fn puts_back(&self) -> bool {
         self.button == Some(Pressed::PutBack)
+    }
+
+    /// Vrai s'il reste jusqu'à ce que l'on y réponde.
+    fn stays(&self) -> bool {
+        self.button == Some(Pressed::CopyUnkept)
     }
 }
 
@@ -165,6 +172,26 @@ impl Notices {
             removes: false,
         };
         self.put(notice, Some(Pressed::CopyLost), None, Turn::Now, None);
+    }
+
+    /// Dit qu'un texte de note n'a pas été gardé. Il reste à l'écran, ou y revient, tant que son bouton ne l'a pas copié.
+    pub fn unkept(&mut self, text: String) {
+        let notice = Notice {
+            before: "",
+            name: None,
+            text,
+            undoes: None,
+            removes: false,
+        };
+        // Le même bouton copie aussi ceux d'avant.
+        self.no_longer_unkept();
+        self.put(notice, Some(Pressed::CopyUnkept), None, Turn::Now, None);
+    }
+
+    /// Plus aucun texte de note n'attend.
+    pub fn no_longer_unkept(&mut self) {
+        self.shown.take_if(|shown| shown.stays());
+        self.last.retain(|shown| !shown.stays());
     }
 
     /// Vrai si son bouton copie encore une saisie perdue.
@@ -254,6 +281,10 @@ impl Notices {
             return;
         }
         match self.shown.take() {
+            Some(own) if own.stays() => {
+                self.shown = Some(shown);
+                self.last.push_front(own);
+            }
             Some(own) if own.puts_back() && acts => {
                 (self.behind, self.shown) = (Some(own), Some(shown));
             }
@@ -291,7 +322,7 @@ impl Notices {
     /// Efface le message, sauf s'il peut encore rendre une ligne, ou si rien d'autre ne le redira.
     pub fn clear(&mut self) {
         self.shown
-            .take_if(|shown| !shown.puts_back() && shown.turn != Turn::Last);
+            .take_if(|shown| !shown.puts_back() && !shown.stays() && shown.turn != Turn::Last);
         self.next.take_if(|next| next.version.is_some());
     }
 
@@ -349,7 +380,9 @@ impl Notices {
             matches!(event, egui::Event::Key { .. } | egui::Event::PointerButton { .. })
         };
         let is_quiet = !ui.input(|input| input.events.iter().any(acts));
-        let is_over = |shown: &Shown| shown.left <= 0.0 && !(shown.lingers && (is_quiet || shown.was_held));
+        let is_over = |shown: &Shown| {
+            shown.left <= 0.0 && !shown.stays() && !(shown.lingers && (is_quiet || shown.was_held))
+        };
         let is_past = |shown: &Shown| {
             let both = shown.version.zip(version);
             both.is_some_and(|(own, seen)| own != seen)
@@ -428,7 +461,7 @@ impl Notices {
         if !std::mem::replace(&mut shown.was_held, is_held) {
             shown.left -= now - before;
         }
-        if shown.left > 0.0 && !is_held || shown.left <= 0.0 && !shown.lingers {
+        if !shown.stays() && (shown.left > 0.0 && !is_held || shown.left <= 0.0 && !shown.lingers) {
             ui.ctx().request_repaint_after_secs(shown.left.max(0.0) as f32);
         }
         if clicked {
@@ -453,7 +486,7 @@ fn content(
             .small(),
         Pressed::PutBack => Button::text(file_texts::Button::Cancel.text(), Look::Framed).small(),
         Pressed::File(button, _) => Button::text(button.text(), Look::Framed).small(),
-        Pressed::CopyLost => Button::text("Copier", Look::Framed).small(),
+        Pressed::CopyLost | Pressed::CopyUnkept => Button::text("Copier", Look::Framed).small(),
         Pressed::Reveal => Button::text(exporting::texts::REVEAL, Look::Framed).small(),
     });
     let button = shown.as_ref().map_or(0.0, |button| button.needs(ui) + GAP);

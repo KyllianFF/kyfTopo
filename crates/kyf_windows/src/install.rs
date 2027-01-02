@@ -199,6 +199,16 @@ pub fn open_to_vanish(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Dans le même programme : lance la suite, attend sa fin, et rend son code. Elle ne reçoit aucune de nos ouvertures. Sinon, tout ce qu'elle
+/// lancerait à son tour, kyfTopo compris, tiendrait celle de [`open_to_vanish`] tant qu'il vit, et la copie ne partirait pas avant lui.
+///
+/// # Errors
+/// Elle ne se lance pas.
+pub fn run_next(command: &mut Command) -> io::Result<Option<i32>> {
+    // Sans rien recevoir, elle n'a ni entrée ni sortie : ce sont des vides, et non des numéros qui ne désignent plus rien.
+    Ok(command.inherit_handles(false).status()?.code())
+}
+
 /// Combien de programmes de Windows tiennent l'ouverture l'un après l'autre. Plus nombreux, ils ne durent pas plus.
 const WITNESSES: usize = 3;
 

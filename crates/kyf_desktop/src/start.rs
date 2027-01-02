@@ -13,8 +13,6 @@ use eframe::egui::{
 use kyf_app::home_texts;
 use kyf_app::session::Session;
 
-/// Ce qui viendra : décrire un réseau.
-const DESCRIBE: &str = "Décrire le réseau en une phrase…";
 /// Au-dessus des modèles.
 const TITLE: &str = "Ou partez d'un modèle";
 /// Choisir un fichier à ouvrir.
@@ -151,11 +149,6 @@ impl Start {
         (columns, card, is_small): (usize, f32, bool),
     ) -> Option<Ask> {
         let mut asked = None;
-        if !is_small {
-            let describe = Button::text(DESCRIBE, Look::Framed).soon();
-            row(ui, palette, vec![describe], &mut self.places);
-            ui.add_space(BETWEEN + 6.0);
-        }
         title(ui, palette, TITLE);
         ui.add_space(8.0);
         self.models.begin(ui.ctx());

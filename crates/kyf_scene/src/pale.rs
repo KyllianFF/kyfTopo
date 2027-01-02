@@ -10,6 +10,9 @@ pub const ICON: f64 = 0.35;
 /// Entre deux points d'un câble pâli en contraste élevé, en épaisseurs de trait.
 const DOTS_APART: f64 = 3.0;
 
+/// La part de sa couleur que garde une relation quand un équipement est choisi et que ce n'est pas le sien.
+pub const RELATION: f64 = 0.30;
+
 /// La part de sa couleur que garde un câble. En contraste élevé, il la garde toute : il passe en points.
 pub const fn cable(theme: Theme) -> f64 {
     match theme {

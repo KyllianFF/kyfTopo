@@ -1,4 +1,4 @@
-//! Où poser la barre d'un câble choisi : près de son milieu, sans cacher ses bouts, ni un équipement, ni un nom.
+//! Où poser la barre d'un câble choisi, ou d'une relation : près de son milieu, sans cacher ses bouts, ni un équipement, ni un nom.
 
 use super::Session;
 use crate::focus::Target;
@@ -373,17 +373,26 @@ impl Session {
         if self.live().is_some_and(|live| live.touches(first)) {
             return None;
         }
-        let target = self.plan.target(first.as_str())?;
-        let mut items = self.scene().items.iter();
-        let trace = items.find_map(|item| match &item.shape {
-            Shape::Path { path, .. } if self.plan.target(&item.object) == Some(target) => Some(path),
-            _ => None,
+        let arc = self.line_of_relation(first);
+        let is_relation = arc.is_some();
+        let target = self.plan.target(first.as_str());
+        let line = arc.or_else(|| {
+            let mut items = self.scene().items.iter();
+            let trace = items.find_map(|item| match &item.shape {
+                Shape::Path { path, .. } if target.is_some() && self.plan.target(&item.object) == target => {
+                    Some(path)
+                }
+                _ => None,
+            })?;
+            let segments = trace.segments();
+            let on_screen = |(from, to)| (self.view.to_screen(from), self.view.to_screen(to));
+            Some(segments.map(on_screen).collect())
         })?;
+        let tips = is_relation.then(|| [line.first().map(|one| one.0), line.last().map(|one| one.1)]);
         let mut path = Vec::new();
         let mut before = 0.0;
         // Chaque point visible, et sa distance au départ.
-        for (from, to) in trace.segments() {
-            let (from, to) = (self.view.to_screen(from), self.view.to_screen(to));
+        for (from, to) in line {
             let (width, height) = (to.x - from.x, to.y - from.y);
             let length = width.hypot(height);
             let count = (length / PACE).ceil().clamp(1.0, MOST) as u32;
@@ -402,7 +411,8 @@ impl Session {
             .iter()
             .flat_map(|id| [self.ends(id), self.holds(id)])
             .flatten()
-            .flatten();
+            .flatten()
+            .chain(tips.into_iter().flatten().flatten());
         let written = self.shown(0.0, 0.0, |_| false).filter(|shown| !shown.covered);
         let written = written.map(|shown| (shown.item, shown.target));
         let revealed = self.revealed().map(|(item, target)| (item, Some(target)));
@@ -413,7 +423,8 @@ impl Session {
                 Shape::Label(_) if matches!(target, Some(Target::Device(_))) => &mut solids,
                 Shape::Label(_) => &mut labels,
                 Shape::Exit(_) => &mut solids,
-                Shape::Path { .. } | Shape::Ring { .. } => continue,
+                Shape::Title(_) | Shape::Note(_) => &mut labels,
+                Shape::Path { .. } | Shape::Ring { .. } | Shape::Area(_) => continue,
             };
             let place = match &item.shape {
                 Shape::Exit(exit) => self.view.exit(exit, true).frame,
@@ -421,6 +432,15 @@ impl Session {
             };
             let place = place.filter(|place| place.intersects(free));
             list.extend(place);
+        }
+        // Un mot de relation se lit sans cadre : le sien ne se cache pas.
+        for (own, place) in self.words_of_relations() {
+            let list = if Some(own) == target {
+                &mut solids
+            } else {
+                &mut labels
+            };
+            list.extend(Some(place).filter(|place| place.intersects(free)));
         }
         Some(Around {
             middle,

@@ -3,7 +3,7 @@
 //! Seuls partent les fichiers que l'inventaire reconnaît, sous les noms de [`Item::ALL`]. Aucun dossier n'est vidé, aucun schéma cherché.
 //! L'entrée de Windows part en dernier : arrêté au milieu, le retrait se relance.
 
-use crate::entries::{Entry, KEYS, LOCATION, Rule, UNINSTALL, entries, is_named};
+use crate::entries::{Entry, KEYS, LOCATION, Rule, UNINSTALL, entries, is_named, is_surely_ours};
 use crate::install::{path_to, shortcut, swap, write_new};
 use crate::inventory::{INVENTORY, Inventory, drawn};
 use crate::journal::{Known, absent_is_done};
@@ -13,7 +13,7 @@ use crate::{
     Scope, Step, Stop, Version,
 };
 use kyf_storage::{Cause, Disk, Fault, Fingerprint, Kind, Step as Act, is_temporary};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Ce qui entoure le nom des copies du désinstallateur, dans le dossier des programmes de ce compte. Entre les deux, le début de leur
 /// empreinte et six signes : `kyfTopo-retrait-0123456789abcdef-a1b2c3.exe`.
@@ -56,6 +56,8 @@ pub enum Fate {
 /// Ce que dit le désinstallateur avant de rien faire.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Farewell {
+    /// Le dossier que l'on retire.
+    pub folder: PathBuf,
     /// La version installée. `None` : son inventaire manque.
     pub version: Option<Version>,
     /// Ce qu'il y a à garder ou à effacer.
@@ -102,6 +104,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
             version: site.inventory.as_ref().map(|(inventory, _)| inventory.version),
             data: self.hoard(&places).seen,
             is_open: self.is_held(&site)?,
+            folder: site.folder,
         })
     }
 
@@ -362,9 +365,11 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         }
         for key in KEYS.into_iter().rev() {
             let is_here = part().any(|entry| path_to(&entry.key).any(|above| above == key));
-            // Sans inventaire, on ne sait plus : vide, elle ne sert à personne.
-            let is_created = inventory.is_none_or(|inventory| inventory.keys.contains(&key));
-            if is_here && (is_created || is_named(key)) {
+            let is_ours = match inventory {
+                Some(inventory) => inventory.keys.contains(&key) || is_named(key),
+                None => is_surely_ours(key),
+            };
+            if is_here && is_ours {
                 self.patiently(|| self.machine.remove_empty_key(key))?;
             }
         }

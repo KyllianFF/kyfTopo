@@ -1,9 +1,10 @@
 //! Comment une valeur s'écrit : ses signes ramenés à une forme commune, les adresses sous toutes leurs écritures, et ce qui y ressemble.
 //!
 //! Une adresse écrite en un seul nombre, décimal ou hexadécimal (« 167797505 », « 0x0a006301 »), n'est pas reconnue : rien ne la distingue
-//! d'un autre nombre. Une adresse MAC n'est pas une adresse IP : elle reste.
+//! d'un autre nombre. Une adresse MAC n'est pas une adresse IP : voir `cards`.
 
 use super::GAP;
+use super::lists::is_listed;
 use kyf_model::fold;
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -172,6 +173,84 @@ pub(super) fn address_at(text: &[char], at: usize) -> Option<Found> {
     })
 }
 
+/// Les adresses que l'on lit dans ce texte, sous n'importe quelle écriture, même douteuse : mieux vaut en lire une de trop. Chacune est une
+/// suite, de la première à la dernière : « 10.0.0.1-20 » en dit vingt. De « 10.0.0.1-10.0.9.1 », on ne retient que les deux bouts : c'est
+/// plutôt un lien.
+pub fn addresses_in(text: &str) -> Vec<(IpAddr, IpAddr)> {
+    let mut all = Vec::new();
+    // Une longue note se lit ligne par ligne : presque aucune n'en a.
+    for line in text.lines().filter(|line| may_have_address(line)) {
+        addresses_on(line, &mut all);
+    }
+    all
+}
+
+fn addresses_on(line: &str, all: &mut Vec<(IpAddr, IpAddr)>) {
+    let mut text: Vec<char> = Vec::with_capacity(line.len());
+    for sign in line.chars() {
+        match sign {
+            _ if sign.is_ascii() => text.push(sign.to_ascii_lowercase()),
+            // Ces signes ne se voient pas, et viennent d'un copier-coller.
+            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' => {}
+            _ => text.extend(folded(sign.encode_utf8(&mut [0; 4])).0),
+        }
+    }
+    let mut at = 0;
+    while at < text.len() {
+        let may_start = text[at].is_ascii_hexdigit() || text[at] == ':';
+        let Some(found) = may_start.then(|| address_at(&text, at)).flatten() else {
+            at += 1;
+            continue;
+        };
+        let (last, end) = last_of(&text, at, &found);
+        all.push((found.address, last));
+        // « 1.10.0.10.1 » : rien ne dit où elle commence.
+        let goes_on = after_dot(&text, end).is_some_and(|at| byte_at(&text, at).is_some());
+        at = if goes_on { at + 1 } else { end.max(at + 1) };
+    }
+}
+
+/// Faux s'il n'a pas quatre nombres, ni deux fois deux points : c'est le cas de presque tous les noms.
+fn may_have_address(text: &str) -> bool {
+    let (mut numbers, mut colons, mut is_inside) = (0, 0, false);
+    for sign in text.chars() {
+        let is_digit = sign.is_numeric();
+        numbers += usize::from(is_digit && !is_inside);
+        colons += usize::from(simple(sign) == ':');
+        is_inside = is_digit;
+    }
+    numbers >= 4 || colons >= 2
+}
+
+/// La dernière de la suite qui commence par celle-ci, et où elle finit.
+fn last_of(text: &[char], at: usize, found: &Found) -> (IpAddr, usize) {
+    let alone = (found.address, found.end);
+    let next = |end: usize| {
+        (text.get(end) == Some(&'-'))
+            .then(|| address_at(text, end + 1))
+            .flatten()
+    };
+    // « 10.0.0.10-20 »
+    let short = || {
+        let (first, end) = four_at(text, at)?;
+        let (last, _) = byte_at(text, end + 1).filter(|_| text.get(end) == Some(&'-'))?;
+        let [a, b, c, _] = first.octets();
+        let is_read = range_end(text, end) > end;
+        is_read.then(|| (Ipv4Addr::new(a, b, c, last).into(), found.end))
+    };
+    let whole = next(found.end).map(|own| (own.address, own.end));
+    let is_after = |(last, _): &(IpAddr, usize)| match (found.address, last) {
+        (IpAddr::V4(first), IpAddr::V4(last)) => {
+            first <= *last && first.to_bits() >> 8 == last.to_bits() >> 8
+        }
+        (IpAddr::V6(first), IpAddr::V6(last)) => {
+            first <= *last && first.to_bits() >> 16 == last.to_bits() >> 16
+        }
+        _ => false,
+    };
+    whole.or_else(short).filter(is_after).unwrap_or(alone)
+}
+
 /// Un nombre d'une adresse, et où il finit.
 fn byte_at(text: &[char], at: usize) -> Option<(u8, usize)> {
     let digits: String = text
@@ -194,7 +273,8 @@ fn after_dot(text: &[char], at: usize) -> Option<usize> {
     Some(at + size + usize::from(text.get(at + size) == Some(&' ')))
 }
 
-fn four_at(text: &[char], start: usize) -> Option<(Ipv4Addr, usize)> {
+/// Une adresse IPv4 à points, et où elle finit.
+pub(super) fn four_at(text: &[char], start: usize) -> Option<(Ipv4Addr, usize)> {
     let (mut parts, mut at) = ([0_u8; 4], start);
     for (rank, part) in parts.iter_mut().enumerate() {
         if rank > 0 {
@@ -303,7 +383,7 @@ fn after_joint(text: &[char], at: usize) -> Option<usize> {
 }
 
 /// Vrai pour une adresse de réseau privé : c'est presque toujours ce qu'un plan contient.
-fn is_private(parts: [u8; 4]) -> bool {
+pub(super) fn is_private(parts: [u8; 4]) -> bool {
     let address = Ipv4Addr::from(parts);
     address.is_private() || address.is_link_local()
 }
@@ -364,17 +444,19 @@ impl Starts {
     }
 }
 
-/// Ce qui ressemble encore à une adresse dans cette partie d'un texte. Dans le doute, oui. « 1.2.3 » est une version, sauf si le schéma a
+/// Ce qui ressemble encore à une adresse dans ce texte, hors de ces suites ordinaires. Un morceau d'adresse matérielle se cherche à part : voir `broken`. Dans le doute, oui. « 1.2.3 » est une version, sauf si le schéma a
 /// des adresses qui commencent ainsi.
-pub(super) fn like_addresses(text: &[char], starts: &Starts) -> Vec<Range<usize>> {
+pub(super) fn like_addresses(text: &[char], lists: &[Range<usize>], starts: &Starts) -> Vec<Range<usize>> {
     let mut all: Vec<Range<usize>> = Vec::new();
     let mut at = 0;
     while at < text.len() {
         let before = at.checked_sub(1).and_then(|at| text.get(at)).copied();
         let is_inside = before.is_some_and(|sign| sign.is_ascii_digit());
         let known = || starts.six_end(text, at).or_else(|| starts.four_end(text, at));
+        let is_listed = is_listed(lists, &(at..at + 1));
+        let four = || like_four(text, at, before, |start| starts.four.contains(&start));
         let found = like_six(text, at, before)
-            .or_else(|| like_four(text, at, before, |start| starts.four.contains(&start)))
+            .or_else(|| (!is_listed).then(four).flatten())
             .max((!is_inside).then(known).flatten());
         match found {
             Some(end) => {

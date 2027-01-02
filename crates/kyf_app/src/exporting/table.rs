@@ -40,14 +40,26 @@ const PRECISE: usize = 15;
 /// Ce par quoi commence une formule, même en pleine largeur.
 const FORMULA: [char; 8] = ['=', '+', '-', '@', '＝', '＋', '－', '＠'];
 
+/// Ce que liste un tableau.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Listing {
+    /// Une ligne par équipement.
+    #[default]
+    Devices,
+    /// Une ligne par adresse prise.
+    Addresses,
+}
+
 /// Une ligne.
-pub type Row = [String; HEAD.len()];
+type Row = [String; HEAD.len()];
 
 /// Le tableau prêt, tel qu'il sortira.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Table {
-    /// Ses lignes, sans celle des titres.
-    pub rows: Vec<Row>,
+    /// Les titres de ses colonnes.
+    pub head: &'static [&'static str],
+    /// Ses lignes, sans celle des titres. Chacune a une cellule par colonne.
+    pub rows: Vec<Vec<String>>,
 }
 
 /// Sans les textes : ils décrivent le réseau de quelqu'un.
@@ -71,19 +83,18 @@ pub(super) fn numbers(document: &Document) -> usize {
 impl Table {
     /// Le tableau de ce schéma, déjà masqué.
     pub(super) fn of(document: &Document) -> Self {
-        let rows: Vec<Row> = document
-            .devices()
-            .iter()
-            .map(|device| row(document, device))
-            .collect();
-        Self { rows }
+        let rows = document.devices().iter();
+        Self {
+            head: &HEAD,
+            rows: rows.map(|device| row(document, device).into()).collect(),
+        }
     }
 
     /// Les colonnes où un tableur changerait un numéro en l'ouvrant, puis vrai s'il en enlèverait des zéros, et vrai s'il en
     /// arrondirait. Le fichier, lui, les a entiers.
     pub(super) fn risky(&self) -> (Vec<&'static str>, [bool; 2]) {
         let mut kinds = [false; 2];
-        let columns = HEAD.iter().enumerate().filter(|(column, _)| {
+        let columns = self.head.iter().enumerate().filter(|(column, _)| {
             let mut is_risky = false;
             for own in self
                 .rows
@@ -102,7 +113,7 @@ impl Table {
     /// Le fichier. Sa marque dit au tableur que les accents sont en UTF-8.
     pub(super) fn bytes(&self) -> Vec<u8> {
         let mut out = String::from("\u{feff}");
-        let head = HEAD.map(str::to_owned);
+        let head: Vec<String> = self.head.iter().map(|name| (*name).to_owned()).collect();
         for row in std::iter::once(&head).chain(&self.rows) {
             let cells: Vec<String> = row.iter().map(|text| cell(text)).collect();
             out.push_str(&cells.join(";"));
@@ -146,8 +157,8 @@ fn row(document: &Document, device: &Device) -> Row {
     .map(|text| text.trim().to_owned())
 }
 
-/// Une cellule : sûre, et entre guillemets si elle contient ce qui sépare.
-fn cell(text: &str) -> String {
+/// Un texte sans signe caché, précédé d'une apostrophe si un tableur le calculerait.
+pub(crate) fn guarded(text: &str) -> String {
     // Un tableur coupe à sa façon le signe nul et les autres signes qui ne se voient pas.
     let clean: String = text
         .replace("\r\n", "\n")
@@ -155,11 +166,16 @@ fn cell(text: &str) -> String {
         .map(|sign| if sign == '\r' { '\n' } else { sign })
         .filter(|sign| !sign.is_control() || matches!(sign, '\n' | '\t'))
         .collect();
-    let safe = if is_formula(text) {
+    if is_formula(text) {
         format!("'{clean}")
     } else {
         clean
-    };
+    }
+}
+
+/// Une cellule : sûre, et entre guillemets si elle contient ce qui sépare.
+fn cell(text: &str) -> String {
+    let safe = guarded(text);
     if safe.contains([';', '"', '\n', '\t', ',']) || safe.starts_with(' ') || safe.ends_with(' ') {
         format!("\"{}\"", safe.replace('"', "\"\""))
     } else {

@@ -5,8 +5,8 @@ use super::written::Plain;
 use super::{Mask, Reading, Relief, Stand, plain};
 use kyf_exchange::to_drawio::Place;
 use kyf_model::{
-    DeviceDetails, Document, Ignored, Interface, LinkDetails, MAX_DETAIL, MAX_PROPERTY_NAME, MAX_RULE,
-    MAX_SHORT_TEXT, MAX_TAG, MAX_USAGE, Member, ObjectId, PortDetails, Property, VlanDetails, one_line,
+    DeviceDetails, Document, Interface, LinkDetails, MAX_DETAIL, MAX_PROPERTY_NAME, MAX_SHORT_TEXT, MAX_TAG,
+    MAX_USAGE, Member, ObjectId, PortDetails, Property, VlanDetails, one_line,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -258,15 +258,6 @@ impl Mask {
             self.address_field(subnet, MAX_SHORT_TEXT);
         }
     }
-
-    pub(super) fn ignored(&mut self, all: &mut Vec<Ignored>) {
-        // L'empreinte d'une adresse la dirait à qui les essaierait toutes, et sans elle un point ne se tait plus : il ne sort pas.
-        all.retain(|own| !crate::review::ignored::is_known(&own.rule));
-        for Ignored { rule, objects: _ } in all {
-            *rule = crate::review::ignored::bare(rule).to_owned();
-            self.free(rule, MAX_RULE);
-        }
-    }
 }
 
 /// Le port dont chacun de ceux-ci est une part, aux identifiants d'après. `before` : les mêmes, avant.
@@ -289,45 +280,4 @@ pub fn rename_parents(rank: usize, before: &[Interface], after: &mut [Interface]
             *parent = own.unwrap_or_else(|| ObjectId::new(format!("py{}-{}", rank + 1, place + 1)));
         }
     }
-}
-
-/// Ce que citent les points ignorés, aux identifiants d'après. `before` et `after` : le même schéma, objet pour objet.
-pub fn rename_cited(before: &Document, after: &Document) -> Vec<Ignored> {
-    let mut all = before.ignored().to_vec();
-    if all.is_empty() {
-        return all;
-    }
-    fn ids<'a, T>(old: &'a [T], new: &'a [T], id: fn(&T) -> &ObjectId) -> Vec<(&'a ObjectId, &'a ObjectId)> {
-        old.iter().zip(new).map(|(old, new)| (id(old), id(new))).collect()
-    }
-    let pairs = [
-        ids(before.devices(), after.devices(), |own| &own.id),
-        ids(before.links(), after.links(), |own| &own.id),
-        ids(before.aggregates(), after.aggregates(), |own| &own.id),
-        ids(before.vlans(), after.vlans(), |own| &own.id),
-        ids(before.pages(), after.pages(), |own| &own.id),
-        ids(before.areas(), after.areas(), |own| &own.id),
-        ids(before.notes(), after.notes(), |own| &own.id),
-        ids(before.relations(), after.relations(), |own| &own.id),
-    ];
-    let names: HashMap<&ObjectId, &ObjectId> = pairs.into_iter().flatten().collect();
-    let devices = before.devices().iter().zip(after.devices());
-    let ports: HashMap<(&ObjectId, &ObjectId), &ObjectId> = devices
-        .flat_map(|(old, new)| {
-            let ports = ids(&old.interfaces, &new.interfaces, |own| &own.id);
-            ports.into_iter().map(|(port, own)| ((&old.id, port), own))
-        })
-        .collect();
-    for (rank, own) in all.iter_mut().enumerate() {
-        for (place, cited) in own.objects.iter_mut().enumerate() {
-            let gone = |kind: &str| ObjectId::new(format!("{kind}{}-{}", rank + 1, place + 1));
-            if let Some(port) = &mut cited.port {
-                let known = ports.get(&(&cited.object, port)).copied();
-                *port = known.cloned().unwrap_or_else(|| gone("pz"));
-            }
-            let known = names.get(&cited.object).copied();
-            cited.object = known.cloned().unwrap_or_else(|| gone("oz"));
-        }
-    }
-    all
 }

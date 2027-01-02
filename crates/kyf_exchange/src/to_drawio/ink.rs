@@ -1,6 +1,9 @@
 //! Le plan, dessiné en cellules de draw.io.
 
-use super::cells::{self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Owner, Tag, Way, Wire};
+use super::cells::{
+    self, Arc, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Note, Owner, SIGN, Tag, Title, Way, Wire,
+    Zone, note_lines,
+};
 use super::pages::{Book, Look, Past, Sheet};
 use super::xml::{At, Color, Escaped, Number, Style, attribute};
 use super::{Loss, Options, Report, cells::draw};
@@ -12,11 +15,16 @@ use kyf_layout::{Drawing, Layout, Texts};
 use kyf_model::{CableShape, Document, one_line};
 use kyf_scene::label::{Side, TEXT_SIZE};
 use kyf_scene::path::Ellipse;
-use kyf_scene::theme::Theme;
+use kyf_scene::sign::Drawn;
+use kyf_scene::theme::{Theme, WASH};
 use kyf_scene::{Point, Token};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+/// Le calque des relations.
+pub const RELATIONS_LAYER: &str = "relations";
+/// Celui des zones, sous lui : sans relation, elles n'en ont pas besoin.
+pub const ZONES_LAYER: &str = "zones";
 /// Octets de toutes les images, au plus. Chaque équipement porte la sienne : draw.io n'a pas de dessin partagé.
 const MAX_IMAGES: usize = 16 * 1024 * 1024;
 
@@ -107,6 +115,10 @@ fn bounded(text: String) -> Option<String> {
 
 struct Cells {
     theme: Theme,
+    /// Les cadres des zones, au fond.
+    zones: String,
+    /// Les relations, sur leur calque.
+    under: String,
     body: String,
     /// L'image de chaque type déjà employé.
     images: HashMap<&'static str, String>,
@@ -125,6 +137,11 @@ fn exit_id(rank: usize) -> String {
     format!("r{rank}")
 }
 
+/// Un arc de relation.
+fn relation_id(rank: usize) -> String {
+    format!("s{}", rank + 1)
+}
+
 /// Son trait.
 fn exit_line(rank: usize) -> String {
     format!("r{rank}-trait")
@@ -141,6 +158,8 @@ impl Cells {
     fn new(theme: Theme) -> Self {
         Self {
             theme,
+            zones: String::new(),
+            under: String::new(),
             body: String::new(),
             images: HashMap::new(),
             before: 0,
@@ -152,14 +171,51 @@ impl Cells {
         Color(self.theme.color(token))
     }
 
+    /// L'image d'un signe.
+    fn sign(&self, sign: &Drawn) -> String {
+        let mut data = String::new();
+        for stroke in &sign.strokes {
+            for (rank, point) in stroke.iter().enumerate() {
+                let step = if rank == 0 { 'M' } else { 'L' };
+                let _ = write!(data, "{step}{} {}", Number(point.x), Number(point.y));
+            }
+        }
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {SIGN} {SIGN}\"><path d=\"{data}\" fill=\"none\" \
+             stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\"/></svg>",
+            self.color(sign.token),
+            Number(sign.width)
+        )
+    }
+
     /// La page, à ce rang à partir de 1.
     fn diagram(&self, rank: usize, name: &str) -> String {
+        // Leur calque vient avant celui des câbles : elles passent dessous, et se cachent d'un clic.
+        // Une zone pleine cacherait leurs clics : elle passe encore dessous, sur son propre calque.
+        let mut under = String::new();
+        let mut zones = self.zones.as_str();
+        if !self.under.is_empty() {
+            if !zones.is_empty() {
+                // Un nom n'a pas de guillemet nu : ceci n'est jamais que le calque.
+                let own = zones.replace(" parent=\"1\">", &format!(" parent=\"{ZONES_LAYER}\">"));
+                let _ = write!(
+                    under,
+                    "        <mxCell id=\"{ZONES_LAYER}\" value=\"Zones\" parent=\"0\"/>\n{own}"
+                );
+                zones = "";
+            }
+            let _ = write!(
+                under,
+                "        <mxCell id=\"{RELATIONS_LAYER}\" value=\"Relations\" parent=\"0\"/>\n{}",
+                self.under
+            );
+        }
         format!(
             "  <diagram id=\"page-{rank}\" name=\"{}\">\n    \
              <mxGraphModel dx=\"1200\" dy=\"800\" grid=\"1\" gridSize=\"10\" guides=\"1\" tooltips=\"1\" connect=\"1\" \
              arrows=\"1\" fold=\"1\" page=\"0\" pageScale=\"1\" pageWidth=\"1169\" pageHeight=\"827\" \
-             background=\"{}\" math=\"0\" shadow=\"0\">\n      <root>\n        <mxCell id=\"0\"/>\n        \
-             <mxCell id=\"1\" parent=\"0\"/>\n{}      </root>\n    </mxGraphModel>\n  </diagram>\n",
+             background=\"{}\" math=\"0\" shadow=\"0\">\n      <root>\n        <mxCell id=\"0\"/>\n{under}        \
+             <mxCell id=\"1\" parent=\"0\"/>\n{zones}{}      </root>\n    </mxGraphModel>\n  </diagram>\n",
             Escaped(name),
             self.color(Token::Plan),
             self.body
@@ -169,12 +225,157 @@ impl Cells {
 
 impl Ink for Cells {
     fn len(&self) -> usize {
-        self.before + self.body.len()
+        self.before + self.zones.len() + self.under.len() + self.body.len()
     }
 
     /// Toutes les pages ont leurs icônes, ou aucune.
     fn has_room(&self, kinds: &mut dyn Iterator<Item = &'static DeviceKind>) -> bool {
         self.others + weight(kinds) <= MAX_IMAGES
+    }
+
+    /// Un seul point de passage : draw.io en fait exactement la même courbe. Ses bouts tiennent à leur équipement, même à côté de lui.
+    fn relation(&mut self, arc: &Arc) {
+        let mut style = Style::new("html=1;rounded=0;curved=1;endFill=0;startFill=0;endSize=7;startSize=7;")
+            .with("strokeColor", self.color(Token::Second))
+            .with("strokeWidth", Number(cells::LINE))
+            .with("dashed", 1)
+            .with(
+                "dashPattern",
+                format!("{} {}", Number(cells::DASH.0), Number(cells::DASH.1)),
+            )
+            .with("fixDash", 1);
+        let [from, bend, to] = arc.curve;
+        for (end, has_arrow) in [("startArrow", arc.arrows[0]), ("endArrow", arc.arrows[1])] {
+            style = style.with(end, if has_arrow { "open" } else { "none" });
+        }
+        for (side, (_, square), point) in [("exit", arc.ends[0], from), ("entry", arc.ends[1], to)] {
+            let parts = [
+                ("X", point.x - square.min.x, square.width()),
+                ("Y", point.y - square.min.y, square.height()),
+            ];
+            for (axis, at, size) in parts {
+                let inside = at.clamp(0.0, size);
+                style = style
+                    .with(&format!("{side}{axis}"), Fraction(inside / size))
+                    .with(&format!("{side}D{}", axis.to_lowercase()), Fraction(at - inside));
+            }
+            style = style.with(&format!("{side}Perimeter"), 0);
+        }
+        let [source, target] = arc.ends.map(|(rank, _)| rank + 1);
+        let _ = writeln!(
+            self.under,
+            "        <object id=\"{}\" label=\"\"{}><mxCell style=\"{style}\" edge=\"1\" parent=\"{RELATIONS_LAYER}\" \
+             source=\"d{source}\" target=\"d{target}\"><mxGeometry relative=\"1\" as=\"geometry\"><Array as=\"points\">\
+             <mxPoint {}/></Array></mxGeometry></mxCell></object>",
+            relation_id(arc.rank),
+            attributes(arc.data),
+            At(bend)
+        );
+    }
+
+    fn zone(&mut self, zone: &Zone) {
+        let style = Style::new("rounded=1;absoluteArcSize=1;html=1;")
+            // draw.io prend le double du rayon.
+            .with("arcSize", Number(2.0 * zone.corner))
+            .with("strokeColor", self.color(zone.token));
+        let style = if zone.is_filled {
+            style
+                .with("fillColor", self.color(zone.token))
+                .with("fillOpacity", Number(100.0 * WASH))
+        } else {
+            style.with("fillColor", "none")
+        };
+        let place = zone.place;
+        let _ = writeln!(
+            self.zones,
+            "        <object id=\"z{}\" label=\"\" decor=\"zone\" nom=\"{}\"><mxCell style=\"{style}\" vertex=\"1\" parent=\"1\">\
+             <mxGeometry {} width=\"{}\" height=\"{}\" as=\"geometry\"/></mxCell></object>",
+            zone.rank,
+            Escaped(zone.name),
+            At(place.min),
+            Number(place.width()),
+            Number(place.height())
+        );
+    }
+
+    /// Un texte à part : dans le cadre, il serait sous les câbles.
+    fn title(&mut self, title: &Title) {
+        let style = Style::new(
+            "text;html=1;align=left;verticalAlign=middle;whiteSpace=nowrap;spacing=0;strokeColor=none;fillColor=none;\
+             fontStyle=1;",
+        )
+        .with("fontSize", Number(title.size))
+        .with("fontColor", Color(title.color))
+        .with("labelBackgroundColor", Color(title.ground));
+        let place = title.place;
+        let _ = writeln!(
+            self.body,
+            "        <object id=\"z{}-titre\" label=\"{}\" decor=\"titre\"><mxCell style=\"{style}\" vertex=\"1\" \
+             parent=\"1\"><mxGeometry {} width=\"{}\" height=\"{}\" as=\"geometry\"/></mxCell></object>",
+            title.rank,
+            Escaped(&Escaped(title.text).to_string()),
+            At(place.min),
+            Number(place.width()),
+            Number(place.height())
+        );
+    }
+
+    fn note(&mut self, note: &Note) {
+        let inside = note.inside;
+        // Une autre police ne coupe pas une route en deux.
+        let mut style = Style::new(if note.is_mono {
+            "html=1;whiteSpace=nowrap;align=left;verticalAlign=top;spacing=0;"
+        } else {
+            "html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacing=0;"
+        });
+        style = match (note.line, note.ground) {
+            (Some(line), Some(ground)) => style
+                .with("rounded", 1)
+                .with("absoluteArcSize", 1)
+                .with("arcSize", Number(2.0 * note.corner))
+                .with("strokeColor", self.color(line))
+                .with("fillColor", self.color(ground)),
+            _ => style.with("strokeColor", "none").with("fillColor", "none"),
+        };
+        if note.is_mono {
+            style = style.with("fontFamily", "monospace");
+        }
+        let place = note.place;
+        let right = place.width() - inside.corner.x - inside.width;
+        let style = style
+            .with("spacingLeft", Number(inside.corner.x))
+            .with("spacingTop", Number(inside.corner.y))
+            .with("spacingRight", Number(right))
+            .with("fontSize", Number(inside.size))
+            .with("fontColor", self.color(Token::Text));
+        let lines: Vec<String> = note_lines(note.text)
+            .map(|line| Escaped(&line).to_string().replace('\u{a0}', "&nbsp;"))
+            .collect();
+        let rank = note.rank;
+        let _ = writeln!(
+            self.body,
+            "        <object id=\"n{rank}\" label=\"{}\" decor=\"note\"><mxCell style=\"{style}\" vertex=\"1\" parent=\"1\">\
+             <mxGeometry {} width=\"{}\" height=\"{}\" as=\"geometry\"/></mxCell></object>",
+            Escaped(&lines.join("<br>")),
+            At(place.min),
+            Number(place.width()),
+            Number(place.height())
+        );
+        if let Some(sign) = &note.sign {
+            let style = Style::new("shape=image;aspect=fixed;imageAspect=0;pointerEvents=0;")
+                .with("image", image(&self.sign(sign)));
+            let corner = Point::new(
+                inside.center.x - inside.sign / 2.0,
+                inside.center.y - inside.sign / 2.0,
+            );
+            let (corner, side) = (At(corner), Number(inside.sign));
+            let _ = writeln!(
+                self.body,
+                "        <object id=\"n{rank}-signe\" label=\"\" decor=\"signe\"><mxCell style=\"{style}\" vertex=\"1\" \
+                 connectable=\"0\" parent=\"n{rank}\"><mxGeometry {corner} width=\"{side}\" height=\"{side}\" \
+                 as=\"geometry\"/></mxCell></object>"
+            );
+        }
     }
 
     fn wire(&mut self, wire: &Wire) {
@@ -254,7 +455,7 @@ impl Ink for Cells {
             Some(frame) => style
                 .with("labelBackgroundColor", Color(cells::back(self.theme, frame)))
                 .with("labelBorderColor", self.color(frame.token)),
-            None => style.with("labelBackgroundColor", self.color(Token::Plan)),
+            None => style.with("labelBackgroundColor", Color(tag.ground)),
         };
         let lines = tag.lines.iter().map(|line| Escaped(line).to_string());
         let lines = lines.collect::<Vec<String>>().join("<br>");
@@ -262,10 +463,15 @@ impl Ink for Cells {
         let owner = match tag.owner {
             Owner::Cable(link) => cable_id(link),
             Owner::Exit(rank) => exit_line(rank),
+            Owner::Relation(rank) => relation_id(rank),
         };
-        let (cable, number) = (owner, self.body.len());
+        let body = match tag.owner {
+            Owner::Relation(_) => &mut self.under,
+            Owner::Cable(_) | Owner::Exit(_) => &mut self.body,
+        };
+        let (cable, number) = (owner, body.len());
         let _ = writeln!(
-            self.body,
+            body,
             "        <object id=\"{cable}-t{number}\" label=\"{}\" decor=\"etiquette\"><mxCell style=\"{style}\" \
              vertex=\"1\" connectable=\"0\" parent=\"{cable}\"><mxGeometry x=\"{}\" relative=\"1\" as=\"geometry\">\
              <mxPoint {} as=\"offset\"/></mxGeometry></mxCell></object>",
@@ -345,7 +551,7 @@ impl Ink for Cells {
             attributes(node.data),
             Number(size),
             self.color(Token::Text),
-            self.color(Token::Plan),
+            Color(node.ground),
             At(square.min),
             Number(square.width()),
             Number(square.height()),

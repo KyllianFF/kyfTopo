@@ -169,14 +169,11 @@ pub fn relay(more: impl IntoIterator<Item = OsString>) -> Result<(), Fault> {
 pub fn stand_guard(words: impl IntoIterator<Item = OsString>) -> Result<Option<i32>, Fault> {
     let places = SystemMachine.places().ok_or(Fault::new(Cause::Missing))?;
     let _ = kyf_windows::vanish_after_exit(&places.windows);
-    let done = Command::new(std::env::current_exe()?)
-        .arg(REMOVE)
-        .args(words)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let mut next = Command::new(std::env::current_exe()?);
+    next.arg(REMOVE).args(words);
+    // Sans notre ouverture : kyfTopo, lancé depuis sa fenêtre, retiendrait la copie tant qu'il est ouvert.
+    let done = kyf_windows::run_next(&mut next);
     // Le dernier geste : Windows ne l'efface que si cette ouverture lui survit assez.
     let _ = kyf_windows::outlast_exit(&places.windows);
-    Ok(done?.code())
+    Ok(done?)
 }

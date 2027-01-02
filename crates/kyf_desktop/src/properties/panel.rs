@@ -2,14 +2,15 @@
 
 use super::cable::Chosen;
 use super::pieces::{Note, Tone, choice, label, steps};
+use super::relation::Shown;
 use super::{Active, Ask, Enter, Entry, Properties, Tab, Typed, entry_id};
 use crate::also;
 use crate::bar::drop_down_until;
 use crate::drawings::Drawings;
 use crate::theme::{Palette, RADIUS_PANEL, SMALL, TEXT, regular, strong};
 use crate::widgets::{
-    Button, Field, GAP, Glyph, Line, Look, SMALL_HEIGHT, SOON, announce, bound, bound_to, clip_node,
-    enter_field, focus_ring, menu_rule, scroll_edge, scroll_style, written,
+    Button, Field, GAP, Glyph, Line, Look, SMALL_HEIGHT, announce, bound, bound_to, clip_node, enter_field,
+    focus_ring, menu_rule, scroll_edge, scroll_style, written,
 };
 use eframe::egui::{
     self, Color32, Event, Id, Key, Order, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui,
@@ -95,7 +96,10 @@ impl Properties {
             [only] if target.cables == 0 => details::device(document, only).map(|own| (only, own)),
             _ => None,
         };
-        let chosen = self.chosen(see, &target.links);
+        let chosen = self.chosen(see, &target.links).or_else(|| {
+            let shown = Shown::of(see.session, &target.relations, &mut self.related.several)?;
+            Some(Chosen::Relation(shown))
+        });
         let title = match (&single, &chosen) {
             (Some((_, own)), _) => own.title.clone(),
             (None, Some(chosen)) => chosen.title(),
@@ -148,9 +152,7 @@ impl Properties {
                                 Tab::Network => own_ui.network(ui, see, (device, own), &mut asks),
                                 Tab::Ports => own_ui.ports(ui, see, device, &mut asks),
                                 Tab::Inventory => own_ui.inventory(ui, see, device, &mut asks),
-                                Tab::General | Tab::Configuration => {
-                                    own_ui.general(ui, see, (device, own), &mut asks);
-                                }
+                                Tab::General => own_ui.general(ui, see, (device, own), &mut asks),
                             }
                         });
                     }
@@ -160,6 +162,12 @@ impl Properties {
                         self.body(ui, see, body, (Role::Group, &title), |own_ui, ui| match chosen {
                             Chosen::One(link, own) => own_ui.cable(ui, see, (link, own), &mut asks),
                             Chosen::Several(seen) => own_ui.several(ui, see, seen, &mut asks),
+                            Chosen::Relation(Shown::One { own, is_newer, .. }) => {
+                                own_ui.relation(ui, see, (own, *is_newer), &mut asks);
+                            }
+                            Chosen::Relation(Shown::Several(list)) => {
+                                own_ui.relations_shown(ui, see, &list.0, &mut asks);
+                            }
                         });
                     }
                     (None, None) if target.cables == 0 => {
@@ -230,7 +238,8 @@ impl Properties {
             chosen.trace(ui, see.palette, pos2(x, middle));
             x += PICTURE + BETWEEN;
         }
-        let has_more = single.is_some() || matches!(cable, Some(Chosen::One(..)));
+        let actions = cable.and_then(Chosen::actions);
+        let has_more = single.is_some() || actions.is_some();
         let square =
             |right: f32| Rect::from_center_size(pos2(right - SQUARE / 2.0, middle), Vec2::splat(SQUARE));
         let close = square(rect.right() - right);
@@ -292,11 +301,7 @@ impl Properties {
         if !has_more {
             return;
         }
-        let name = if single.is_some() {
-            MORE
-        } else {
-            details::CABLE_ACTIONS
-        };
+        let name = actions.unwrap_or(MORE);
         let mut child = ui.new_child(UiBuilder::new().max_rect(more));
         let button = Button::glyph(name, Glyph::More).height(SQUARE).width(SQUARE);
         let button = button.show(&mut child, palette);
@@ -431,30 +436,25 @@ impl Properties {
             let width = needs(&name, &count) + 2.0 * pad;
             let place = Rect::from_min_size(pos2(left, rect.top()), vec2(width, rect.height()));
             left += width;
-            let (is_on, is_ready) = (tab == self.tab, tab.is_ready());
+            let is_on = tab == self.tab;
             // Celui où les flèches viennent d'aller a déjà le clavier : il n'est retenu qu'à l'image suivante.
             let is_stop = is_on || ui.memory(|memory| memory.has_focus(tab_id(tab)));
-            let sense = match (is_ready, is_stop) {
-                (true, true) => Sense::click(),
-                (true, false) => Sense::CLICK,
-                (false, _) => Sense::hover(),
-            };
+            let sense = if is_stop { Sense::click() } else { Sense::CLICK };
             let response = ui.interact(place, tab_id(tab), sense);
             self.own.push(response.id);
             let spoken = match &count {
-                _ if !is_ready => format!("{}, pas encore disponible", tab.name()),
                 Some((count, _)) => format!("{} {count}", tab.name()),
                 None => tab.name().to_owned(),
             };
-            response.widget_info(|| WidgetInfo::selected(Role::Tab, is_ready, is_on, &spoken));
+            response.widget_info(|| WidgetInfo::selected(Role::Tab, true, is_on, &spoken));
             ui.ctx().accesskit_node_builder(response.id, |node| {
                 node.clear_toggled();
                 node.set_selected(is_on);
             });
-            let ink = match (is_ready, is_on || response.hovered()) {
-                (false, _) => palette.surface.lerp_to_gamma(palette.second, 0.8),
-                (true, true) => palette.ink,
-                (true, false) => palette.second,
+            let ink = if is_on || response.hovered() {
+                palette.ink
+            } else {
+                palette.second
             };
             let at = pos2(place.left() + pad, place.center().y - name.size().y / 2.0);
             let wide = name.size().x;
@@ -473,9 +473,6 @@ impl Properties {
             if let Some(forward) = steps(ui, &response) {
                 next = Some(tab.beside(forward));
                 ui.memory_mut(|memory| memory.request_focus(tab_id(tab.beside(forward))));
-            }
-            if !is_ready {
-                response.on_hover_text(SOON);
             }
         }
         if let Some(next) = next.filter(|next| *next != self.tab) {
@@ -595,6 +592,7 @@ impl Properties {
         let asked = choice(ui, see.palette, what, &parts, chosen, is_ready, &mut self.own);
         let asked = asked.and_then(|rank| details::SIZES.get(rank));
         asks.extend(asked.map(|(size, _)| Ask::Size(*size)));
+        self.relations(ui, see, device, asks);
     }
 
     /// Un champ, son libellé et ses phrases.
@@ -831,7 +829,7 @@ pub(super) fn forget(ui: &Ui, id: Id) {
 }
 
 /// Annuler ou rétablir.
-pub(super) fn is_step(event: &Event) -> bool {
+pub(crate) fn is_step(event: &Event) -> bool {
     matches!(event, Event::Key { key: Key::Z | Key::Y, pressed: true, modifiers, .. } if modifiers.command)
 }
 

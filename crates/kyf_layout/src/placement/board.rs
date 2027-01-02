@@ -227,6 +227,27 @@ impl Board {
         time
     }
 
+    /// Fait ce travail avec son temps à lui, sans prendre celui des étiquettes : elles seules disent si elles ont tout essayé.
+    pub fn within<T>(&mut self, work: usize, does: impl FnOnce(&mut Self) -> T) -> T {
+        let (left, skipped) = (std::mem::replace(&mut self.left, work), self.skipped);
+        let done = does(self);
+        (self.left, self.skipped) = (left, skipped);
+        done
+    }
+
+    /// Combien d'équipements ce segment touche, sans compter ceux-là.
+    pub fn bodies_under(&mut self, a: Point, b: Point, but: [usize; 2]) -> usize {
+        let zone = Rect::from_points(a, b).expand(DEVICE_MARGIN);
+        let mut hit = 0;
+        let work = self.body_grid.visit(&zone, |rank| {
+            let body = self.bodies[rank].expand(DEVICE_MARGIN);
+            hit += usize::from(!but.contains(&rank) && crosses(a, b, &body));
+            true
+        });
+        self.left = self.left.saturating_sub(work);
+        hit
+    }
+
     /// Vrai si cette zone touche un renvoi, à ce zoom ou de plus près.
     fn on_exit(&mut self, zone: &Rect, zoom: f64) -> bool {
         if self.exits.is_empty() {

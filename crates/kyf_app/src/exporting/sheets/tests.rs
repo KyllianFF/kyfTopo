@@ -3,10 +3,11 @@ use crate::exporting::mask::Hidden;
 use crate::exporting::tests::reader::{Reader, Value};
 use crate::exporting::{Format, Made, Shot, Sight, make};
 use crate::samples::{bundles, siege};
+use crate::session::relations::Relations;
 use kyf_format::Kept;
 use kyf_model::{
     Criticality, Device, DeviceDetails, End, Interface, LabelSettings, Link, ObjectId, Page, PortVlans,
-    Position, Presence, Status, Vlan, VlanId, VlanLabels, noted,
+    Position, Presence, Relation, RelationKind, Status, Vlan, VlanId, VlanLabels, noted,
 };
 
 const NOTHING: Hidden = Hidden {
@@ -472,6 +473,39 @@ fn les_renvois_s_impriment_et_se_masquent() {
     assert_eq!(hidden.names, 6);
 }
 
+/// Chaque feuille a les zones de sa page, et elles seules. Une page qui n'a qu'une zone n'est pas vide, et la légende n'en dit rien.
+#[test]
+fn les_zones_s_impriment_sur_la_feuille_de_leur_page() {
+    use kyf_model::{Area, Extent};
+    let zone = |name: &str, page: &str| {
+        let size = Extent {
+            width: 500.0,
+            height: 300.0,
+        };
+        let mut area = Area::new(id(name), Position { x: 180.0, y: 0.0 }, size);
+        area.name = name.to_owned();
+        area.page = Some(id(page));
+        area
+    };
+    let areas = vec![zone("Baie nord", "p0"), zone("Étage", "p1"), zone("Cour", "p2")];
+    let whole = book(&[("Un", 3), ("Deux", 3), ("Trois", 0)], 2);
+    let made = printed(whole.with_areas(areas).unwrap(), wish(|_| {}));
+    let all = texts_of(&made);
+    assert_eq!(all.len(), 3);
+    for (page, own) in all.iter().enumerate() {
+        for (rank, name) in ["Baie nord", "Étage", "Cour"].iter().enumerate() {
+            assert_eq!(own.iter().any(|text| text == name), rank == page, "{own:?}");
+        }
+        assert!(
+            !own.iter().any(|text| text.to_lowercase().contains("zone")),
+            "{own:?}"
+        );
+    }
+    assert!(!notice(&made).is_some_and(|own| own.text.contains("est vide")));
+    assert!(!made.lacks.as_ref().is_some_and(|own| own.whole.contains("zones")));
+    assert!(made.stays.contains("de zones"), "{}", made.stays);
+}
+
 /// Chaque page s'imprime comme elle se voit : avec les routes que l'écran y a laissées, d'où que l'on exporte.
 #[test]
 fn une_page_s_imprime_comme_elle_se_voit() {
@@ -499,12 +533,8 @@ fn une_page_s_imprime_comme_elle_se_voit() {
     assert_eq!(saving.page(), 0);
     for page in 0..2 {
         session.go_to_page(page);
-        let own = redrawn(
-            &saving.document().on_page(page),
-            &saving.drawing(page),
-            saving.document(),
-            None,
-        );
+        let sheet = saving.document().on_page(page);
+        let own = redrawn((&sheet, saving.document()), &saving.drawing(page), None, &saving);
         assert_eq!(paths(&own), paths(&session), "page {page}");
     }
     assert_eq!(paths(&session), seen);
@@ -718,6 +748,46 @@ fn with_all_statuses() -> Document {
     let names: Vec<&str> = siege.devices().iter().map(|own| &*own.name).collect();
     let statuses: Vec<_> = names.into_iter().zip(all.into_iter().cycle()).collect();
     with_statuses(siege.clone(), &statuses)
+}
+
+/// Les deux lignes des relations, seulement si la feuille en montre.
+#[test]
+fn la_legende_imprimee_a_les_relations_que_l_on_voit() {
+    let names = crate::legend::RELATIONS;
+    let base = book(&[("Une", 3), ("Deux", 2)], 1);
+    let [a, b, c] = [0, 1, 2].map(|rank: usize| base.devices()[rank].id.clone());
+    let all = [
+        (RelationKind::Dependency, a.clone(), b.clone()),
+        (RelationKind::Cluster, b, c),
+    ];
+    let all = all.into_iter().enumerate().map(|(rank, (kind, a, b))| Relation {
+        page: base.devices()[0].page.clone(),
+        ..Relation::new(id(&format!("lien-{rank}")), kind, a, b)
+    });
+    let all: Vec<Relation> = all.collect();
+    for (count, wanted, seen) in [
+        (2, None, [true, true]),
+        (1, None, [true, false]),
+        (0, None, [false, false]),
+        (2, Some(Relations::Chosen), [false, false]),
+        (2, Some(Relations::Hidden), [false, false]),
+    ] {
+        let document = base.clone().with_relations(all[..count].to_vec()).unwrap();
+        let mut session = Session::new(document);
+        if let Some(wanted) = wanted {
+            session.show_relations(wanted);
+        }
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Plan".to_owned(),
+        };
+        let made =
+            make(&subject, wish(|_| {}), Sight::default(), &|| false).unwrap_or_else(|why| panic!("{why:?}"));
+        let sheets = texts_of(&made);
+        let has = |sheet: &[String]| names.map(|name| sheet.iter().any(|own| own == name));
+        assert_eq!(has(&sheets[0]), seen, "{count}, {wanted:?} : {:?}", sheets[0]);
+        assert_eq!(has(&sheets[1]), [false, false]);
+    }
 }
 
 /// Chaque signe du plan s'explique à côté de lui, et seulement sur la feuille qui le montre. Trop longue, la légende les a tous, une fois.

@@ -216,6 +216,8 @@ impl Tidying {
 
     /// Montre cet aperçu. `before` : ce qui avait le clavier.
     pub fn open(&mut self, preview: Preview, before: Option<Id>) {
+        let notes = preview.notes().iter();
+        let notes = notes.map(|(id, by)| (id.to_string(), Point::new(-by.x, -by.y)));
         let from = preview.moves().iter().map(|own| {
             let by = Point::new(own.from.x - own.to.x, own.from.y - own.to.y);
             (own.id.as_str().to_owned(), by)
@@ -223,7 +225,7 @@ impl Tidying {
         self.shown = Some(Box::new(Shown {
             looks: preview.looks(),
             is_before: false,
-            from: from.collect(),
+            from: from.chain(notes).collect(),
             opened: None,
             fitted: None,
             is_apart: false,

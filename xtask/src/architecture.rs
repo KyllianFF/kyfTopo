@@ -42,9 +42,14 @@ const LAYERS: &[(&str, &[&str])] = &[
         ],
     ),
     ("kyf_desktop", &["kyf_app", "kyf_scene", "kyf_ui", "kyf_windows"]),
+    // Les fenêtres de l'installateur et du désinstallateur : elles ne connaissent pas l'application.
+    (
+        "kyf_setup",
+        &["kyf_install", "kyf_scene", "kyf_storage", "kyf_ui", "kyf_windows"],
+    ),
 ];
 
-/// Les seuls crates qui connaissent la bibliothèque d'interface. `kyf_setup` sera l'installateur.
+/// Les seuls crates qui connaissent la bibliothèque d'interface. `kyf_setup` : l'installateur et le désinstallateur.
 const INTERFACE: [&str; 3] = ["kyf_ui", "kyf_desktop", "kyf_setup"];
 /// Un crate fermé, et les seuls paquets d'ailleurs dont il peut dépendre : de quoi dessiner, rien pour le réseau ni le disque.
 const CLOSED: (&str, &[&str]) = ("kyf_ui", &["eframe", "wgpu", "resvg"]);
@@ -69,7 +74,9 @@ struct Package {
 /// Un programme, une bibliothèque, un essai.
 #[derive(Deserialize)]
 struct Target {
+    name: String,
     kind: Vec<String>,
+    src_path: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +84,8 @@ struct Dependency {
     name: String,
     /// Le dossier d'un crate du projet ; absent pour un crate de crates.io.
     path: Option<String>,
+    /// `dev` ou `build` ; absent pour ce qui part dans le programme.
+    kind: Option<String>,
 }
 
 /// Échoue si une dépendance n'est pas prévue.
@@ -98,6 +107,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             &package.name,
             &std::fs::read_to_string(build).unwrap_or_default(),
         ));
+        for target in package.targets.iter().filter(|target| is_bin(target)) {
+            let source = std::fs::read_to_string(&target.src_path).unwrap_or_default();
+            faults.extend(unguarded(package, &target.name, &source));
+        }
     }
     if !faults.is_empty() {
         return Err(format!("Architecture :\n  {}", faults.join("\n  ")).into());
@@ -115,8 +128,11 @@ fn is_interface(name: &str) -> bool {
 
 /// Vrai si ce crate donne un programme à livrer.
 fn is_program(package: &Package) -> bool {
-    let is_bin = |target: &Target| target.kind.iter().any(|kind| kind == "bin");
     package.name != TOOLS && package.targets.iter().any(is_bin)
+}
+
+fn is_bin(target: &Target) -> bool {
+    target.kind.iter().any(|kind| kind == "bin")
 }
 
 /// Ce qui manque au `build.rs` d'un programme pour que Windows ne lui donne que ses propres bibliothèques.
@@ -124,6 +140,30 @@ fn unlinked(name: &str, build: &str) -> Option<String> {
     let is_linked = LINK.iter().all(|part| build.contains(part));
     (!is_linked).then(|| {
         format!("{name} est un programme : son build.rs doit reprendre kyf_windows/link.rs et appeler link::programs()")
+    })
+}
+
+/// Ce qui manque au `main` d'un programme. Les options de `link.rs` ne suffisent pas : elles retardent les bibliothèques, et c'est ce premier
+/// geste qui dit où les chercher. `source` : le fichier qui contient `main`.
+fn unguarded(package: &Package, program: &str, source: &str) -> Option<String> {
+    let has_windows = package
+        .dependencies
+        .iter()
+        .any(|dependency| dependency.name == "kyf_windows" && dependency.kind.is_none());
+    let lines = source.lines().map(str::trim);
+    let lines = lines.filter(|line| !line.is_empty() && !line.starts_with("//"));
+    let mut first = lines
+        .skip_while(|line| !line.starts_with("fn main("))
+        .skip(1)
+        .skip_while(|line| *line == "#[cfg(windows)]");
+    let is_asked = first.next() == Some("if !kyf_windows::only_system_libraries() {");
+    // Refusé, il s'arrête.
+    let is_guarded = is_asked && first.next().is_some_and(|line| line.starts_with("return "));
+    (!has_windows || !is_guarded).then(|| {
+        format!(
+            "{program} ({}) : son main doit commencer par « if !kyf_windows::only_system_libraries() {{ return … }} »",
+            package.name
+        )
     })
 }
 
@@ -174,6 +214,7 @@ mod tests {
                 .map(|(name, local)| Dependency {
                     name: (*name).to_owned(),
                     path: local.then(String::new),
+                    kind: None,
                 })
                 .collect(),
             targets: Vec::new(),
@@ -221,7 +262,9 @@ mod tests {
     fn un_programme_a_les_options_de_tous() {
         let program = |name: &str| Package {
             targets: vec![Target {
+                name: name.to_owned(),
                 kind: vec!["bin".to_owned()],
+                src_path: PathBuf::new(),
             }],
             ..package(name, &[])
         };
@@ -237,6 +280,38 @@ mod tests {
         ] {
             assert!(unlinked("kyf_setup", build).is_some());
         }
+    }
+
+    #[test]
+    fn un_programme_choisit_ses_bibliotheques_avant_tout() {
+        let bound = package("kyf_setup", &[("kyf_windows", true)]);
+        let call = "    if !kyf_windows::only_system_libraries() {\n        return refus();\n    }\n";
+        for source in [
+            format!("fn main() {{\n{call}    suite();\n}}\n"),
+            format!("fn main() -> ExitCode {{\n    // Avant tout.\n    #[cfg(windows)]\n{call}}}\n"),
+        ] {
+            assert_eq!(unguarded(&bound, "installateur", &source), None, "{source}");
+        }
+        for source in [
+            String::new(),
+            "fn main() {}\n".to_owned(),
+            // Après autre chose, dans un commentaire, ailleurs que dans `main`, ou sans en tenir compte.
+            format!("fn main() {{\n    fenetre();\n{call}}}\n"),
+            format!("fn main() {{\n    // {}\n    suite();\n}}\n", call.trim()),
+            format!("fn autre() {{\n{call}}}\nfn main() {{\n    suite();\n}}\n"),
+            "fn main() {\n    kyf_windows::only_system_libraries();\n}\n".to_owned(),
+            "fn main() {\n    if !kyf_windows::only_system_libraries() {\n        suite();\n    }\n}\n"
+                .to_owned(),
+            format!("fn main() {{\n    #[cfg(debug_assertions)]\n{call}}}\n"),
+        ] {
+            assert!(unguarded(&bound, "installateur", &source).is_some(), "{source}");
+        }
+        // Sans kyf_windows, ou pour ses essais seulement, il ne peut rien appeler.
+        let good = format!("fn main() {{\n{call}}}\n");
+        assert!(unguarded(&package("kyf_setup", &[]), "installateur", &good).is_some());
+        let mut tested = package("kyf_setup", &[("kyf_windows", true)]);
+        tested.dependencies[0].kind = Some("dev".to_owned());
+        assert!(unguarded(&tested, "installateur", &good).is_some());
     }
 
     #[test]

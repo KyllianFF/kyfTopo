@@ -21,8 +21,8 @@ use texts::{Text, tidy};
 const NOTICES: &str = "docs/AVIS-DE-LICENCE.txt";
 /// Les textes ajoutés à la main.
 const OWN_TEXTS: &str = "docs/licences";
-/// Le programme, et le système pour lequel il est distribué.
-const PROGRAM: &str = "kyf_desktop";
+/// Les programmes : kyfTopo, puis l'installateur et le désinstallateur. Et le système pour lequel ils sont distribués.
+const PROGRAMS: [&str; 2] = ["kyf_desktop", "kyf_setup"];
 const TARGET: &str = "x86_64-pc-windows-msvc";
 
 /// Les paquets publiés sans le texte de leur licence, et celle que l'on retient. Son texte est le même pour tous, sans nom à remplir. Celui
@@ -183,7 +183,9 @@ fn packages() -> Result<Vec<Package>, Fault> {
             "--offline",
             "--locked",
             "--package",
-            PROGRAM,
+            PROGRAMS[0],
+            "--package",
+            PROGRAMS[1],
             "--edges",
             "normal",
             "--target",
@@ -379,7 +381,7 @@ fn joined(root: &Path) -> Result<Vec<Notice>, Fault> {
 fn render(parts: &[(&str, Vec<Notice>)]) -> String {
     let mut out = String::from(
         "AVIS DE LICENCE\n\n\
-         kyfTopo est sous licence MIT : voir le fichier LICENSE. Son programme pour Windows contient aussi ce qui suit, chaque partie sous sa\n\
+         kyfTopo est sous licence MIT : voir le fichier LICENSE. Ses programmes pour Windows contiennent aussi ce qui suit, chaque partie sous sa\n\
          propre licence. Quand plusieurs licences sont au choix, celle qui est retenue vient d'abord.\n\n\
          Ce fichier est écrit par « cargo xtask licences ». Ne pas le corriger à la main.\n",
     );

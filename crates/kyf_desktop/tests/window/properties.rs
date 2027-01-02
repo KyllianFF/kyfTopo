@@ -109,6 +109,8 @@ pub(crate) fn value(window: &Window, name: &str) -> String {
 pub(crate) fn title(window: &Window) -> String {
     let place = window.query_all_by_role(Role::Heading);
     let titles = place.filter_map(|node| node.accesskit_node().label());
+    // Celui de sa rubrique « Relations » n'est pas le sien.
+    let titles = titles.filter(|title| !title.starts_with("Relations"));
     titles.collect::<Vec<_>>().join(" | ")
 }
 
@@ -999,8 +1001,7 @@ fn le_lecteur_d_ecran_a_tout_ce_qui_se_voit() {
     assert!(window.query_by_label("Propriétés de SW-Core").is_some());
     let tabs = window.get_by_role_and_label(Role::TabList, "Propriétés").rect();
     assert!(tabs.width() > 300.0);
-    let soon = window.get_by_label("Configuration, pas encore disponible");
-    assert!(soon.accesskit_node().is_disabled());
+    assert_eq!(window.query_all_by_label_contains("Configuration").count(), 0);
     let own = window.get_by_role_and_label(Role::Tab, "Général");
     assert_eq!(own.accesskit_node().is_selected(), Some(true));
     assert!(
@@ -1208,7 +1209,7 @@ fn les_onglets_tiennent_avec_cent_vingt_huit_ports() {
         .iter()
         .filter(|tab| drawer.contains(tab.rect().center()))
         .collect();
-    assert_eq!(tabs.len(), 5);
+    assert_eq!(tabs.len(), 4);
     let mut left = drawer.left();
     for tab in tabs {
         let place = tab.rect();

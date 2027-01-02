@@ -208,7 +208,7 @@ fn same_address(document: &Document, clash: Clash) -> Finding {
 }
 
 /// « PC-101, PC-201 et PC-301 », ou « PC-101, PC-201 et 4 autres ».
-fn listed(document: &Document, devices: &[ObjectId]) -> String {
+pub(crate) fn listed(document: &Document, devices: &[ObjectId]) -> String {
     let is_long = devices.len() > NAMED;
     let shown = if is_long { NAMED - 1 } else { devices.len() };
     let mut names: Vec<String> = devices[..shown]

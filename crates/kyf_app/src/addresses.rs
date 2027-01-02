@@ -99,7 +99,7 @@ pub fn read(text: &str) -> Result<Written, Unread> {
 
 impl Written {
     /// Vrai pour l'adresse d'une seule machine.
-    fn is_one_host(self) -> bool {
+    pub(crate) fn is_one_host(self) -> bool {
         match self.address {
             IpAddr::V4(own) => {
                 let bits = own.to_bits();
@@ -132,6 +132,17 @@ impl Written {
 fn host(text: &str) -> Option<IpAddr> {
     let written = read(text).ok()?;
     written.is_one_host().then_some(written.address)
+}
+
+/// Les adresses d'une interface : la première, puis les autres. Une adresse en plus gêne autant qu'une autre.
+pub(crate) fn addresses_of(port: &Interface) -> impl Iterator<Item = &String> {
+    let more = port.details.iter().flat_map(|own| &own.more_addresses);
+    port.address.iter().chain(more)
+}
+
+/// Vrai si cette interface a cette adresse.
+fn has(port: &Interface, address: IpAddr) -> bool {
+    addresses_of(port).any(|text| host(text) == Some(address))
 }
 
 /// Un endroit où une adresse est écrite : un équipement, ou l'une de ses interfaces.
@@ -173,8 +184,8 @@ impl AddressBook {
                 continue;
             }
             let ports = own.interfaces.iter().enumerate();
-            let ports =
-                ports.filter_map(|(rank, port)| Some((Some(rank), port.address.as_ref()?, Some(port))));
+            let ports = ports
+                .flat_map(|(rank, port)| addresses_of(port).map(move |text| (Some(rank), text, Some(port))));
             let texts = own.address.iter().map(|text| (None, text, None)).chain(ports);
             for (port, text, interface) in texts {
                 if let Some(address) = host(text)
@@ -185,6 +196,7 @@ impl AddressBook {
             }
         }
         all.sort_unstable();
+        all.dedup();
         let (networks, pairs) = ties(document);
         Self {
             document: Arc::clone(document),
@@ -237,7 +249,7 @@ impl AddressBook {
         let is_same = |other: &&Interface| {
             other.id != *port
                 && is_own(other)
-                && other.address.as_deref().and_then(host) == Some(address)
+                && has(other, address)
                 && !bundle.is_some_and(|bundle| bundle.members.contains(&other.id))
         };
         if !is_own(me) {
@@ -321,11 +333,8 @@ impl AddressBook {
         let is_gateway = |port: &Interface| port.nature == PortNature::Vlan;
         // Un switch se gère souvent par l'adresse d'un de ses VLAN.
         let has_gateway = || {
-            let mut ports = device
-                .interfaces
-                .iter()
-                .filter(|port| is_gateway(port) && is_own(port));
-            ports.any(|port| port.address.as_deref().and_then(host) == Some(address))
+            let mut ports = device.interfaces.iter();
+            ports.any(|port| is_gateway(port) && is_own(port) && has(port, address))
         };
         let name = fold(device.name.trim());
         Class {

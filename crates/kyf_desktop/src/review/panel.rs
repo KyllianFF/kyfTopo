@@ -203,7 +203,7 @@ impl Laid {
 }
 
 /// Un texte qui passe à la ligne, avec ses morceaux en gras.
-pub(super) fn wrapped(ui: &Ui, parts: &[(&str, FontId, Color32)], line: f32, width: f32) -> Arc<Galley> {
+pub(crate) fn wrapped(ui: &Ui, parts: &[(&str, FontId, Color32)], line: f32, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
     for (text, font, color) in parts {

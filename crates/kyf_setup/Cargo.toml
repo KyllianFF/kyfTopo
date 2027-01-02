@@ -1,0 +1,47 @@
+[package]
+name = "kyf_setup"
+description = "L'installateur de kyfTopo et son désinstallateur : leurs fenêtres, et leur mode silencieux."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "installateur"
+path = "src/bin/installateur.rs"
+
+[[bin]]
+name = "desinstaller"
+path = "src/bin/desinstaller.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+kyf_install.workspace = true
+kyf_scene.workspace = true
+kyf_storage.workspace = true
+kyf_ui.workspace = true
+eframe.workspace = true
+# Ce que l'installateur contient est compressé. Lire la liste des schémas récents, pour dire au désinstallateur où ils sont.
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+kyf_windows.workspace = true
+rfd.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+kyf_windows = { workspace = true, features = ["screen"] }
+
+# Il installe pour de vrai : chez GitHub seulement, et seulement si on le demande par son nom. Lancé ailleurs, il échoue sans rien faire.
+[[test]]
+name = "vrai_installateur"
+harness = false
+test = false

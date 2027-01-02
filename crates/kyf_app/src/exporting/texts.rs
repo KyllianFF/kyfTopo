@@ -3,6 +3,7 @@
 use super::mask::Left;
 use super::picture::Told;
 use super::sheets::{PageLine, Paper, Remedy};
+use super::table::Listing;
 use super::{Done, Format, MAX_SIDE, Unmade, Unwritten};
 use crate::file_texts::{self, Asked, Button, Phrase};
 use crate::files::{Failure, shown_name};
@@ -38,8 +39,6 @@ pub const CANCEL: &str = "Annuler";
 pub const REVEAL: &str = "Ouvrir le dossier";
 /// Devant les fonds d'une image.
 pub const BACKDROP: &str = "Fond";
-/// Ce qu'une image portera plus tard.
-pub const LATER: [&str; 2] = ["Cartouche", "Légende"];
 /// Pendant qu'une grande image se dessine.
 pub const PREPARING: &str = "Préparation…";
 /// Pendant l'écriture.
@@ -99,7 +98,11 @@ pub const FORMATS: [(&str, &str, Format); 8] = [
         "Une page par feuille. À imprimer, à archiver.",
         Format::Pdf,
     ),
-    ("Tableau (.csv)", "Les équipements, pour un tableur.", Format::Csv),
+    (
+        "Tableau (.csv)",
+        "Les équipements ou l'adressage, pour un tableur.",
+        Format::Csv,
+    ),
 ];
 
 /// Ce que dit un format dans une colonne étroite, s'il y a plus court.
@@ -135,9 +138,9 @@ pub(super) fn many(number: usize, one: &str, several: &str) -> String {
     format!("{} {words}", count(number))
 }
 
-/// « 42 adresses IP ».
+/// « 42 adresses IP et MAC ».
 pub fn addresses(number: usize) -> String {
-    many(number, "adresse IP", "adresses IP")
+    many(number, "adresse IP ou MAC", "adresses IP et MAC")
 }
 
 /// « 28 noms d'équipements ».
@@ -156,6 +159,42 @@ pub fn numbers(number: usize) -> String {
 
 /// Dans un tableau.
 pub(super) const LISTED: &str = "une ligne par équipement, toutes pages confondues";
+
+/// Le choix de ce qu'il liste.
+pub const CONTENT: &str = "Contenu";
+/// Ce choix.
+pub const LISTINGS: [(&str, Listing); 2] = [
+    ("Équipements", Listing::Devices),
+    ("Adressage", Listing::Addresses),
+];
+
+/// Dans un tableau de l'adressage : ce qu'est une ligne, puis ce qui n'y est pas.
+pub(super) fn ranges(devices: usize, uncounted: usize, bare: usize) -> Vec<String> {
+    let mut all = vec![
+        "une ligne par adresse prise\u{a0}: VLAN, nom, plage, passerelle, adresse, équipement, port, page"
+            .to_owned(),
+    ];
+    if bare > 0 {
+        let own = many(bare, "plage n'a", "plages n'ont");
+        let why = if bare > 1 {
+            "vides, ou déjà listées"
+        } else {
+            "vide, ou déjà listée"
+        };
+        all.push(format!(
+            "{own} qu'une ligne, sans adresse\u{a0}: {why} pour un autre VLAN"
+        ));
+    }
+    if devices > 0 {
+        let own = many(devices, "équipement n'y est pas", "équipements n'y sont pas");
+        all.push(format!("{own}\u{a0}: sans adresse qui compte dans une plage"));
+    }
+    if uncounted > 0 {
+        let own = many(uncounted, "adresse n'y est pas", "adresses n'y sont pas");
+        all.push(format!("{own}\u{a0}: DHCP, sans masque ou illisible"));
+    }
+    all
+}
 
 /// Ce qu'un tableur changerait dans ces colonnes, et comment l'éviter. `None` s'il n'y a rien à craindre.
 pub(super) fn risky((columns, [cuts, rounds]): (Vec<&'static str>, [bool; 2])) -> Option<String> {
@@ -298,6 +337,7 @@ pub(super) fn stays_printed([has_pages, has_title, has_author]: [bool; 3], told:
         (has(Place::PortName), "de ports"),
         (has(Place::AggregateName), "d'agrégats"),
         (has(Place::VlanName), "de VLAN"),
+        (has(Place::AreaName), "de zones"),
     ];
     let names: Vec<&str> = names.iter().filter(|(is, _)| *is).map(|(_, own)| *own).collect();
     let named = format!("les noms {}", listed(&names, true));
@@ -306,6 +346,7 @@ pub(super) fn stays_printed([has_pages, has_title, has_author]: [bool; 3], told:
         (has_title, "le titre"),
         (has_author, "l'auteur"),
         (!names.is_empty(), &*named),
+        (has(Place::NoteText), "les textes des notes"),
         (told.has_numbers, "les numéros de VLAN"),
     ];
     let all: Vec<&str> = all.iter().filter(|(is, _)| *is).map(|(_, own)| *own).collect();
@@ -326,12 +367,13 @@ pub(super) const REPLACED: &str =
     "les valeurs masquées sont remplacées pour de bon\u{a0}: le rouvrir ne les rend pas";
 
 /// Ce qu'il faut savoir d'un fichier de kyfTopo. `hides` : il a des adresses que son plan ne montre pas.
-/// `has_images` : ses notes ont des images. `pages` : combien il en a.
+/// `has_images` : ses notes ont des images. `has_ignored` : on y ignore des points de la Revue. `pages` : combien il en a.
 pub(super) fn kept(
     is_masked: bool,
     has_more: bool,
     hides: bool,
     has_images: bool,
+    has_ignored: bool,
     pages: usize,
 ) -> Vec<String> {
     let mut all = Vec::new();
@@ -349,6 +391,9 @@ pub(super) fn kept(
         }
         if has_images {
             all.push("les images n'y sont pas\u{a0}: elles peuvent montrer ce que vous masquez".to_owned());
+        }
+        if has_ignored {
+            all.push("les points ignorés de la Revue n'y sont pas".to_owned());
         }
     } else {
         all.push("rien ne se perd".to_owned());
@@ -402,7 +447,7 @@ pub(super) fn newer_negotiations(number: usize) -> Option<String> {
 }
 
 /// Ce qu'il faut savoir d'une image. `pixels` : la taille d'un PNG, et vrai si elle a été réduite. `waiting` : les étiquettes qui n'ont pas
-/// trouvé leur place. `cut` : les noms d'équipements coupés, que rien n'y montre en entier : une image n'a pas de survol.
+/// trouvé leur place. `cut` : les noms coupés, d'équipements et de zones, que rien n'y montre en entier : une image n'a pas de survol.
 pub(super) fn pictured(
     pixels: Option<((u32, u32), bool)>,
     is_readable: bool,
@@ -611,7 +656,7 @@ pub(super) fn stays(
         all.push("les numéros de VLAN".to_owned());
     }
     if has_addresses {
-        all.push("les adresses IP".to_owned());
+        all.push("les adresses".to_owned());
     }
     let start = if all.len() > 1 {
         "Restent lisibles"
@@ -641,6 +686,7 @@ fn listed(all: &[impl AsRef<str>], has_and: bool) -> String {
 pub fn unmade(why: &Unmade) -> String {
     let code = match why {
         Unmade::TooLarge(format, pages) => return too_large(*format, *pages),
+        Unmade::TooManyRelations(format, number) => return too_many(*format, *number),
         Unmade::Write(error) => error.code(),
         Unmade::KyfRev(why) => return super::back::refused(why),
         Unmade::Format(error) => error.code(),
@@ -654,13 +700,31 @@ pub fn unmade(why: &Unmade) -> String {
     format!("Ce schéma ne peut pas s'exporter dans ce format ({code}). Il n'a pas changé.")
 }
 
-/// Un dessin trop gros : pourquoi, et quoi faire. `pages` : combien il en aurait.
-fn too_large(format: Format, pages: usize) -> String {
-    let name = if format == Format::Visio {
+/// Le bouton qui refait un dessin sans ses relations, puis celui qui montre celles que l'écran cache.
+pub const WITHOUT_RELATIONS: &str = "Exporter sans elles";
+/// Voir [`WITHOUT_RELATIONS`].
+pub const WITH_RELATIONS: &str = "Les montrer";
+
+/// Un dessin que ses relations rendent trop gros : pourquoi, et quoi faire.
+fn too_many(format: Format, number: usize) -> String {
+    format!(
+        "{} rendent ce dessin trop gros pour {}. Exportez-le sans elles, ou choisissez un autre format.",
+        crate::relations::counted(number),
+        program(format)
+    )
+}
+
+fn program(format: Format) -> &'static str {
+    if format == Format::Visio {
         "Visio"
     } else {
         "draw.io"
-    };
+    }
+}
+
+/// Un dessin trop gros : pourquoi, et quoi faire. `pages` : combien il en aurait.
+fn too_large(format: Format, pages: usize) -> String {
+    let name = program(format);
     if pages > 1 {
         return format!(
             "Ces {} pages sont trop grosses pour un seul fichier {name}. Décochez-en une partie, exportez, puis exportez les autres dans un \
@@ -683,14 +747,14 @@ pub fn done(path: &Path, done: &Done) -> Phrase {
         sheets,
     } = *done;
     let masked = [
-        (hidden.addresses, "adresses IP"),
+        (hidden.addresses, "adresses"),
         (hidden.names, "noms d'équipements"),
         (hides_numbers, "numéros de série et d'inventaire"),
     ];
     let masked: Vec<&str> = masked.iter().filter(|(is, _)| *is).map(|(_, own)| *own).collect();
     let masked = match masked[..] {
         [] => String::new(),
-        ["adresses IP"] => ", adresses IP masquées".to_owned(),
+        ["adresses"] => ", adresses masquées".to_owned(),
         _ => format!(", {} masqués", listed(&masked, true)),
     };
     let written = if sheets == 0 {

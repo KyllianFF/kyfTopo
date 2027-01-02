@@ -1655,6 +1655,7 @@ dependencies = [
 name = "kyf_desktop"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "eframe",
  "egui-wgpu",
  "egui_kittest",
@@ -1744,6 +1745,23 @@ name = "kyf_scene"
 version = "0.1.0"
 dependencies = [
  "skrifa 0.50.0",
+]
+
+[[package]]
+name = "kyf_setup"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui_kittest",
+ "flate2",
+ "kyf_install",
+ "kyf_scene",
+ "kyf_storage",
+ "kyf_ui",
+ "kyf_windows",
+ "rfd",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4279,11 +4297,13 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "kyf_app",
  "kyf_layout",
  "kyf_model",
  "kyf_render",
  "kyf_scene",
+ "kyf_storage",
  "resvg",
  "serde",
  "serde_json",

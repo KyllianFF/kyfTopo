@@ -1,16 +1,18 @@
 //! Un fichier qui règle déjà le réseau, comme une version à venir : aucun geste de celle-ci n'y touche.
 
 use crate::session::settle;
-use kyf_app::files::{self, Access, NotYet};
+use kyf_app::files::{self, Access};
 use kyf_app::session::Session;
-use kyf_edit::{Command, DeviceSetting, Ids, LinkSetting, PortSetting, VlanChange, VlanSetting};
+use kyf_edit::{
+    Command, DeviceSetting, Ids, LinkSetting, PortSetting, RelationSetting, VlanChange, VlanSetting,
+};
 use kyf_format::Kept;
 use kyf_model::{DeviceSize, Lacp, Medium, ObjectId, Position, Speed, VlanId, VlanList};
 use kyf_scene::Point;
 
 const WITNESS: &[u8] = include_bytes!("../../../../testdata/format/format-1-reseau-a-venir.kyftopo");
 
-/// Un tunnel, qui est une relation : aucun écran ne les modifie encore.
+/// Un tunnel, qui est une relation.
 const TUNNEL: &[u8] = include_bytes!("../../../../testdata/format/format-1-tunnel-a-venir.kyftopo");
 
 fn id(text: &str) -> ObjectId {
@@ -281,12 +283,11 @@ fn le_reseau_part_avec_son_objet_et_revient_avec_lui() {
     }
 }
 
-/// GARDE : un schéma qui a une relation se regarde seulement. Le jour où il se modifiera, ce tunnel passera par les gestes lui aussi ;
-/// d'ici là, les commandes et l'écriture le gardent déjà.
+/// Ses réglages de réseau demeurent avec lui, quoi que l'on fasse à côté, et partent avec lui.
 #[test]
 fn le_tunnel_a_venir_se_garde_aussi() {
     let session = files::open(TUNNEL).unwrap().session;
-    assert_eq!(session.access(), &Access::NotYet(NotYet::Relations));
+    assert_eq!(session.access(), &Access::Write);
     assert_eq!(networks(TUNNEL), 1);
     let opened = kyf_format::read(TUNNEL).unwrap();
     let mut document = opened.document.clone();
@@ -321,4 +322,18 @@ fn le_tunnel_a_venir_se_garde_aussi() {
         );
         assert_eq!(again.document.relations(), opened.document.relations());
     }
+    let mut session = session;
+    play(
+        &mut session,
+        &Command::SetRelation {
+            relation: opened.document.relations()[0].id.clone(),
+            setting: RelationSetting::Name("Secours".to_owned()),
+        },
+    );
+    assert_eq!(networks(&save(&session)), 1);
+    let objects = vec![id("d1")];
+    play(&mut session, &Command::Delete { objects });
+    assert_eq!(networks(&save(&session)), 0);
+    assert!(session.undo().unwrap() && session.undo().unwrap());
+    assert!(save(&session) == TUNNEL);
 }

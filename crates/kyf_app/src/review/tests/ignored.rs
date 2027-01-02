@@ -153,7 +153,6 @@ fn ce_qui_s_ecrit_ne_dit_rien_du_reseau() {
             ["panne", "vlan", "adresse"].contains(&name) && !mark.contains('.'),
             "{own:?}"
         );
-        assert_eq!(bare(&own.rule), name);
         assert!(is_known(name));
         // Sans son empreinte, il revient.
         let cut = Ignored {

@@ -104,7 +104,10 @@ pub fn network() -> Scene {
         let at = place(rank);
         items.push(tag("Gi0/1", Point::new(at.x + 60.0, at.y), rank % 2 == 0));
     }
-    Scene { items }
+    Scene {
+        items,
+        ..Scene::default()
+    }
 }
 
 fn block() -> Block {
@@ -235,6 +238,7 @@ fn un_signe_absent_de_la_police_garde_son_texte() {
             .enumerate()
             .map(|(rank, text)| name(text, Point::new(0.0, 60.0 * rank as f64)))
             .collect(),
+        ..Scene::default()
     };
     let sheet = sheet(&scene, Paper::A4);
     let own = read(std::slice::from_ref(&sheet), About::default());
@@ -297,6 +301,7 @@ fn un_dessin_ne_s_ecrit_qu_une_fois() {
             .map(|rank| icon(kind, Point::new(90.0 * rank as f64, 0.0)))
             .chain([name("SW", Point::default())])
             .collect(),
+        ..Scene::default()
     };
     let forms = |sheets: &[Sheet]| {
         let own = read(sheets, About::default());
@@ -361,6 +366,7 @@ fn la_police_n_a_que_les_signes_employes() {
     use skrifa::{FontRef, MetadataProvider, raw::TableProvider};
     let scene = Scene {
         items: vec![name("aéa", Point::default())],
+        ..Scene::default()
     };
     let plan = Picture::new(&scene, Theme::Light, Ground::Nothing);
     let sheet = Sheet::plan(Blank::of(Paper::A4, plan.as_ref()), plan.as_ref(), None, None);
@@ -430,7 +436,13 @@ fn au_hasard_le_fichier_se_lit_et_dit_ce_qui_est_dessine() {
             });
         }
         let paper = if draw(2) == 0 { Paper::A4 } else { Paper::A3 };
-        let sheet = sheet(&Scene { items }, paper);
+        let sheet = sheet(
+            &Scene {
+                items,
+                ..Scene::default()
+            },
+            paper,
+        );
         let own = read(std::slice::from_ref(&sheet), About::default());
         same_texts(&sheet, &own.texts(own.pages()[0]));
     }
@@ -485,7 +497,10 @@ fn les_statuts_s_impriment_comme_sur_le_plan() {
     let printed = |mut items: Vec<Item>, pale: &[bool]| {
         // Un groupe sans aucun texte s'écrirait lui aussi à part, et fausserait le compte.
         items.push(name("SW", Point::new(100.0, 80.0)));
-        let scene = Scene { items };
+        let scene = Scene {
+            items,
+            ..Scene::default()
+        };
         let plan = Picture::new(&scene, Theme::Light, Ground::Nothing)
             .unwrap()
             .paling(pale);

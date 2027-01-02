@@ -131,8 +131,9 @@ fn chaque_page_dit_ce_qui_y_manque() {
     assert_eq!(
         apart.map(|note| (note.reason, note.count)).collect::<Vec<_>>(),
         [
-            (Reason::Relation, 1),
             (Reason::EmptyAggregate, 1),
+            // Elle ne dit aucun équipement.
+            (Reason::Relation, 1),
             // Le serveur, d'une page « inconnue ».
             (Reason::StrayObject, 1),
         ]
@@ -154,13 +155,7 @@ fn chaque_page_dit_ce_qui_y_manque() {
     assert!(!said.contains("secret-42") && !said.contains("ZZ-77"), "{said}");
 }
 
-/// Une relation ferait rouvrir le schéma en lecture seule : elle se compte, et reste dans le fichier de kyfRev.
-#[test]
-fn une_relation_se_compte_et_reste_au_fichier() {
-    let import = read_all(PAGES).unwrap();
-    assert_eq!(import.apart.count(Reason::Relation), 1);
-    assert!(import.document.relations().is_empty());
-}
+mod relations;
 
 /// Ce que perd un objet de deux pages se dit une fois, avec ses pages.
 #[test]
@@ -281,7 +276,7 @@ fn les_zones_et_les_notes_sont_reprises() {
     };
     assert_eq!(
         (&*note.text, note.kind, note.angle),
-        ("Accès\n\nde nuit", NoteKind::Note, 15.0)
+        (" Accès\n\n de nuit", NoteKind::Note, 15.0)
     );
     assert_eq!((note.position.x, note.size.unwrap().width), (5.0, 200.0));
     assert_eq!((&*text.text, text.kind, text.size), ("Rue", NoteKind::Text, None));

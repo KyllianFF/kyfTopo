@@ -18,7 +18,9 @@ use crate::legend::{Ends, declared, tagged};
 use crate::review::{Faults, VlanSet, Way, has_say, is_apart, is_plain, name, relays, voice};
 use crate::texts::count;
 use kyf_layout::{Sign, Signs, tint};
-use kyf_model::{Device, Document, End, Link, ObjectId, PortMode, PortVlans, VlanId, one_line, shorten};
+use kyf_model::{
+    Device, Document, End, Link, ObjectId, PortMode, PortVlans, Vlan, VlanId, one_line, shorten,
+};
 use kyf_scene::Token;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -45,6 +47,17 @@ pub struct Known {
 }
 
 impl Known {
+    /// Un VLAN que le schéma déclare, sans regarder ses câbles.
+    pub(crate) fn declared(vlan: &Vlan) -> Self {
+        Self {
+            number: vlan.number,
+            name: told(&vlan.name),
+            tint: vlan.color.map(tint),
+            cables: 0,
+            shut: 0,
+        }
+    }
+
     /// Vrai si un câble le montre : sinon, rien à suivre.
     pub fn is_shown(&self) -> bool {
         self.cables + self.shut > 0
@@ -349,6 +362,10 @@ impl Shown {
             Target::Cable(rank) => is(&self.bundles, rank),
             Target::Cables(set) => ties.set(set).iter().any(|rank| is(&self.passing.cables, *rank)),
             Target::Exit(rank) => is(&self.passing.exits, rank),
+            // Elles ne se montrent pas tant que l'on en suit un.
+            Target::Relation(_) => true,
+            // Une zone n'a pas de VLAN : elle reste telle quelle.
+            Target::Area(_) | Target::Note(_) => true,
         }
     }
 }
