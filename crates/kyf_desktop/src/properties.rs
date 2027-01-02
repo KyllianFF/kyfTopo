@@ -11,6 +11,7 @@ mod front;
 mod grant;
 mod head;
 mod inventory;
+mod opened;
 pub mod panel;
 pub(crate) mod pieces;
 mod port_fields;

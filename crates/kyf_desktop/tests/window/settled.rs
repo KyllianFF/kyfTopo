@@ -2,8 +2,11 @@
 //! d'autre.
 
 use super::addressing::{planche, wait};
-use super::modify::at;
-use super::port_list::{bring, ports, row, to_top, unfold};
+use super::modify::{at, focused};
+use super::port_list::{
+    bring, bundle, cell, check, ports, press, press_at, row, series, to_top, unfold, with_ports,
+};
+use super::port_open::{open, wheel};
 use super::ports::{click_on, id};
 use super::properties::{DRAWER, alt_enter, calm, device, is_open, show, sized, tab, wide};
 use super::vlan_filter::{give, only_30};
@@ -13,19 +16,6 @@ use kyf_app::model::Position;
 use kyf_app::session::Session;
 
 const DROP: &str = "Retirer le filtre VLAN 30";
-
-/// La case de ce port sur la façade.
-#[track_caller]
-fn cell(window: &Window, name: &str) -> egui::Rect {
-    let front = window.get_by_role_and_label(Role::ListBox, "Façade");
-    let start = format!("Port {name},");
-    let mut all = front.query_all_by_role(Role::ListBoxOption);
-    let own = all.find(|one| {
-        let label = one.accesskit_node().label().unwrap_or_default();
-        label.starts_with(&start)
-    });
-    own.unwrap().rect()
-}
 
 /// Appuie et relâche, puis laisse passer ce nombre d'images. L'heure avance, rien d'autre n'attend.
 fn click_for(window: &mut Window, at: egui::Pos2, steps: usize) {
@@ -145,6 +135,175 @@ fn le_haut_des_ports_reste_s_il_laisse_la_place() {
             "{size:?} {line:?}"
         );
         assert!(is_unfolded(&window, "1/28"));
+    }
+}
+
+/// Déplier les agrégats agrandit le haut : il reste tant qu'il laisse à la liste les deux tiers du tiroir, sinon il défile avec elle. Dans
+/// les deux cas, un clic sur la façade montre ce port, et replier les agrégats rend sa place au haut.
+#[test]
+fn des_agregats_deplies_ne_mangent_pas_la_liste() {
+    const BUNDLES: &str = "Agrégats 1";
+    for (size, [before, after]) in [
+        ([470.0, 540.0], [false, false]),
+        ([1280.0, 800.0], [true, false]),
+        ([3440.0, 1440.0], [true, true]),
+    ] {
+        let mut window = sized(size, Sample::Siege);
+        bundle(&mut window, "Po1", &["1/6", "1/7"], None);
+        ports(&mut window, "SW-Core");
+        unfold(&mut window, "1/3");
+        to_top(&mut window);
+        let stays = |window: &mut Window| {
+            to_top(window);
+            let place = cell(window, "1/1");
+            wheel(window, -60.0);
+            let is_same = cell(window, "1/1") == place;
+            to_top(window);
+            is_same
+        };
+        assert_eq!(stays(&mut window), before, "{size:?} repliés");
+        press(&mut window, BUNDLES);
+        assert_eq!(stays(&mut window), after, "{size:?} dépliés");
+        assert_eq!(open(&window)[0], ["1/3"], "{size:?}");
+        // Depuis la façade, la ligne et ses premiers champs se voient.
+        let place = cell(&window, "1/20");
+        press_at(&mut window, place.center());
+        let drawer = area(&window, DRAWER);
+        assert!(drawer.contains_rect(row(&window, "1/20")), "{size:?}");
+        let name = window
+            .get_by_role_and_label(Role::TextInput, "Nom du port")
+            .rect();
+        assert!(drawer.contains_rect(name), "{size:?} {name:?}");
+        if after {
+            assert_eq!(cell(&window, "1/20"), place, "{size:?}");
+        }
+        to_top(&mut window);
+        press(&mut window, BUNDLES);
+        assert_eq!(stays(&mut window), before, "{size:?} repliés de nouveau");
+        assert_eq!(open(&window)[1], ["1/20"], "{size:?}");
+    }
+}
+
+/// Des ports sont choisis, et leur bande couvre le haut de la liste : un port ouvert depuis la façade se montre dessous.
+#[test]
+fn un_port_ouvert_depuis_la_facade_se_montre_sous_la_bande() {
+    for size in [[1280.0, 800.0], [3440.0, 1440.0]] {
+        let mut window = sized(size, Sample::Siege);
+        ports(&mut window, "SW-Core");
+        for name in ["1/27", "1/28"] {
+            check(&mut window, name);
+        }
+        for _ in 0..4 {
+            wheel(&mut window, -400.0);
+        }
+        let place = cell(&window, "1/12");
+        press_at(&mut window, place.center());
+        let band = window.get_by_role_and_label(Role::Button, "Trunk…").rect();
+        let line = row(&window, "1/12");
+        assert!(line.top() >= band.bottom(), "{size:?} {line:?} {band:?}");
+        assert!(line.height() >= 29.0, "{size:?} {line:?}");
+        assert_eq!(cell(&window, "1/12"), place, "{size:?}");
+    }
+}
+
+/// Un port ajouté donne une rangée de plus à la façade, et le haut ne tient plus : il part avec la liste, et le port ajouté se voit.
+#[test]
+fn un_port_ajoute_se_voit_meme_si_le_haut_se_met_a_defiler() {
+    let top = |window: &Window| {
+        let front = window.get_by_role_and_label(Role::ListBox, "Façade");
+        let is_seen = front.accesskit_node().raw_bounds().is_some();
+        is_seen.then(|| front.rect().top())
+    };
+    let mut turned = 0;
+    for tall in (680..920).step_by(40) {
+        let size = [1280.0, tall as f32];
+        let mut window = with_ports(size, &series("1/0/", 1..=48));
+        let place = top(&window);
+        wheel(&mut window, -60.0);
+        let did_stay = top(&window) == place;
+        press(&mut window, "Ajouter un port");
+        settle(&mut window);
+        let drawer = area(&window, DRAWER);
+        let name = window.get_by_role_and_label(Role::TextInput, "Nom du port");
+        assert!(name.is_focused(), "{size:?}");
+        assert!(name.accesskit_node().raw_bounds().is_some(), "{size:?}");
+        assert!(drawer.contains_rect(name.rect()), "{size:?} {:?}", name.rect());
+        let remove = window.get_by_role_and_label(Role::Button, "Retirer le port");
+        let is_whole = remove.accesskit_node().raw_bounds().is_some() && drawer.contains_rect(remove.rect());
+        wheel(&mut window, 60.0);
+        let is_same = top(&window) == place;
+        if did_stay && !is_same {
+            // Ses réglages viennent en entier.
+            assert!(is_whole, "{size:?}");
+            turned += 1;
+        }
+    }
+    assert!(turned > 0);
+}
+
+/// Filmé : port3 est déplié, et un clic sur port6, plus bas, ne déplace rien sous la souris, à aucune image. port3 reste déplié.
+#[test]
+fn deplier_plus_bas_ne_bouge_rien_sous_la_souris() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = sized(size, Sample::Siege);
+        ports(&mut window, "FW-2");
+        unfold(&mut window, "port3");
+        bring(&mut window, "port6");
+        // De quoi se déplier dessous, sans cacher port5.
+        let high = area(&window, DRAWER).top() + 104.0;
+        let room = row(&window, "port5").top() - high;
+        wheel(&mut window, -room.clamp(0.0, 120.0));
+        let (line, above) = (row(&window, "port6"), row(&window, "port5"));
+        let front = window.get_by_role_and_label(Role::ListBox, "Façade").rect();
+        let mouse = line.left_top() + vec2(30.0, 14.0);
+        click_for(&mut window, mouse, 1);
+        for image in 0..40 {
+            assert_eq!(row(&window, "port6"), line, "{size:?} {image}");
+            assert_eq!(row(&window, "port5"), above, "{size:?} {image}");
+            let now = window.get_by_role_and_label(Role::ListBox, "Façade").rect();
+            assert_eq!(now, front, "{size:?} {image}");
+            window.step();
+        }
+        settle(&mut window);
+        assert_eq!(open(&window), [["port3", "port6"]; 2], "{size:?}");
+        // Et de même en le repliant.
+        click_for(&mut window, mouse, 1);
+        for image in 0..40 {
+            assert_eq!(row(&window, "port6"), line, "{size:?} {image}");
+            window.step();
+        }
+        assert_eq!(open(&window), [["port3"]; 2], "{size:?}");
+    }
+}
+
+/// Tout en bas, la ligne cliquée monte de quoi montrer ses premiers champs : le second clic d'un double n'y va pas.
+#[test]
+fn le_second_clic_epargne_la_ligne_qui_remonte() {
+    for size in [[470.0, 540.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+        let mut risen = 0;
+        for name in ["1/10", "1/14", "1/20", "1/26"] {
+            let mut window = sized(size, Sample::Siege);
+            ports(&mut window, "SW-Core");
+            unfold(&mut window, "1/3");
+            bring(&mut window, name);
+            let line = row(&window, name);
+            let mouse = line.left_top() + vec2(110.0, line.height() - 4.0);
+            click_for(&mut window, mouse, 1);
+            let mut images = 1;
+            while row(&window, name).contains(mouse) && images < 24 {
+                window.step();
+                images += 1;
+            }
+            if row(&window, name).contains(mouse) {
+                continue;
+            }
+            risen += 1;
+            let keyboard = focused(&window);
+            click_for(&mut window, mouse, 4);
+            assert_eq!(open(&window)[1], ["1/3", name], "{size:?}");
+            assert_eq!(focused(&window), keyboard, "{size:?} {name}");
+        }
+        assert!(risen > 0, "{size:?}");
     }
 }
 

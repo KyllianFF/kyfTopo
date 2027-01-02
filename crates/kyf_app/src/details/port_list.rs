@@ -2,7 +2,7 @@
 
 use super::aggregate::port_notes;
 use super::socket::{is_socket, plain_name};
-use super::{MODES, NamedVlan, device_named, port_named, quoted, voice, whole_port_name};
+use super::{MODES, NamedVlan, PortVlan, device_named, port_named, quoted, voice, whole_port_name};
 use crate::review::{VlanSet, voice};
 use crate::texts::{Notice, count, plain};
 use kyf_edit::{PortBlock, PortChoice, PortUse, port_use, vlan_owner};
@@ -267,6 +267,17 @@ impl PortList {
     pub fn vlan_named(&self, vlan: VlanId) -> String {
         let name = self.vlans.get(&vlan).map_or("", |(name, _)| name);
         format!("VLAN {vlan} {name}").trim_end().to_owned()
+    }
+
+    /// Ce VLAN, comme le montre l'onglet « Réseau ». `ports` : combien le portent.
+    pub fn vlan(&self, number: VlanId, ports: usize) -> PortVlan {
+        let known = self.vlans.get(&number);
+        PortVlan {
+            number,
+            name: known.map(|(name, _)| name.clone()),
+            shade: known.and_then(|(_, color)| *color).map(shade),
+            ports,
+        }
     }
 
     /// « 4 ports nomment ce VLAN, 1 autre porte tous les VLAN. » : le premier nombre est celui de l'onglet « Réseau ». Une liste `2-1001`

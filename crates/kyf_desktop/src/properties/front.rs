@@ -8,12 +8,13 @@ use super::ports::{ROWS, breadth, cell_id, is_pointed, named, option};
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, regular, strong};
 use crate::widgets::{bound_to, focus_ring, written};
 use eframe::egui::{
-    Color32, EventFilter, Id, Key, Modifiers, Rect, Response, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    Color32, EventFilter, Id, Key, Modifiers, Rect, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
     accesskit::Role, pos2, vec2,
 };
 use kyf_app::details::{self, Column, Front, PortLine, Series, Socket};
 use kyf_app::files::Work;
 use kyf_app::model::{ObjectId, PortMode};
+use kyf_scene::theme::Theme as Scene;
 use std::iter;
 
 /// La hauteur d'une case, et l'écart avec sa voisine.
@@ -121,6 +122,8 @@ impl Grid {
 struct Places<'a> {
     /// Dans l'ordre des numéros, série par série.
     cells: Vec<(&'a Socket, Rect)>,
+    /// Vrai pour celles de la rangée du haut, quand une autre est juste dessous.
+    uppers: Vec<bool>,
     labels: Vec<(&'a str, Rect)>,
     height: f32,
 }
@@ -173,6 +176,8 @@ fn places<'a>(front: &'a Front, width: f32, texts: &dyn Fn(&str) -> f32) -> Plac
                     let corner = pos2(at.x + left, top + down as f32 * (HEIGHT + GAP));
                     let cell = Rect::from_min_size(corner, vec2(grid.side, HEIGHT));
                     all.cells.extend(socket.map(|socket| (socket, cell)));
+                    let is_upper = down + 1 < rows.clone().count();
+                    all.uppers.resize(all.cells.len(), is_upper);
                 }
             }
             bottom = bottom.max(top + tall);
@@ -205,6 +210,9 @@ fn places<'a>(front: &'a Front, width: f32, texts: &dyn Fn(&str) -> f32) -> Plac
         corner.x += size.x + GAP;
         bottom = bottom.max(corner.y + HEIGHT);
     }
+    let named = all.cells.iter().skip(all.uppers.len());
+    let uppers: Vec<bool> = named.map(|(_, place)| place.top() < corner.y).collect();
+    all.uppers.extend(uppers);
     all.height = bottom;
     all
 }
@@ -307,8 +315,8 @@ fn pressed(ui: &Ui, id: Id) -> Option<Key> {
 }
 
 impl Properties {
-    /// La façade : une case par port. Pleine, il est relié ; soulignée, il porte plusieurs VLAN ; en pointillés, il est coupé. Un clic ou
-    /// Entrée ouvre sa ligne. Ctrl+clic, Maj+clic et Espace choisissent.
+    /// La façade : une case par port. Pleine, il est relié ; un trait dedans, il porte plusieurs VLAN ; en pointillés, il est coupé ; grisée, un
+    /// trait dehors, il est déplié. Un clic ou Entrée ouvre sa ligne, et replie les autres. Ctrl+clic, Maj+clic et Espace choisissent.
     pub(super) fn front(
         &mut self,
         ui: &mut Ui,
@@ -331,13 +339,18 @@ impl Properties {
         for ((place, word), state) in marks.into_iter().zip(words).zip(State::ALL) {
             let place = place.translate(from);
             let mark = Rect::from_center_size(pos2(place.left() + MARK.x / 2.0, place.center().y), MARK);
-            shell(ui, see.palette, (mark, mark), state, false);
+            shell(ui, see.palette, (mark, mark), state, (false, false));
             let at = pos2(mark.right() + AFTER_MARK, place.top());
             let room = vec2(place.right() - at.x + 1.0, LINE);
             written(ui, word, regular(SMALL), see.palette.second, at, room);
         }
         let whole = whole.with_max_y(whole.top() + all.height);
-        let Places { cells, labels, .. } = all;
+        let Places {
+            cells,
+            uppers,
+            labels,
+            ..
+        } = all;
         let builder = UiBuilder::new()
             .max_rect(whole)
             .scope_id(Id::unique("Façade des ports"))
@@ -384,6 +397,9 @@ impl Properties {
             let response = option(ui, place, id, stop.as_ref() == Some(&line.id));
             self.own.push(id);
             named(ui, &response, line, is_on, (rank, cells.len()));
+            let is_open = self.ports.open.has(&line.id);
+            ui.ctx()
+                .accesskit_node_builder(id, |node| node.set_expanded(is_open));
             if checks || response.clicked() {
                 let keys = ui.input(|input| input.modifiers);
                 self.ports.is_quiet = is_pointed(ui);
@@ -400,7 +416,7 @@ impl Properties {
                 } else if changes && (checks || keys.command) {
                     self.ports.turn(&line.id);
                 } else {
-                    self.ports.unfold(line.id.clone());
+                    self.ports.unfold_alone(line.id.clone());
                     self.ports.lands = true;
                     ui.ctx().request_repaint();
                 }
@@ -408,7 +424,19 @@ impl Properties {
                     ui.memory_mut(|memory| memory.request_focus(id));
                 }
             }
-            cell(ui, see.palette, place, (line, &socket.text, is_on), &response);
+            let says = (is_on, is_open, response.hovered());
+            cell(ui, see.palette, place, (line, &socket.text), says);
+            if is_open {
+                // Dehors, et large comme la case : le trait d'un trunk est dedans, et court.
+                let is_upper = uppers.get(rank).is_some_and(|is_upper| *is_upper);
+                let top = if is_upper {
+                    place.top() - 3.0
+                } else {
+                    place.bottom() + 1.0
+                };
+                let under = Rect::from_x_y_ranges(place.x_range(), top..=top + 2.0);
+                ui.painter().rect_filled(under, 0, see.palette.ink);
+            }
             if !self.ports.is_quiet {
                 focus_ring(ui, &response, place, see.palette);
             }
@@ -481,13 +509,22 @@ impl State {
 
 /// Le fond et le bord d'une case ou d'un signe de la légende. `inner` : ce que laisse le second trait d'une case choisie. Rend la couleur
 /// de ce qui s'écrit dessus.
-fn shell(ui: &Ui, palette: &Palette, (rect, inner): (Rect, Rect), state: State, is_hovered: bool) -> Color32 {
+fn shell(
+    ui: &Ui,
+    palette: &Palette,
+    (rect, inner): (Rect, Rect),
+    state: State,
+    (is_open, is_hovered): (bool, bool),
+) -> Color32 {
     let painter = ui.painter();
-    let (fill, ink) = match (state.is_wired, is_hovered) {
+    // En contraste élevé, le fond retenu est blanc : déplié, un port libre passerait pour relié. Son trait suffit.
+    let is_lit = is_hovered || is_open && palette.scene != Scene::Contrast;
+    let (fill, ink) = match (state.is_wired, is_lit) {
         (true, _) => (palette.ink, palette.on_ink),
         (false, true) => (palette.active, palette.on_active),
         (false, false) => (palette.field, palette.ink),
     };
+    let border = if is_open { palette.ink } else { palette.border };
     painter.rect_filled(inner, RADIUS_TOUCH, fill);
     if state.is_disabled {
         // Coupé et relié : le fond plein reste, et les pointillés passent autour.
@@ -499,14 +536,10 @@ fn shell(ui: &Ui, palette: &Palette, (rect, inner): (Rect, Rect), state: State, 
             edge.left_bottom(),
             edge.left_top(),
         ];
-        let color = if state.is_wired {
-            palette.surface
-        } else {
-            palette.border
-        };
+        let color = if state.is_wired { palette.surface } else { border };
         painter.extend(Shape::dashed_line(&corners, Stroke::new(1.0, color), 3.0, 3.0));
     } else if !state.is_wired {
-        let edge = Stroke::new(1.0, palette.border);
+        let edge = Stroke::new(1.0, border);
         painter.rect_stroke(inner, RADIUS_TOUCH, edge, StrokeKind::Inside);
     }
     if state.is_trunk {
@@ -517,23 +550,26 @@ fn shell(ui: &Ui, palette: &Palette, (rect, inner): (Rect, Rect), state: State, 
     ink
 }
 
+/// Une case : choisie, dépliée, sous la souris.
 fn cell(
     ui: &Ui,
     palette: &Palette,
     rect: Rect,
-    (line, text, is_on): (&PortLine, &str, bool),
-    response: &Response,
+    (line, text): (&PortLine, &str),
+    (is_on, is_open, is_hovered): (bool, bool, bool),
 ) {
     let painter = ui.painter();
     // Choisi, il a un second trait autour de lui : jamais le magenta, qui est pour le plan et le clavier.
     let inner = if is_on { rect.shrink(3.0) } else { rect };
     let state = State::of(line);
-    let ink = shell(ui, palette, (rect, inner), state, response.hovered());
+    let ink = shell(ui, palette, (rect, inner), state, (is_open, is_hovered));
     if is_on {
         let edge = Stroke::new(2.0, palette.ink);
         painter.rect_stroke(rect, RADIUS_TOUCH, edge, StrokeKind::Inside);
     }
-    let font = if is_on { strong(SMALL) } else { regular(SMALL) };
+    // Pleine, une case ne change pas de fond sous la souris : son numéro le dit.
+    let is_strong = is_on || is_open || is_hovered && state.is_wired;
+    let font = if is_strong { strong(SMALL) } else { regular(SMALL) };
     let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), ink);
     // Le trait d'un trunk est sous le numéro, qui monte un peu.
     let up = vec2(0.0, if state.is_trunk { 2.0 } else { 0.0 });

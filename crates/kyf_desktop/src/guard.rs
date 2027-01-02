@@ -67,7 +67,8 @@ impl Guard {
         let is_field = |id| ui.ctx().text_edit_focused() && ui.memory(|memory| memory.has_focus(id));
         if found != hit.under && !found.is_some_and(|id| is_field(id) || spares(id)) {
             let place = Rect::from_center_size(hit.at, Vec2::splat(2.0 * AROUND));
-            ui.interact(place, shield(layer), Sense::CLICK);
+            // Un champ prend le clavier dès que l'on appuie : il ne faut pas non plus qu'il reçoive un glissement.
+            ui.interact(place, shield(layer), Sense::CLICK | Sense::DRAG);
             ui.ctx().request_repaint_after_secs((hit.until - now) as f32);
         }
     }

@@ -45,8 +45,9 @@ fn add_one(window: &mut Window) -> String {
 /// Ce qui a le clavier se voit, dans le tiroir.
 #[track_caller]
 fn is_in_view(window: &Window, what: &str) {
-    let place = window.get_by(|node| node.is_focused()).rect();
-    let drawer = area(window, DRAWER);
+    let own = window.get_by(|node| node.is_focused());
+    assert!(own.accesskit_node().raw_bounds().is_some(), "{what}");
+    let (place, drawer) = (own.rect(), area(window, DRAWER));
     assert!(
         drawer.contains_rect(place) && place.height() > 20.0,
         "{what} {place:?}"

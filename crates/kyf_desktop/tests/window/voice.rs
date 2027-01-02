@@ -129,6 +129,7 @@ fn la_liste_se_parcourt_au_clavier() {
     retype(&mut window, "30");
     key(&mut window, Key::Enter);
     settle(&mut window);
+    unfold(&mut window, "1/6");
     unfold(&mut window, "1/7");
     enter(&mut window, VOICE);
     key(&mut window, Key::ArrowDown);

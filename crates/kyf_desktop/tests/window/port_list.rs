@@ -69,14 +69,14 @@ pub(crate) fn row(window: &Window, name: &str) -> egui::Rect {
         .unwrap()
 }
 
-fn cell(window: &Window, name: &str) -> egui::Rect {
+pub(crate) fn cell(window: &Window, name: &str) -> egui::Rect {
     let all = options(window, name);
     all.into_iter()
         .min_by(|a, b| a.top().total_cmp(&b.top()))
         .unwrap()
 }
 
-fn press_at(window: &mut Window, place: egui::Pos2) {
+pub(crate) fn press_at(window: &mut Window, place: egui::Pos2) {
     click(window, place, Modifiers::NONE);
     window.run();
     settle(window);
@@ -92,6 +92,26 @@ fn pick_at(window: &mut Window, place: egui::Pos2) {
 /// Déplie ce port, d'un clic sur son nom.
 pub(crate) fn unfold(window: &mut Window, name: &str) {
     bring(window, name);
+    press_row(window, name);
+    // Ses réglages sont peut-être sous le bord.
+    let group = format!("Port {name}");
+    for turn in 0..3 {
+        let group =
+            window.query_by(|own| own.role() == Role::Group && own.label().as_deref() == Some(&*group));
+        let Some(group) = group else { return };
+        // Plus hauts que le tiroir, c'est leur début qui compte.
+        let fields: Vec<_> = group.query_all_by_role(Role::TextInput).collect();
+        let button = group.query_all_by_role(Role::Button).last();
+        if let Some(own) = [button, fields.last().copied(), fields.first().copied()][turn] {
+            own.scroll_to_me();
+        }
+        window.run();
+        settle(window);
+    }
+}
+
+/// Un clic sur le nom de ce port, dans la liste, là où il est.
+pub(crate) fn press_row(window: &mut Window, name: &str) {
     let row = row(window, name);
     press_at(window, row.left_top() + vec2(30.0, 14.0));
 }
@@ -128,7 +148,7 @@ fn has_button(window: &Window, name: &str) -> bool {
 }
 
 /// Un équipement seul, avec ce nombre de ports.
-fn large(window: &mut Window, count: usize) {
+pub(crate) fn large(window: &mut Window, count: usize) {
     let core = device(window, "SW-Core");
     let mut own = core.clone();
     own.interfaces = (0..count)
@@ -147,7 +167,7 @@ fn large(window: &mut Window, count: usize) {
 /// Fait défiler la liste jusqu'à ce que cette ligne soit entière sous les yeux. Seules celles que l'on voit se dessinent.
 #[track_caller]
 pub(crate) fn bring(window: &mut Window, name: &str) {
-    for _ in 0..400 {
+    for turn in 0..400 {
         let drawer = area(window, DRAWER);
         let seen = drawer.with_min_y(drawer.top() + 95.0);
         let is_seen = |window: &Window| {
@@ -162,6 +182,11 @@ pub(crate) fn bring(window: &mut Window, name: &str) {
             if is_seen(window) {
                 return;
             }
+        }
+        if turn == 0 {
+            // Elle est peut-être plus haut.
+            to_top(window);
+            continue;
         }
         window.event(Event::PointerMoved(pos2(
             drawer.left() + 60.0,
@@ -205,7 +230,7 @@ fn back(window: &Window) -> Document {
 }
 
 /// Le schéma, avec cet agrégat de SW-Core.
-fn bundle(window: &mut Window, name: &str, members: &[&str], vlans: Option<PortVlans>) {
+pub(crate) fn bundle(window: &mut Window, name: &str, members: &[&str], vlans: Option<PortVlans>) {
     let own = device(window, "SW-Core");
     let ports = members.iter().map(|name| port(window, name).id).collect();
     let mut one = Aggregate::new(ObjectId::new("po"), own.id, name, ports);
@@ -450,6 +475,10 @@ fn un_port_relie_ne_se_retire_pas_et_dit_pourquoi() {
     ] {
         unfold(&mut window, name);
         let start = back(&window);
+        // Sous une façade qui reste, les réglages d'un port relié dépassent parfois.
+        window.get_by_role_and_label(Role::Button, REMOVE).scroll_to_me();
+        window.run();
+        settle(&mut window);
         let button = window.get_by_role_and_label(Role::Button, REMOVE);
         let node = button.accesskit_node();
         assert!(node.is_disabled(), "{name}");
@@ -618,10 +647,7 @@ fn une_saisie_se_garde_la_ou_elle_a_commence() {
         ("équipement", |window| click_on(window, "FW-1")),
         ("tiroir", |window| press(window, "Fermer les propriétés")),
         ("fermeture", ask_to_close),
-        ("port", |window| {
-            let place = row(window, "1/2").left_center() + vec2(50.0, 0.0);
-            press_at(window, place);
-        }),
+        ("port", |window| unfold(window, "1/2")),
         ("mode", |window| {
             let place = window.get_by_role_and_label(Role::RadioButton, "Hybride").rect();
             press_at(window, place.center());
@@ -1740,7 +1766,7 @@ fn tout_se_fait_au_clavier() {
 }
 
 /// SW-Core avec des ports de ces noms, dans une fenêtre de cette taille.
-fn with_ports(size: [f32; 2], names: &[String]) -> Window {
+pub(crate) fn with_ports(size: [f32; 2], names: &[String]) -> Window {
     let mut window = sized(size, Sample::Siege);
     give_ports(&mut window, names);
     window
@@ -1759,7 +1785,7 @@ fn give_ports(window: &mut Window, names: &[String]) {
 }
 
 /// « 1/0/1 » à « 1/0/48 ».
-fn series(start: &str, numbers: std::ops::RangeInclusive<usize>) -> Vec<String> {
+pub(crate) fn series(start: &str, numbers: std::ops::RangeInclusive<usize>) -> Vec<String> {
     numbers.map(|number| format!("{start}{number}")).collect()
 }
 
