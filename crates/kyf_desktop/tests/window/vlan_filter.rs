@@ -431,6 +431,7 @@ fn name_30(window: &mut Window) {
     settle(window);
 }
 
+#[cfg(windows)]
 mod images {
     use super::*;
     use std::path::PathBuf;
