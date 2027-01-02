@@ -91,11 +91,20 @@ impl Addressing {
             }
             // À personne, mais écrites quelque part : elles ne se taisent pas.
             for (doubt, one) in own.content.doubts.iter().enumerate() {
+                // « 10.0.10.128/26 » peut être toute dans la suite, sans aucun de ses bouts.
+                let is_around = match &asked {
+                    Asked::Subnet(subnet) => {
+                        let (first, last) = subnet.ends();
+                        super::key(one.first) <= first && last <= super::key(one.last)
+                    }
+                    _ => false,
+                };
                 let is_said = |place: Mentioned| matches!(place, Mentioned::Device(rank) if names[rank]);
                 if is_whole {
                     whole.push(Line::Doubt { range, doubt });
                 } else if !is_alone
                     && (is_said(one.place)
+                        || is_around
                         || [one.first, one.last].map(|own| asked.is_address(own)) != [false; 2])
                 {
                     found.push(Line::Doubt { range, doubt });

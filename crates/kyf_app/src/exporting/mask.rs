@@ -28,8 +28,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::ops::Range;
 pub(crate) use veil::without_addresses;
-pub(crate) use written::addresses_in;
-use written::{Plain, Starts, address_at, folded, four_at, humps, is_private, like_addresses};
+use written::{Plain, Starts, address_at, humps, is_private, like_addresses};
+// L'adressage lit les mêmes écritures, mais à sa façon : voir `addressing::spans`.
+pub(crate) use written::{after_dot, byte_at, folded, four_at, joined_at, six_at};
 
 mod broken;
 mod cards;
