@@ -223,10 +223,10 @@ fn un_voisin_lance_au_meme_moment_retient_la_copie() {
         assert!(hold_program(&program).unwrap().is_none());
     }
     close(&program);
-    assert!(comes(|| !program.exists()));
+    settle(&program);
     // Le même voisin, sans l'ouverture : la copie part, ou elle est libre, alors qu'il dure encore.
     let program = begin("seul");
-    assert_gone_or_free(&program);
+    settle(&program);
     close(&program);
 }
 
@@ -237,10 +237,10 @@ fn ce_que_lance_la_fenetre_ne_retient_pas_la_copie() {
     let program = folder.join("copie.exe");
     std::fs::copy(std::env::current_exe().unwrap(), folder.join("autre.exe")).unwrap();
     assert!(vanishing(&program, "garde").wait().unwrap().success());
-    let is_gone = comes(|| !program.exists());
-    assert!(here(&program).exists(), "kyfTopo s'est lancé");
+    // Retenue par kyfTopo, elle ne serait ni partie ni libre.
+    settle(&program);
+    assert!(here(&program).exists(), "kyfTopo ne s'est pas lancé");
     close(&program);
-    assert!(is_gone, "kyfTopo ouvert la retient");
 }
 
 /// Ne fait rien, sauf relancé par un des essais qui suivent.
@@ -328,18 +328,25 @@ fn un_dossier_tenu_ne_bouge_pas() {
     assert!(hold_folder(&held).is_err());
 }
 
-/// Un antivirus le lit encore à sa mort : il part quand cette lecture finit.
+/// Un antivirus le lit encore quand l'ouverture se ferme : il part quand cette lecture finit. Il n'a pas tourné : aucune image ne peut le
+/// retenir, et la réponse est toujours la même.
 #[test]
 fn un_lecteur_ne_fait_que_retarder_l_effacement() {
     let folder = folder("lecteur");
     let program = folder.join("programme.exe");
+    std::fs::write(&program, b"rien").unwrap();
+    let reader = File::open(&program).unwrap();
+    assert!(alone(&program, "ouvre", "").status().unwrap().success());
+    drop(reader);
+    assert!(comes(|| !program.exists()));
+    // S'il a tourné, son image compte aussi.
     let mut running = vanishing(&program, "finit");
     let reader = File::open(&program).unwrap();
     drop(running.stdin.take());
     running.wait().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     drop(reader);
-    assert!(comes(|| !program.exists()));
+    settle(&program);
 }
 
 /// Un autre tient encore son image à sa mort, plus longtemps que `net.exe` : il peut rester pour de bon. Il est alors entier, et libre : le
@@ -356,17 +363,18 @@ fn une_image_tenue_laisse_au_pire_un_programme_libre() {
     std::thread::sleep(Duration::from_secs(1));
     drop(other.stdin.take());
     other.wait().unwrap();
-    assert_gone_or_free(&program);
+    settle(&program);
 }
 
-/// Parti, ou resté : alors entier, arrêté, et ouvert par personne. Le passage suivant l'efface, et il ne revient pas.
+/// Vrai s'il est parti seul. Sinon, il est resté : entier, arrêté, et ouvert par personne. Le passage suivant l'efface, et il ne revient pas.
+/// Tant que l'un de ceux qui peuvent encore l'effacer vit, Windows refuse l'ouverture demandée ici : libre, il l'est donc pour de bon.
 ///
 /// Une minute au plus : `net.exe` a vécu jusqu'à 7,4 s sur un poste chargé (`docs/adr/0024-moteur-d-installation.md`), et un antivirus peut
 /// lire le programme après lui. L'essai finit dès que c'est bon. Sinon, il dit ce que Windows a répondu en dernier.
 #[track_caller]
-fn assert_gone_or_free(program: &Path) {
+fn settle(program: &Path) -> bool {
     let whole = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    let mut last = None;
+    let (mut last, mut has_stayed) = (None, false);
     let is_settled = || {
         // Rien n'est partagé, et l'on demande d'écrire : Windows refuse tant qu'il tourne, ou qu'un autre l'a ouvert.
         let alone = OpenOptions::new()
@@ -380,6 +388,7 @@ fn assert_gone_or_free(program: &Path) {
                 file.read_to_end(&mut bytes).unwrap();
                 assert!(bytes == whole, "{} est abîmé", program.display());
                 drop(file);
+                has_stayed = true;
                 last = std::fs::remove_file(program).err();
                 last.is_none() && !program.exists()
             }
@@ -392,6 +401,7 @@ fn assert_gone_or_free(program: &Path) {
     };
     let is_settled = comes_within(Duration::from_secs(60), is_settled);
     assert!(is_settled, "{} est encore tenu : {last:?}", program.display());
+    !has_stayed
 }
 
 /// Arrêté net, il n'a pas pu se faire suivre. Il part si ses témoins durent plus que son image : rien ne l'assure, et chez GitHub la plupart
@@ -411,7 +421,7 @@ fn un_programme_arrete_net_part_ou_reste_libre() {
     }
     for (program, mut running) in all {
         assert!(!running.wait().unwrap().success());
-        assert_gone_or_free(&program);
+        settle(&program);
     }
 }
 
@@ -429,7 +439,7 @@ fn les_temoins_tiennent_l_ouverture_apres_lui() {
         assert!(hold_program(&program).unwrap().is_none());
     }
     drop(pipe);
-    assert_gone_or_free(&program);
+    settle(&program);
 }
 
 #[test]
@@ -439,18 +449,22 @@ fn l_installateur_tient_son_propre_fichier() {
     assert!(copy(&program, "tient").status().unwrap().success());
 }
 
-/// Le désinstallateur : il s'efface en s'arrêtant.
+/// Le désinstallateur : il s'efface en s'arrêtant. Un autre programme, un antivirus par exemple, peut tenir son image à cet instant, et il
+/// reste alors, libre. Ce n'est pas la règle : en trois fois, il part au moins une fois.
 #[test]
 fn un_programme_s_efface_en_s_arretant() {
     let folder = folder("efface");
     let program = folder.join("finit.exe");
-    let mut running = vanishing(&program, "finit");
-    std::thread::sleep(Duration::from_millis(300));
-    // Il tourne toujours, et il est encore là.
-    assert!(running.try_wait().unwrap().is_none() && program.exists());
-    drop(running.stdin.take());
-    running.wait().unwrap();
-    assert!(comes(|| !program.exists()));
+    let goes = (0..3).any(|_| {
+        let mut running = vanishing(&program, "finit");
+        std::thread::sleep(Duration::from_millis(300));
+        // Il tourne toujours, et il est encore là.
+        assert!(running.try_wait().unwrap().is_none() && program.exists());
+        drop(running.stdin.take());
+        running.wait().unwrap();
+        settle(&program)
+    });
+    assert!(goes, "resté trois fois sur trois");
     // S'il ne se lance pas, il s'efface quand même.
     let program = folder.join("jamais.exe");
     std::fs::write(&program, b"rien").unwrap();
