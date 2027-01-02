@@ -267,6 +267,10 @@ pub enum Action {
     Settings,
     /// Montrer le plan seul, en plein écran. À la fenêtre.
     Present,
+    /// Montrer le voisinage de l'équipement choisi, ou revenir à toute la page : la fenêtre s'en charge.
+    Neighbours,
+    /// Ouvrir ou fermer la légende : la fenêtre s'en charge.
+    Legend,
 }
 
 impl Action {
@@ -653,6 +657,20 @@ pub const ALL: &[Shortcut] = &[
         chords: &[sign('p')],
         name: "Présenter",
         tip: "Présenter (P)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Neighbours,
+        chords: &[sign('n')],
+        name: "Voisinage",
+        tip: "Voisinage (N)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Legend,
+        chords: &[sign('l')],
+        name: "Légende",
+        tip: "Légende (L)",
         repeats: false,
     },
     Shortcut {

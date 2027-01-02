@@ -73,6 +73,8 @@ Plusieurs équipements choisis se règlent ensemble.
 
 **Suivre un VLAN.** La liste « Physique », en haut à droite, contient les VLAN du schéma. Le plan pâlit là où celui que vous choisissez ne passe pas.
 
+**Voisinage** (`N`). Choisissez un équipement, puis « Voisinage », en bas. Le plan ne montre plus que lui et ceux qu'un câble relie directement à lui sur cette page. Rien ne bouge. « + 4 » à côté d'un voisin compte ses câbles cachés : un clic passe à son voisinage. `N` de nouveau rend la page, au même endroit. Aller à un équipement caché, par la recherche ou la Revue, la rend aussi. Tout se modifie pendant ce temps, et ce que vous ajoutez reste visible. Retirer un voisin retire aussi ses câbles cachés : le message le dit. Une zone se voit, mais ne se choisit pas. Images, PDF et « Présenter » gardent la page entière.
+
 **Ce que le plan écrit.** L'œil de la barre du bas (« Affichage ») montre « Noms », « Adresses et VLAN » ou « Tout », change la forme des câbles, montre ou cache les relations, et ouvre la légende. Les ports s'écrivent à partir de 150 %.
 
 ## Adressage
@@ -129,6 +131,8 @@ Une zone suit ses équipements. Si elle devait en couvrir d'autres, elle reste e
 - un équipement dont la panne coupe plusieurs parties du réseau.
 
 « Ignorer » met de côté un point accepté, et « Rétablir » le ramène. Il revient seul si ce qu'il signale change.
+
+Le nombre à côté de « Revue » compte les points de tout le schéma, sans ceux que vous ignorez. Il suit vos changements après une seconde. Au-delà de 99, « 99+ » : la bulle donne le vrai nombre.
 
 **Pour les pannes**, le plan doit contenir l'équipement « Internet », relié au reste. kyfTopo cherche alors les points uniques de panne d'après les câbles de la page affichée. Il ne simule pas une panne, et ne connaît ni spanning tree, ni bascule, ni routage.
 
@@ -237,6 +241,7 @@ La liste complète se cherche dans « Paramètres », « Raccourcis ».
 | `+` · `-` · `Ctrl+0` · `Ctrl+1` | zoom avant · arrière · 100 % · tout voir |
 | `Ctrl+Page préc.` · `Ctrl+Page suiv.` | page précédente · suivante |
 | `P` | présenter |
+| `N` · `L` | voisinage de l'équipement choisi · légende |
 | `Ctrl+N` · `Ctrl+O` · `Ctrl+S` · `Ctrl+Maj+S` | nouveau · ouvrir · enregistrer · enregistrer sous |
 | `Ctrl+W` · `Ctrl+Maj+T` · `Ctrl+Tab` | fermer l'onglet · rouvrir le dernier · onglet suivant |
 | `Ctrl+,` | paramètres |

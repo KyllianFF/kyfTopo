@@ -104,6 +104,7 @@ impl App {
             self.turn_page(page, ui.ctx());
         }
         let session = self.open.session_mut();
+        session.uncover(&all);
         session.select_only(all.iter().cloned());
         self.pointed = session.selection().to_vec();
         let to = session.view_of(&all, bars.insets());

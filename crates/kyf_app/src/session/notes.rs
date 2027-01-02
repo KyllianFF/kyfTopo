@@ -104,6 +104,7 @@ impl Session {
             own.is_some_and(|own| place.contains(own.min) && place.contains(own.max))
         };
         let notes = self.sheet.notes().iter().filter(inside);
+        let notes = notes.filter(|note| !self.hides(note.id.as_str()));
         notes.map(|note| note.id.clone()).collect()
     }
 
@@ -135,6 +136,7 @@ impl Session {
             self.go_to_page(page);
         }
         if let Some(place) = self.note(id).and_then(|note| self.rect_of_note(note)) {
+            self.uncover([id]);
             self.look_closer(&place);
             self.select_only([id.clone()]);
         }
@@ -216,7 +218,7 @@ impl Session {
         };
         let (mut items, mut still) = (Vec::new(), vec![false; shown.len()]);
         for note in self.sheet.notes() {
-            if hidden == Some(&note.id) {
+            if hidden == Some(&note.id) || self.hides(note.id.as_str()) {
                 continue;
             }
             let rank = self.plan.notes.get(&note.id).copied();

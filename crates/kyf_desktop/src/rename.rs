@@ -5,7 +5,8 @@ use crate::widgets::{
     Button, Field, GAP, Glyph, HEIGHT, Look, announce, bound, catch_up, enter_field, panel_frame, strip,
 };
 use eframe::egui::{
-    self, Color32, Context, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    self, Color32, Context, Event, Id, Key, LayerId, Modifiers, Order, Pos2, Rect, Sense, Stroke, StrokeKind,
+    Ui,
     accesskit::Role,
     pos2,
     text::{CCursor, CCursorRange},
@@ -38,6 +39,8 @@ const AWAY: (f32, f32) = (20.0, 28.0);
 const REFUSAL: f32 = 5.0;
 /// Ce que dit le champ au lecteur d'écran.
 const NAME: &str = "Nom de l'équipement";
+/// La petite barre.
+const BAR: &str = "Équipement choisi";
 /// La bulle de « Connecter ».
 const CONNECT: &str = "Connecter : tirer un câble de cet équipement (C)";
 
@@ -451,6 +454,15 @@ impl Rename {
         at.and_then(placed)
     }
 
+    /// Ce que couvre la petite barre en ce moment.
+    pub fn bar_place(ctx: &Context) -> Option<Rect> {
+        let id = Id::unique(BAR);
+        ctx.memory(|memory| {
+            let is_seen = memory.areas().is_visible(&LayerId::new(Order::Middle, id));
+            memory.area_rect(id).filter(|_| is_seen)
+        })
+    }
+
     /// Pose la petite barre près de l'équipement choisi, s'il est seul. `free` : ce que les barres laissent du plan. Rend le nom à
     /// garder, et ce que demande le bouton cliqué.
     pub fn bar(
@@ -503,8 +515,8 @@ impl Rename {
             ..named
         });
         let mut asked = None;
-        egui::Area::new(Id::unique("Équipement choisi"))
-            .accessible_name("Équipement choisi")
+        egui::Area::new(Id::unique(BAR))
+            .accessible_name(BAR)
             .role(Role::Group)
             .fixed_pos(at)
             .fade_in(false)

@@ -16,7 +16,8 @@ use std::collections::HashSet;
 pub struct Placing {
     pub kind: &'static DeviceKind,
     /// Ce qui l'attire, pour cet état du document.
-    magnets: Option<(Version, Magnets)>,
+    /// Pour cet état de la page, et ce que l'on en voit.
+    magnets: Option<((Version, Option<Version>), Magnets)>,
     /// Ce qu'elle ne recouvre pas, pour cet état du document, ce plan et cette vue.
     taken: Option<((Version, Version, View), Taken)>,
     /// La dernière place voulue, ce qui se voyait, et la place trouvée : un pointeur immobile ne cherche pas.
@@ -101,9 +102,9 @@ impl Placing {
                 guides: [None, None],
             };
         }
-        let version = session.seen();
+        let version = (session.seen(), session.near_stamp());
         if self.magnets.as_ref().is_none_or(|(own, _)| *own != version) {
-            self.magnets = Some((version, Magnets::new(session.sheet(), &HashSet::new())));
+            self.magnets = Some((version, Magnets::new(session, &HashSet::new())));
         }
         let grid = Landing {
             at: grid(wanted),

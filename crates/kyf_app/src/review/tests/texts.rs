@@ -59,6 +59,14 @@ fn une_negociation_absente_n_est_qu_un_conseil() {
 
 #[test]
 fn les_points_se_comptent_et_se_lisent() {
+    let badges = [0, 1, 99, 100, 1_500].map(badge);
+    let wanted = [None, Some("1"), Some("99"), Some("99+"), Some("99+")];
+    assert_eq!(badges.each_ref().map(Option::as_deref), wanted);
+    assert_eq!(button(Some(3)), "Revue, 3 points à vérifier");
+    assert_eq!(tip(Some(120)), "Revue\u{a0}: 120 points à vérifier");
+    for points in [None, Some(0)] {
+        assert_eq!((button(points).as_str(), tip(points).as_str()), (NAME, TIP));
+    }
     assert_eq!(counted(1), "1 point à vérifier");
     assert_eq!(counted(1_500), "1\u{202f}500 points à vérifier");
     assert_eq!(place(0, 3), "1 sur 3");

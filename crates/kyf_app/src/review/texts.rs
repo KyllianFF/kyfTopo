@@ -38,6 +38,31 @@ pub fn counted(points: usize) -> String {
     format!("{} {what} à vérifier", count(points))
 }
 
+/// Le nombre de points, sur son bouton : « 3 », et « 99+ » au-delà. Aucun point, aucun nombre.
+pub fn badge(points: usize) -> Option<String> {
+    match points {
+        0 => None,
+        1..=99 => Some(points.to_string()),
+        _ => Some("99+".to_owned()),
+    }
+}
+
+/// La bulle de son bouton, avec le vrai nombre. `points` : `None` tant qu'il n'est pas connu.
+pub fn tip(points: Option<usize>) -> String {
+    match points {
+        Some(points) if points > 0 => format!("{NAME}\u{a0}: {}", counted(points)),
+        _ => TIP.to_owned(),
+    }
+}
+
+/// Ce qu'un lecteur d'écran dit de son bouton : « Revue, 3 points à vérifier ».
+pub fn button(points: Option<usize>) -> String {
+    match points {
+        Some(points) if points > 0 => format!("{NAME}, {}", counted(points)),
+        _ => NAME.to_owned(),
+    }
+}
+
 /// « 2 sur 3 », quand les points se montrent un par un. `rank` part de zéro.
 pub fn place(rank: usize, points: usize) -> String {
     format!("{} sur {}", count(rank + 1), count(points))

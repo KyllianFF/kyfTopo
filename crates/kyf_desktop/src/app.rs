@@ -5,6 +5,7 @@ mod areas;
 mod cable;
 mod files;
 mod home;
+mod neighbours;
 mod notes;
 mod pages;
 mod past;
@@ -36,6 +37,7 @@ use crate::insert::{Insert, Wanted};
 use crate::legend::Panel as Legend;
 use crate::menu::{Choice, Menu};
 use crate::meter::{Meter, Outcome, decimal};
+use crate::neighbours::Counts;
 use crate::notice::{Notices, Pressed};
 use crate::open::Open;
 use crate::pages::Pages;
@@ -195,6 +197,7 @@ pub struct App {
     legend: Legend,
     properties: Properties,
     review: Review,
+    near: Counts,
     vlans: Vlans,
     all_relations: AllRelations,
     /// Les pages dont on a déjà dit que toutes leurs relations ne se montrent pas.
@@ -348,6 +351,7 @@ impl App {
             legend: Legend::default(),
             properties: Properties::default(),
             review: Review::default(),
+            near: Counts::default(),
             vlans: Vlans::default(),
             all_relations: AllRelations::default(),
             told_many: Vec::new(),
@@ -693,7 +697,7 @@ impl App {
         self.insert.calm(ui.ctx());
         let taken = std::mem::take(&mut self.start.places);
         self.canvas.taken = taken;
-        self.canvas.numbers = self.review.places().to_vec();
+        self.canvas.numbers = [self.review.places(), self.near.places()].concat();
         let named = self.review.named();
         self.session_mut().always_name(&named);
         self.tools.show_only(self.is_pointed());
@@ -741,6 +745,7 @@ impl App {
         self.follow(ui, &whole, before);
         self.start_here(ui, &palette, &bars);
         self.mark_review(ui, &palette, &bars);
+        self.mark_near(ui, &palette, &bars);
         self.tell_many();
 
         // Avant les barres : Tab y mène juste après le plan.
@@ -815,6 +820,8 @@ impl App {
             asks.extend(band::show(ui, &palette, self.open.session(), band));
         }
         band::say(ui, self.open.session());
+        self.near.say(ui, self.open.shown(), self.open.session());
+
         if let Some(more) = self.files.title_bar.more(ui.ctx()).filter(|_| bars.is_tight()) {
             let opens = asks.iter().find_map(|ask| match ask {
                 Ask::Views(by_key) => Some(*by_key),
@@ -827,6 +834,9 @@ impl App {
         let beside = (self.drawer.width() + self.drawer.height() > 0.0).then_some(bars.right());
         self.legend.give_way(size.x, beside);
         self.legend.show(ui, &palette, self.open.session(), top, bottom);
+        let legend = Legend::place(ui).filter(|_| self.legend.is_on());
+        let covers = Rename::bar_place(ui.ctx()).into_iter().chain(legend);
+        self.near.clear_of(ui.ctx(), covers.collect());
         let loupe = self.files.title_bar.loupe();
         if let Some(id) = self.search.show(ui, &palette, loupe, self.open.session()) {
             // On va ailleurs : le menu ouvert ne sert plus, le câble reste en main.
@@ -1181,6 +1191,12 @@ impl App {
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
             Effect::Window(Action::Find) => self.find(ctx, ""),
             Effect::Window(Action::Present) => self.present(ctx),
+            Effect::Window(Action::Neighbours) => self.turn_near(ui, bars),
+            Effect::Window(Action::Legend) => {
+                let turns = !self.legend.is_on();
+                self.legend.turn(turns, ui.max_rect().width());
+                ctx.request_repaint();
+            }
             Effect::Window(Action::Measures) if self.asks() => {}
             Effect::Window(Action::Measures) => self.measures = !self.measures,
             Effect::Window(Action::Cancel) if asks => {}

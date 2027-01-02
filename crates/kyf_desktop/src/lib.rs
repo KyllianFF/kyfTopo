@@ -27,6 +27,7 @@ mod menu;
 pub mod meter;
 #[cfg(windows)]
 pub mod native;
+mod neighbours;
 mod notes;
 mod notice;
 mod open;

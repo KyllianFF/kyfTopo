@@ -338,6 +338,32 @@ fn un_clic_ouvre_la_plage_puis_va_a_l_equipement() {
     assert!(!has_drawer(&window));
 }
 
+/// Un équipement que cache un voisinage : y aller remontre toute la page.
+#[test]
+fn aller_a_un_equipement_cache_remontre_la_page() {
+    let mut window = sized([1280.0, 800.0], planche());
+    let floor = super::ports::id(&window, "SW-Etage1");
+    window.state_mut().session_mut().select(Some(floor));
+    super::typed(&window, "n");
+    settle(&mut window);
+    assert!(window.state().session().neighbours().is_some());
+    enter(&mut window);
+    assert!(window.state().session().neighbours().is_some());
+    for text in ["Téléphonie", "Tel-201"] {
+        let mut rows = window.query_all_by_role(Role::ListBoxOption);
+        let row = rows.find(|row| {
+            let label = row.accesskit_node().label().unwrap_or_default();
+            label.contains(text)
+        });
+        let place = row.unwrap().rect().center();
+        drop(rows);
+        click(&mut window, place, Modifiers::NONE);
+        settle(&mut window);
+    }
+    assert_eq!(names_chosen(&window), ["Tel-201"]);
+    assert!(window.state().session().neighbours().is_none());
+}
+
 /// Étroit : « ← » revient au tableau, la croix ferme, et « Toute la hauteur » se reprend.
 #[test]
 fn les_boutons_de_sa_tete() {

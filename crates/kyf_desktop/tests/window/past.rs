@@ -138,6 +138,28 @@ fn du_travail_a_l_ancienne_version_et_retour() {
     assert!(shows(&bench.window, "Avant un retour à une version"));
 }
 
+/// Une version se regarde en entier, même depuis un voisinage, que l'on retrouve ensuite.
+#[test]
+fn une_version_se_regarde_en_entier() {
+    let mut bench = Bench::with(builder(Theme::Light, [960.0, 640.0], 1.0), Sample::Empty);
+    worked(&mut bench);
+    let session = bench.window.state_mut().session_mut();
+    let core = session
+        .document()
+        .devices()
+        .iter()
+        .find(|own| own.name == "SW-Core");
+    session.select(core.map(|own| own.id.clone()));
+    session.turn_near(kyf_app::session::Insets::default()).unwrap();
+    bench.window.run();
+    open_history(&mut bench, 2);
+    look(&mut bench, 1);
+    assert!(bench.window.state().session().neighbours().is_none());
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.run();
+    assert!(bench.window.state().session().neighbours().is_some());
+}
+
 /// Regarder une version, puis « Maintenant » ou Échap : le schéma revient, avec son dernier travail et à sa place.
 #[test]
 fn regarder_puis_revenir_a_maintenant() {

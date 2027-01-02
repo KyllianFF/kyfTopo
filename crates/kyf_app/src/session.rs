@@ -10,6 +10,7 @@ mod clear;
 mod exits;
 mod follow;
 mod keyboard;
+mod neighbours;
 mod notes;
 mod onlooker;
 mod pages;
@@ -174,6 +175,8 @@ pub struct Session {
     following: Option<Arc<Passing>>,
     /// Ce que l'on voit des relations.
     related: relations::Shown,
+    /// Le voisinage que l'on regarde : voir [`Self::turn_near`]. Il ne s'enregistre pas.
+    near: Option<neighbours::Near>,
 }
 
 /// Ce que l'utilisateur a choisi de voir. La vue à une autre taille se calcule toujours de là, jamais d'une image à l'autre : revenir à
@@ -327,6 +330,7 @@ impl Session {
             frame: None,
             following,
             related: relations::Shown::default(),
+            near: None,
         }
     }
 
@@ -428,6 +432,7 @@ impl Session {
         });
         self.follow(other.followed());
         self.show_relations_like(other.asked_relations());
+        self.near_like(other);
     }
 
     /// Ce qui est à l'écran. Il peut avoir un peu de retard sur le document : voir [`Session::draft`].
@@ -537,10 +542,13 @@ impl Session {
     fn shows_all(&self, insets: Insets) -> bool {
         let area = self.between(insets);
         let devices = self.sheet.devices().iter();
+        let devices = devices.filter(|device| !self.hides(device.id.as_str()));
         let places = devices.map(|device| self.place_of_device(device));
-        let areas = self.sheet.areas().iter();
+        // Un voisinage ne cadre pas ses zones : voir [`Session::whole_place`].
+        let areas = self.sheet.areas().iter().filter(|_| self.near.is_none());
         let areas = areas.map(|area| self.place_of_area(area));
         let notes = self.sheet.notes().iter();
+        let notes = notes.filter(|note| !self.hides(note.id.as_str()));
         let notes = notes.filter_map(|note| self.place_of_note(note));
         let mut places = places.chain(areas).chain(notes).peekable();
         places.peek().is_some() && places.all(|place| area.contains(place.min) && area.contains(place.max))
@@ -561,6 +569,7 @@ impl Session {
         devices.is_empty()
             || devices
                 .iter()
+                .filter(|device| !self.hides(device.id.as_str()))
                 .any(|device| self.place_of_device(device).intersects(&area))
     }
 
@@ -609,7 +618,8 @@ impl Session {
         self.zoom_to(1.0, self.middle());
     }
 
-    /// « Tout voir » : montre tout le plan entre les barres, étiquettes comprises, sans dépasser 200 %. Tant que ni la vue ni le document
+    /// « Tout voir » : montre tout le plan entre les barres, étiquettes comprises, sans dépasser 200 %. D'un voisinage, ce que l'on en
+    /// voit, sans dépasser 150 %. Tant que ni la vue ni le document
     /// ne changent, [`Session::reframe`] le recadre avec la fenêtre. Après un changement du document, il ne le fait plus que si un
     /// équipement sortait de l'écran alors que tous s'y voyaient.
     pub fn fit(&mut self, insets: Insets) {
@@ -647,7 +657,7 @@ impl Session {
                 zoom,
                 origin: Point::default(),
             };
-            let place = self.scene().on_screen(&view)?;
+            let place = self.whole_place(&view)?;
             Some((width / place.width()).min(height / place.height()))
         };
         // Les textes ont une taille minimale, et certains apparaissent en s'approchant : on recule jusqu'à ce que tout
@@ -665,7 +675,10 @@ impl Session {
         }
         if over == fits {
             // Il tient à 100 % : on s'approche.
-            over = FIT_MOST;
+            over = match self.near {
+                Some(_) => neighbours::MOST,
+                None => FIT_MOST,
+            };
             if share(over).is_some_and(|share| share >= 1.0) {
                 fits = over;
             }
@@ -687,7 +700,7 @@ impl Session {
             zoom: self.view.zoom,
             origin: Point::default(),
         };
-        if let Some(place) = self.scene().on_screen(&view) {
+        if let Some(place) = self.whole_place(&view) {
             self.look_at(
                 view.to_plan(place.center()),
                 Point::new(self.across(insets), insets.top + height / 2.0),
@@ -766,7 +779,7 @@ impl Session {
             let labels = all.take_while(|(_, item)| matches!(item.shape, Shape::Label(_) | Shape::Exit(_)));
             let labels = labels.filter(|(rank, _)| !self.revealed.covered.contains(rank));
             labels.filter_map(move |(rank, item)| {
-                let target = self.plan.ties.owner(rank)?;
+                let target = self.plan.ties.owner(rank).filter(|own| !self.is_beyond(*own))?;
                 let device = match target {
                     Target::Device(device) => device,
                     Target::Exit(exit) => self.plan.ties.exit(exit)?.1,
@@ -1234,6 +1247,7 @@ impl Session {
         let Some(position) = self.sheet.device(id).map(|device| device.position) else {
             return;
         };
+        self.uncover([id]);
         let from = self.labels_of(id).map(|label| label.from).reduce(f64::min);
         let from = from.unwrap_or(kyf_scene::NAMES_FROM);
         if self.view.zoom < from {

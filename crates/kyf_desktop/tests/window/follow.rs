@@ -80,7 +80,7 @@ fn put(window: &mut Window, document: Document) {
 }
 
 /// Le siège, où le VLAN 30 s'arrête devant SW-Etage2.
-fn one_sided() -> Document {
+pub(crate) fn one_sided() -> Document {
     changed(|_, floor| floor.vlans = trunk(None, "10,99"))
 }
 
@@ -182,7 +182,7 @@ fn grouped(cut: &[usize]) -> Document {
 }
 
 /// Combien de triangles d'alerte le plan montre.
-fn triangles(window: &Window) -> usize {
+pub(crate) fn triangles(window: &Window) -> usize {
     let scene = Palette::now(&window.ctx).scene;
     let [red, green, blue] = scene.color(kyf_scene::Token::Warning);
     let color = egui::Color32::from_rgb(red, green, blue);

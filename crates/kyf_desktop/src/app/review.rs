@@ -160,6 +160,7 @@ impl App {
             self.turn_page(page, ui.ctx());
         }
         let session = self.open.session_mut();
+        session.uncover(links.iter().chain(&devices));
         // Les bouts d'un câble se montrent avec lui, sans être choisis : Suppr les supprimerait aussi.
         let chosen = if links.is_empty() { &devices } else { &links };
         session.select_only(chosen.iter().cloned());

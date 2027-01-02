@@ -9,7 +9,7 @@ mod area;
 mod connect;
 mod free;
 mod hand;
-mod magnet;
+pub(crate) mod magnet;
 mod note;
 mod place;
 mod relate;
@@ -1475,6 +1475,10 @@ impl Tools {
         if !session.allows(action) {
             return Err(Refused::ReadOnly);
         }
+        // Regarder autrement ne repose pas ce que l'on tient.
+        if matches!(action, Action::Neighbours | Action::Legend) {
+            return Ok(Effect::Window(action));
+        }
         if !matches!(action, Action::Copy | Action::PreviousPage | Action::NextPage) {
             self.swap = None;
         }
@@ -1504,7 +1508,7 @@ impl Tools {
             Action::SelectAll => session.select_all(),
             Action::Delete => {
                 let report = session.delete_selection()?;
-                let notice = texts::removed(&report, session.version());
+                let notice = session.with_unseen(texts::removed(&report, session.version()));
                 return Ok(notice.map_or(Effect::None, Effect::Say));
             }
             Action::PickSelect | Action::PickHand => {
@@ -1587,6 +1591,8 @@ impl Tools {
             | Action::Fit
             | Action::PreviousPage
             | Action::NextPage
+            | Action::Neighbours
+            | Action::Legend
             | Action::Measures
             | Action::Find
             | Action::Cancel
