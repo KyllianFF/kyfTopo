@@ -135,7 +135,12 @@ fn un_plan_dit_ce_qu_il_tait() {
         let lacks = self::made(alone, format).lacks.unwrap();
         assert_eq!(lacks.line, "sans ports, que le plan écrit dès 150\u{a0}%");
     }
-    let whole = Lacks::of(&wired(full()), Format::Pdf, (false, false)).unwrap();
+    let whole = Lacks::of(
+        &wired(full()),
+        &Wish::new(Format::Pdf, Hidden::default()),
+        (false, false),
+    )
+    .unwrap();
     assert_eq!(
         whole.line,
         "sans modes LACP, noms d'hôte, rôles ni 18 autres informations"
@@ -192,7 +197,13 @@ fn un_tableau_dit_ce_qu_il_laisse() {
     alone.interfaces.clear();
     let document = Document::new("Siège", vec![alone], Vec::new()).unwrap();
     assert_eq!(
-        Lacks::of(&document, Format::Csv, (false, false)).unwrap().line,
+        Lacks::of(
+            &document,
+            &Wish::new(Format::Csv, Hidden::default()),
+            (false, false)
+        )
+        .unwrap()
+        .line,
         "sans contacts"
     );
 }
@@ -221,10 +232,15 @@ fn les_notes_d_un_cable_manquent_et_se_disent() {
         links[0].details = noted(own);
         let document = Document::new("Siège", plain.devices().to_vec(), links).unwrap();
         for format in [Format::Svg, Format::Png, Format::Pdf] {
-            let lacks = Lacks::of(&document, format, (false, false)).unwrap();
+            let lacks = Lacks::of(&document, &Wish::new(format, Hidden::default()), (false, false)).unwrap();
             assert_eq!(lacks.whole, "sans détails des câbles");
         }
-        let lacks = Lacks::of(&document, Format::Csv, (false, false)).unwrap();
+        let lacks = Lacks::of(
+            &document,
+            &Wish::new(Format::Csv, Hidden::default()),
+            (false, false),
+        )
+        .unwrap();
         assert_eq!(lacks.whole, "sans câbles ni ports");
     }
 }

@@ -31,7 +31,7 @@ pub struct File {
     pub modeles: [(); 0],
     pub equipements: Vec<Device>,
     pub liens: Vec<Link>,
-    pub relations: [(); 0],
+    pub relations: Vec<Relation>,
     pub vlans: Vec<Vlan>,
     pub agregats: Vec<Aggregate>,
     pub groupes: Vec<Area>,
@@ -255,6 +255,19 @@ pub struct Link {
     pub route: Route,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ailleurs: Vec<Trace>,
+}
+
+#[derive(Serialize)]
+pub struct Relation {
+    pub id: String,
+    pub genre: &'static str,
+    pub de: String,
+    pub vers: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub nom: String,
+    pub statut: &'static str,
+    pub proprietes: Properties,
+    pub points: Vec<Place>,
 }
 
 /// Le tracé d'un câble sur une page.

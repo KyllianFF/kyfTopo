@@ -23,6 +23,7 @@ kyf_app = { path = "crates/kyf_app" }
 kyf_storage = { path = "crates/kyf_storage" }
 kyf_ui = { path = "crates/kyf_ui" }
 kyf_windows = { path = "crates/kyf_windows" }
+kyf_install = { path = "crates/kyf_install" }
 # Lire du JSON (schémas de kyfRev, catalogue, cargo metadata), avec une profondeur bornée.
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -50,6 +51,8 @@ wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 resvg = { version = "0.51", default-features = false }
 # Les fenêtres « Ouvrir » et « Enregistrer sous » de Windows. Sans ses fonctions, toutes pour Linux.
 rfd = { version = "0.18.0", default-features = false }
+# Savoir si un texte copié l'est vraiment : eframe ne le dit pas. Déjà amené par eframe, à la même version.
+arboard = { version = "3.7.0", default-features = false }
 
 # Windows. Les deux sont déjà amenés par eframe, aux mêmes versions.
 raw-window-handle = { version = "0.6.2", default-features = false }

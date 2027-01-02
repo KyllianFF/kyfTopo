@@ -1,15 +1,18 @@
 //! Le plan entier en image, tel qu'il se voit à 100 %.
 //!
 //! Le zoom décide de ce qui s'écrit et de sa place ; la densité, du nombre de pixels. Une image deux fois plus dense montre les mêmes
-//! étiquettes, plus nettes. Le PNG se dessine bande par bande : la mémoire ne dépend pas de sa hauteur, et l'on peut s'arrêter entre deux.
+//! étiquettes, plus nettes. Le PNG se dessine bande par bande : la mémoire ne dépend pas de sa hauteur, et l'on peut s'arrêter en chemin.
 
 use crate::svg::{self, Look};
 use crate::{MAX_PIXELS, RenderError};
 use kyf_scene::theme::Theme;
-use kyf_scene::{Point, Rect, Scene, Token, View};
+use kyf_scene::{Point, Rect, Scene, Shape, Token, View};
 use resvg::tiny_skia::{Color, Pixmap, Transform};
 use resvg::usvg::Tree;
 use std::num::NonZero;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::Duration;
 
 /// Le zoom de l'image : celui où le plan dit les noms, les adresses et les VLAN entiers.
 const ZOOM: f64 = 1.0;
@@ -19,6 +22,11 @@ pub(crate) const MARGIN: f64 = 24.0;
 const BAND: u32 = 256;
 /// Bandes dessinées à la fois, au plus.
 const THREADS: usize = 8;
+
+/// Cadres de zones dessinés d'un seul tenant, au plus : ils couvrent souvent toute l'image, et l'on ne s'arrête qu'entre deux morceaux.
+const FRAMES: usize = 200;
+/// Entre deux questions pendant que des bandes se dessinent.
+const ASKS: Duration = Duration::from_millis(20);
 
 /// Ce qu'il y a derrière le plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -112,7 +120,14 @@ impl<'a> Picture<'a> {
     /// # Errors
     /// [`RenderError::Stopped`] ; le reste serait un défaut du programme.
     pub fn ink(&self, stops: &dyn Fn() -> bool) -> Result<Ink, RenderError> {
-        self.cut(svg::LINES, stops)
+        let items = self.scene.items.iter();
+        let frames = items.filter(|item| matches!(item.shape, Shape::Area(_)));
+        let most = if frames.count() > FRAMES {
+            FRAMES
+        } else {
+            svg::LINES
+        };
+        self.cut(most, stops)
     }
 
     /// Pareil, lu en morceaux de tant de lignes.
@@ -159,8 +174,13 @@ impl Ink {
         (side(self.size.0), side(self.size.1))
     }
 
-    /// Une bande de l'image : `height` lignes de pixels à partir de `top`.
-    fn band(&self, size: (u32, u32), top: u32, height: u32) -> Result<Pixmap, RenderError> {
+    /// Une bande de l'image : `height` lignes de pixels à partir de `top`. `halts` est regardé entre deux morceaux.
+    fn band(
+        &self,
+        size: (u32, u32),
+        (top, height): (u32, u32),
+        halts: &AtomicBool,
+    ) -> Result<Pixmap, RenderError> {
         let mut pixels = Pixmap::new(size.0, height).ok_or(RenderError::Size)?;
         pixels.fill(self.ground);
         // Chaque côté a son échelle : l'arrondi au pixel ne laisse pas de bord vide.
@@ -168,6 +188,9 @@ impl Ink {
         let (across, down) = (scale(size.0, self.size.0), scale(size.1, self.size.1));
         let place = Transform::from_row(across as f32, 0.0, 0.0, down as f32, 0.0, -(top as f32));
         for tree in &self.trees {
+            if halts.load(Ordering::Relaxed) {
+                return Err(RenderError::Stopped);
+            }
             resvg::render(tree, place, &mut pixels.as_mut());
         }
         Ok(pixels)
@@ -185,20 +208,31 @@ impl Ink {
         }
         let threads = std::thread::available_parallelism().map_or(1, NonZero::get);
         let tops: Vec<u32> = (0..size.1).step_by(BAND as usize).collect();
+        let halts = AtomicBool::new(false);
         for tops in tops.chunks(threads.min(THREADS)) {
             if stops() {
                 return Err(RenderError::Stopped);
             }
-            let draw = |top: u32| self.band(size, top, BAND.min(size.1 - top));
+            let draw = |top: u32| self.band(size, (top, BAND.min(size.1 - top)), &halts);
             let done: Vec<Result<Pixmap, RenderError>> = std::thread::scope(|scope| {
+                // Personne n'y écrit : elle se ferme quand le dernier fil a fini.
+                let (busy, all_done) = channel::<()>();
                 let start = |top: &u32| {
-                    let top = *top;
-                    (
-                        top,
-                        std::thread::Builder::new().spawn_scoped(scope, move || draw(top)),
-                    )
+                    let (top, busy) = (*top, busy.clone());
+                    let draw = move || {
+                        let _busy = busy;
+                        draw(top)
+                    };
+                    (top, std::thread::Builder::new().spawn_scoped(scope, draw))
                 };
                 let all: Vec<_> = tops.iter().map(start).collect();
+                drop(busy);
+                while all_done.recv_timeout(ASKS) == Err(RecvTimeoutError::Timeout) {
+                    if stops() {
+                        halts.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
                 // Un fil qui ne part pas ou qui échoue : sa bande se dessine ici.
                 let bands = all.into_iter().map(|(top, thread)| {
                     let done = thread.ok().and_then(|thread| thread.join().ok());
@@ -206,6 +240,9 @@ impl Ink {
                 });
                 bands.collect()
             });
+            if halts.load(Ordering::Relaxed) {
+                return Err(RenderError::Stopped);
+            }
             for band in done {
                 give(band?)?;
             }
@@ -213,7 +250,7 @@ impl Ink {
         Ok(())
     }
 
-    /// Le PNG à cette densité. `stops` est demandé entre deux bandes : vrai arrête tout. Le fichier n'a que ses pixels : ni texte, ni date.
+    /// Le PNG à cette densité. `stops` est demandé pendant le dessin : vrai arrête tout. Le fichier n'a que ses pixels : ni texte, ni date.
     ///
     /// # Errors
     /// [`RenderError::Size`] au-delà de [`MAX_PIXELS`], avant de réserver la mémoire ; [`RenderError::Stopped`] ; le reste serait un défaut

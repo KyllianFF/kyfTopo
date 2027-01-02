@@ -498,7 +498,7 @@ pub const NOTES: [NoteKind; 11] = [
     NoteKind::Arrow,
     NoteKind::Image,
 ];
-pub const RELATIONS: [RelationKind; 13] = [
+pub const RELATIONS: [RelationKind; 15] = [
     RelationKind::Dependency,
     RelationKind::Hosting,
     RelationKind::Cluster,
@@ -512,6 +512,8 @@ pub const RELATIONS: [RelationKind; 13] = [
     RelationKind::DataFlow,
     RelationKind::Management,
     RelationKind::Authentication,
+    RelationKind::Backup,
+    RelationKind::Monitoring,
 ];
 
 const STATES: [Status; 4] = [Status::Active, Status::Planned, Status::Maintenance, Status::Down];

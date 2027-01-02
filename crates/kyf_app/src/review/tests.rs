@@ -7,7 +7,8 @@ mod vlan;
 use super::*;
 use crate::samples::{Template, bundles, generated, siege, template};
 use kyf_model::{
-    Interface, Link, Medium, Patch, PortMode, PortNature, PortVlans, Position, VlanId, VlanList,
+    Interface, Link, Medium, Patch, PortMode, PortNature, PortVlans, Position, Relation, RelationKind,
+    VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::time::Instant;

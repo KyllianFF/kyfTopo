@@ -39,8 +39,6 @@ pub const CANCEL: &str = "Annuler";
 pub const REVEAL: &str = "Ouvrir le dossier";
 /// Devant les fonds d'une image.
 pub const BACKDROP: &str = "Fond";
-/// Ce qu'une image portera plus tard.
-pub const LATER: [&str; 2] = ["Cartouche", "Légende"];
 /// Pendant qu'une grande image se dessine.
 pub const PREPARING: &str = "Préparation…";
 /// Pendant l'écriture.
@@ -100,7 +98,11 @@ pub const FORMATS: [(&str, &str, Format); 8] = [
         "Une page par feuille. À imprimer, à archiver.",
         Format::Pdf,
     ),
-    ("Tableau (.csv)", "Les équipements, pour un tableur.", Format::Csv),
+    (
+        "Tableau (.csv)",
+        "Les équipements ou l'adressage, pour un tableur.",
+        Format::Csv,
+    ),
 ];
 
 /// Ce que dit un format dans une colonne étroite, s'il y a plus court.
@@ -335,6 +337,7 @@ pub(super) fn stays_printed([has_pages, has_title, has_author]: [bool; 3], told:
         (has(Place::PortName), "de ports"),
         (has(Place::AggregateName), "d'agrégats"),
         (has(Place::VlanName), "de VLAN"),
+        (has(Place::AreaName), "de zones"),
     ];
     let names: Vec<&str> = names.iter().filter(|(is, _)| *is).map(|(_, own)| *own).collect();
     let named = format!("les noms {}", listed(&names, true));
@@ -343,6 +346,7 @@ pub(super) fn stays_printed([has_pages, has_title, has_author]: [bool; 3], told:
         (has_title, "le titre"),
         (has_author, "l'auteur"),
         (!names.is_empty(), &*named),
+        (has(Place::NoteText), "les textes des notes"),
         (told.has_numbers, "les numéros de VLAN"),
     ];
     let all: Vec<&str> = all.iter().filter(|(is, _)| *is).map(|(_, own)| *own).collect();
@@ -443,7 +447,7 @@ pub(super) fn newer_negotiations(number: usize) -> Option<String> {
 }
 
 /// Ce qu'il faut savoir d'une image. `pixels` : la taille d'un PNG, et vrai si elle a été réduite. `waiting` : les étiquettes qui n'ont pas
-/// trouvé leur place. `cut` : les noms d'équipements coupés, que rien n'y montre en entier : une image n'a pas de survol.
+/// trouvé leur place. `cut` : les noms coupés, d'équipements et de zones, que rien n'y montre en entier : une image n'a pas de survol.
 pub(super) fn pictured(
     pixels: Option<((u32, u32), bool)>,
     is_readable: bool,
@@ -682,6 +686,7 @@ fn listed(all: &[impl AsRef<str>], has_and: bool) -> String {
 pub fn unmade(why: &Unmade) -> String {
     let code = match why {
         Unmade::TooLarge(format, pages) => return too_large(*format, *pages),
+        Unmade::TooManyRelations(format, number) => return too_many(*format, *number),
         Unmade::Write(error) => error.code(),
         Unmade::KyfRev(why) => return super::back::refused(why),
         Unmade::Format(error) => error.code(),
@@ -695,13 +700,31 @@ pub fn unmade(why: &Unmade) -> String {
     format!("Ce schéma ne peut pas s'exporter dans ce format ({code}). Il n'a pas changé.")
 }
 
-/// Un dessin trop gros : pourquoi, et quoi faire. `pages` : combien il en aurait.
-fn too_large(format: Format, pages: usize) -> String {
-    let name = if format == Format::Visio {
+/// Le bouton qui refait un dessin sans ses relations, puis celui qui montre celles que l'écran cache.
+pub const WITHOUT_RELATIONS: &str = "Exporter sans elles";
+/// Voir [`WITHOUT_RELATIONS`].
+pub const WITH_RELATIONS: &str = "Les montrer";
+
+/// Un dessin que ses relations rendent trop gros : pourquoi, et quoi faire.
+fn too_many(format: Format, number: usize) -> String {
+    format!(
+        "{} rendent ce dessin trop gros pour {}. Exportez-le sans elles, ou choisissez un autre format.",
+        crate::relations::counted(number),
+        program(format)
+    )
+}
+
+fn program(format: Format) -> &'static str {
+    if format == Format::Visio {
         "Visio"
     } else {
         "draw.io"
-    };
+    }
+}
+
+/// Un dessin trop gros : pourquoi, et quoi faire. `pages` : combien il en aurait.
+fn too_large(format: Format, pages: usize) -> String {
+    let name = program(format);
     if pages > 1 {
         return format!(
             "Ces {} pages sont trop grosses pour un seul fichier {name}. Décochez-en une partie, exportez, puis exportez les autres dans un \

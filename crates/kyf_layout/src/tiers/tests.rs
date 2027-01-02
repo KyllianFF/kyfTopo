@@ -66,7 +66,7 @@ fn ranged(document: &Document, chosen: &[ObjectId]) -> Document {
         &AtomicBool::new(false),
     )
     .unwrap();
-    with(document, places)
+    with(document, places.devices)
 }
 
 fn straight(document: &Document, chosen: &[ObjectId]) -> Document {
@@ -79,7 +79,8 @@ fn straight(document: &Document, chosen: &[ObjectId]) -> Document {
             Along::Both,
             &AtomicBool::new(false),
         )
-        .unwrap(),
+        .unwrap()
+        .devices,
     )
 }
 

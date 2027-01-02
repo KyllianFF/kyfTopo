@@ -41,6 +41,8 @@ pub const SEE: &str = "Voir";
 pub const SEE_ALL: &str = "Les voir sur le plan";
 /// Quitter le plan.
 pub const GO_BACK: &str = "Revenir au compte rendu";
+/// Le plan que l'on regarde, pour un lecteur d'écran.
+pub const PLAN: &str = "Plan importé";
 /// D'un objet à l'autre.
 pub const AROUND: [&str; 2] = ["Précédent", "Suivant"];
 /// Le bouton qui coche toutes les pages.
@@ -192,7 +194,11 @@ pub fn holds(page: &Page) -> String {
         let devices = many(taken.devices, "équipement", "équipements");
         vec![devices, many(taken.links, "câble", "câbles")]
     };
-    for (number, one, several) in [(taken.areas, "zone", "zones"), (taken.notes, "texte", "textes")] {
+    for (number, one, several) in [
+        (taken.relations, "relation", "relations"),
+        (taken.areas, "zone", "zones"),
+        (taken.notes, "texte", "textes"),
+    ] {
         if number > 0 {
             parts.push(many(number, one, several));
         }
@@ -212,6 +218,7 @@ pub fn taken(draft: &Draft) -> String {
     let all = [
         (taken.devices, "équipement", "équipements"),
         (taken.links, "câble", "câbles"),
+        (taken.relations, "relation", "relations"),
         (taken.areas, "zone", "zones"),
         (taken.notes, "texte", "textes"),
         (taken.addresses, "adresse", "adresses"),
@@ -301,11 +308,12 @@ pub(super) const APPROXIMATED: [Reason; 24] = [
     Reason::TwinVlan,
     Reason::UnusedVlan,
 ];
-pub(super) const LEFT_OUT: [Reason; 41] = [
+pub(super) const LEFT_OUT: [Reason; 43] = [
     Reason::UnreadPage,
     Reason::LooseCable,
     Reason::CableToDrawing,
     Reason::CableToOtherPage,
+    Reason::RelationToOtherPage,
     Reason::VlanOfOtherPage,
     Reason::LoopCable,
     Reason::Relation,
@@ -325,6 +333,7 @@ pub(super) const LEFT_OUT: [Reason; 41] = [
     Reason::Details(Detailed::Aggregates),
     Reason::Details(Detailed::Areas),
     Reason::Details(Detailed::Notes),
+    Reason::Details(Detailed::Relations),
     Reason::Details(Detailed::Pages),
     Reason::Details(Detailed::Schema),
     Reason::HardwareModel,
@@ -472,6 +481,10 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
             "câble d'un équipement gardé, sur une page non cochée",
             "câbles d'équipements gardés, sur une page non cochée",
         ),
+        Reason::RelationToOtherPage => (
+            "relation d'un équipement gardé, sur une page non cochée",
+            "relations d'équipements gardés, sur une page non cochée",
+        ),
         Reason::VlanOfOtherPage => (
             "VLAN qui ne sert qu'à une page non cochée",
             "VLAN qui ne servent qu'à des pages non cochées",
@@ -528,6 +541,7 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
                 Detailed::Aggregates => many(number, "agrégat", "agrégats"),
                 Detailed::Areas => many(number, "zone", "zones"),
                 Detailed::Notes => many(number, "texte", "textes"),
+                Detailed::Relations => many(number, "relation", "relations"),
                 Detailed::Pages => many(number, "page", "pages"),
                 Detailed::Schema => "le schéma".to_owned(),
             };
@@ -549,8 +563,8 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
             "câbles qui partent et reviennent au même équipement",
         ),
         Reason::Relation => (
-            "relation de kyfRev, qui n'est pas un câble",
-            "relations de kyfRev, qui ne sont pas des câbles",
+            "relation qui n'a pas pu être reprise",
+            "relations qui n'ont pas pu être reprises",
         ),
         Reason::CableText => (
             "texte de câble au sens incertain",

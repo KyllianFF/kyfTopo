@@ -1,7 +1,7 @@
 //! La règle : une adresse qui apparaît quelque part, même mal écrite, n'est jamais dite libre.
 
 use super::*;
-use kyf_model::{Area, Extent, LinkDetails, Note, NoteKind};
+use kyf_model::{Area, Extent, LinkDetails, Note, NoteKind, Relation, RelationKind};
 
 fn office() -> Vec<Vlan> {
     vec![vlan(10, "Bureaux", &["10.0.10.0/24"])]
@@ -207,12 +207,17 @@ fn une_adresse_ecrite_ailleurs_est_a_verifier() {
     area.name = text();
     let written = format!("Réservé :\n{}", text());
     let note = Note::new(id("n"), NoteKind::default(), written, Position::default());
+    let relation = Relation {
+        name: text(),
+        ..Relation::new(id("r"), RelationKind::Dependency, id("A"), id("B"))
+    };
     let base = || (*plain).clone();
     let wired = Document::new("Essai", plain.devices().to_vec(), links).unwrap();
     let all = [
         wired.with_vlans(office()).unwrap(),
         base().with_areas(vec![area]).unwrap(),
         base().with_notes(vec![note]).unwrap(),
+        base().with_relations(vec![relation]).unwrap(),
         base()
             .with_vlans(vec![vlan(10, "LAN 10.0.10.1", &["10.0.10.0/24"])])
             .unwrap(),

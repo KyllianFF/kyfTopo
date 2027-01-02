@@ -4,6 +4,7 @@
 //! rendu des noms à compter.
 
 mod add;
+mod areas;
 mod arrange;
 mod attach;
 mod bundle;
@@ -14,17 +15,20 @@ mod device;
 mod history;
 mod ids;
 mod ignore;
+mod notes;
 mod pages;
 mod paste;
 mod place;
 mod port;
 mod ports;
+mod relation;
 mod rename;
 mod setting;
 mod shift;
 mod view;
 mod voice;
 
+pub use areas::{AreaCommand, AreaSetting, SMALLEST_AREA, held, inside, middle, surface};
 pub use arrange::{Arrange, side};
 pub use attach::{Junction, junction};
 pub use bundle::{
@@ -35,6 +39,7 @@ pub use connect::{Plug, PlugPort, free_name};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use kyf_model::Counted;
+pub use notes::{NOTE_WIDTHS, NoteCommand, is_written};
 pub use pages::{PageCommand, Paged, page_name, plan_on};
 pub use paste::{Clip, Unique};
 pub use port::{port_use, vlan_owner};
@@ -42,12 +47,14 @@ pub use ports::{
     PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, port_of, ports,
     reconnect_ports,
 };
+pub use relation::{Related, relation_refusal};
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Color, Criticality, Device, DeviceSize, Document, Ignored, LabelSettings, Lacp, MAX_IGNORED,
-    MAX_MEMBERS, MAX_NAME, MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode,
-    Position, Speed, Status, VlanId, VlanList,
+    CableShape, Color, Criticality, Device, DeviceSize, Document, Extent, Ignored, LabelSettings, Lacp,
+    MAX_AREA_NAME, MAX_IGNORED, MAX_MEMBERS, MAX_NAME, MAX_NOTE, MAX_PAGE_NAME, MAX_RELATION_NAME,
+    MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode, Position, RelationKind, Speed, Status,
+    VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -56,15 +63,15 @@ use std::sync::Arc;
 /// Ce qui est voulu. Une sélection se donne telle quelle, câbles compris, dans n'importe quel ordre.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    /// Décale des équipements, avec le tracé des câbles dont les deux bouts bougent. Un câble choisi seul ne bouge pas, un
-    /// équipement verrouillé non plus.
+    /// Décale des équipements, des zones et des notes, avec le tracé des câbles dont les deux bouts bougent. Un câble choisi seul ne bouge
+    /// pas, ce qui est verrouillé non plus. Une zone n'emporte pas d'elle-même ce qu'elle contient : voir [`inside`].
     Move {
         /// Les objets choisis.
         objects: Vec<ObjectId>,
         /// Le décalage voulu. Au bord du plan, le groupe s'arrête d'un bloc : voir [`reach`].
         by: Position,
     },
-    /// Aligne des équipements, ou les espace également. Un verrouillé ne bouge jamais, et rien ne se pose sur un autre : sinon, rien ne
+    /// Aligne des équipements, ou les espace également ; sans équipement choisi, des zones et leur contenu. Un verrouillé ne bouge jamais, et rien ne se pose sur un autre : sinon, rien ne
     /// change. Un câble plié à la main suit si ses deux bouts bougent d'autant.
     Arrange {
         /// Les objets choisis. Les câbles ne comptent pas.
@@ -74,16 +81,21 @@ pub enum Command {
     },
     /// Pose des équipements à des places déjà calculées, sur une seule page : rien ne bouge ailleurs. Un verrouillé reste où il est, et une
     /// zone suit ce qu'elle contient. Un câble plié à la main suit si ses deux bouts bougent d'autant ; sinon il se retrace, et le compte
-    /// rendu le compte.
+    /// rendu le compte. Une note ne bouge que si on le dit ici.
     Place {
         /// La page ; `None` : la première.
         page: Option<ObjectId>,
         /// La nouvelle place de chacun. Hors du plan, elle est ramenée au bord.
         places: Vec<(ObjectId, Position)>,
+        /// Le milieu et les côtés de zones de cette page, déjà calculés. Une verrouillée reste ; les autres suivent ce qu'elles contiennent.
+        areas: Vec<(ObjectId, Position, Extent)>,
+        /// De combien bougent des notes de cette page, déjà calculé. Celles qui n'y sont pas restent.
+        notes: Vec<(ObjectId, Position)>,
         /// La forme des câbles du plan, changée du même pas ; `None` : elle reste.
         shape: Option<CableShape>,
     },
-    /// Retire des équipements, avec leurs câbles et leurs agrégats, et des câbles. Un équipement verrouillé reste.
+    /// Retire des équipements, avec leurs câbles, leurs agrégats et leurs relations ; des câbles, des relations, des zones et des notes. Ce
+    /// qui est verrouillé reste, ce que contenait une zone aussi.
     Delete {
         /// Les objets choisis.
         objects: Vec<ObjectId>,
@@ -112,7 +124,7 @@ pub enum Command {
         /// Le décalage depuis la place d'origine : voir [`Clip::shift`].
         by: Position,
     },
-    /// Copie et colle d'un coup, à la place libre la plus proche. Sans équipement choisi, rien ne se passe.
+    /// Copie et colle d'un coup, à la place libre la plus proche. Avec des câbles seuls, rien ne se passe.
     Duplicate {
         /// Les objets choisis.
         objects: Vec<ObjectId>,
@@ -296,12 +308,47 @@ pub enum Command {
         /// L'agrégat.
         bundle: ObjectId,
     },
+    /// Note une relation entre deux équipements. Ce n'est pas un câble : elle ne prend aucun port.
+    Relate {
+        /// Le premier équipement.
+        a: ObjectId,
+        /// Le second.
+        b: ObjectId,
+        /// Ce qui les lie, lu du premier au second.
+        kind: RelationKind,
+        /// Son nom, qui peut être vide. Il est mis sur une ligne, sans signe invisible.
+        name: String,
+    },
+    /// Change une relation.
+    SetRelation {
+        /// La relation.
+        relation: ObjectId,
+        /// Le réglage.
+        setting: RelationSetting,
+    },
+    /// Pose une zone, ou en règle.
+    Areas(AreaCommand),
+    /// Pose un texte ou une note, ou en change.
+    Notes(NoteCommand),
     /// Règle le plan entier, d'un seul pas.
     SetView(ViewSetting),
     /// Remplace les points de la revue que l'on ne veut plus voir.
     SetIgnored(Vec<Ignored>),
     /// Ajoute, range ou retire des pages, ou ce qu'elles montrent.
     Pages(PageCommand),
+}
+
+/// Un réglage d'une relation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelationSetting {
+    /// Ce qui lie les deux équipements.
+    Kind(RelationKind),
+    /// Son nom, qui peut être vide. Il est mis sur une ligne, sans signe invisible.
+    Name(String),
+    /// Si elle est en service.
+    Status(Status),
+    /// Dans l'autre sens : le second équipement devient le premier.
+    Turned,
 }
 
 /// Ce qui change d'un VLAN déclaré.
@@ -445,18 +492,32 @@ pub struct Report {
     pub links: Vec<[String; 2]>,
     /// Les noms des agrégats.
     pub aggregates: Vec<String>,
-    /// Les noms des équipements choisis qui restent, parce qu'ils sont verrouillés.
+    /// Les relations.
+    pub relations: Vec<Related>,
+    /// Les noms des zones.
+    pub areas: Vec<String>,
+    /// Combien de notes.
+    pub notes: usize,
+    /// Les noms des équipements et des zones choisis qui restent, parce qu'ils sont verrouillés.
     pub locked: Vec<String>,
+    /// Combien de ceux-là sont des zones.
+    pub locked_areas: usize,
     /// Les équipements arrivés : ce sont eux qu'il faut choisir ensuite.
     pub added: Vec<Added>,
-    /// Le nouveau nom d'un équipement, tel qu'il est gardé.
+    /// Les zones, puis les notes arrivées : à choisir ensuite, elles aussi.
+    pub drawn: Vec<ObjectId>,
+    /// Le nouveau nom d'un équipement ou d'une zone, tel qu'il est gardé.
     pub renamed: Option<String>,
     /// Le câble arrivé, ou rebranché : c'est lui qu'il faut choisir ensuite, sauf si un équipement est arrivé avec lui.
     pub linked: Option<Linked>,
+    /// La relation notée, ou changée.
+    pub related: Option<Related>,
     /// Le port arrivé seul, sans câble.
     pub port: Option<ObjectId>,
     /// Câbles pliés à la main qui ont perdu leurs coudes : voir [`Command::Place`].
     pub retraced: usize,
+    /// Relations pliées qui ont perdu leurs coudes, de même.
+    pub retraced_relations: usize,
     /// Ce qui s'est fait sur une page. `None` dans un schéma qui n'en a qu'une, sauf si elle vient d'être nommée.
     pub paged: Option<Paged>,
 }
@@ -508,7 +569,7 @@ pub struct Added {
 /// Pourquoi une commande est refusée. Le document ne change pas.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// Aucun équipement ni câble ne porte cet identifiant.
+    /// Rien de ce qui se choisit ne porte cet identifiant.
     UnknownObject(ObjectId),
     /// Le décalage, ou la place, n'est pas un nombre.
     InvalidShift,
@@ -642,8 +703,21 @@ pub enum Refusal {
     LastPage,
     /// Le nom d'une page dépasse [`MAX_PAGE_NAME`] caractères.
     PageNameTooLong,
+    /// Le nom d'une zone dépasse [`MAX_AREA_NAME`] caractères.
+    AreaNameTooLong,
+    /// Le texte d'une note dépasse [`MAX_NOTE`] caractères.
+    NoteTooLong {
+        /// Combien il en a.
+        count: usize,
+    },
     /// Un schéma garde [`kyf_model::MAX_IGNORED`] points ignorés au plus.
     TooManyIgnored,
+    /// Une relation va d'un équipement à un autre.
+    SelfRelation,
+    /// La même est déjà notée : même sorte, même nom, et même sens si la sorte en a un.
+    RelationTaken(Box<Related>),
+    /// Le nom d'une relation dépasse [`MAX_RELATION_NAME`] caractères.
+    RelationNameTooLong,
 }
 
 impl Refusal {
@@ -694,7 +768,12 @@ impl Refusal {
             Self::LastPage => "EDT-042",
             Self::PageNameTooLong => "EDT-043",
             Self::DetailTooLong { .. } => "EDT-044",
+            Self::AreaNameTooLong => "EDT-045",
+            Self::NoteTooLong { .. } => "EDT-046",
             Self::TooManyIgnored => "EDT-050",
+            Self::SelfRelation => "EDT-055",
+            Self::RelationTaken(_) => "EDT-056",
+            Self::RelationNameTooLong => "EDT-057",
         }
     }
 }
@@ -785,6 +864,15 @@ impl fmt::Display for Refusal {
             Self::UnknownVlan(number) => write!(f, "{} : VLAN {number} pas déclaré", self.code()),
             Self::TooManyVlans => write!(f, "{} : plus de {MAX_VLANS} VLAN", self.code()),
             Self::TooManyIgnored => write!(f, "{} : plus de {MAX_IGNORED} points ignorés", self.code()),
+            Self::SelfRelation => write!(f, "{} : une relation vers soi-même", self.code()),
+            Self::RelationTaken(own) => write!(f, "{} : déjà notée, {}", self.code(), own.id),
+            Self::RelationNameTooLong => {
+                write!(
+                    f,
+                    "{} : nom de relation de plus de {MAX_RELATION_NAME} caractères",
+                    self.code()
+                )
+            }
             Self::DetailTooLong { most } => write!(f, "{} : texte de plus de {most} caractères", self.code()),
             Self::VlanNameTooLong => {
                 write!(
@@ -802,6 +890,16 @@ impl fmt::Display for Refusal {
                     self.code()
                 )
             }
+            Self::AreaNameTooLong => {
+                write!(
+                    f,
+                    "{} : nom de zone de plus de {MAX_AREA_NAME} caractères",
+                    self.code()
+                )
+            }
+            Self::NoteTooLong { .. } => {
+                write!(f, "{} : note de plus de {MAX_NOTE} caractères", self.code())
+            }
         }
     }
 }
@@ -816,8 +914,14 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
     match command {
         Command::Move { objects, by } => shift::plan(document, &chosen(document, objects)?, *by),
         Command::Arrange { objects, how } => arrange::plan(document, &chosen(document, objects)?, *how),
-        Command::Place { page, places, shape } => {
-            let mut done = place::plan(document, page.as_ref(), places)?;
+        Command::Place {
+            page,
+            places,
+            areas,
+            notes,
+            shape,
+        } => {
+            let mut done = place::plan(document, page.as_ref(), places, areas, notes)?;
             if let Some(shape) = shape {
                 done.patch.settings = view::plan(document, ViewSetting::Shape(*shape)).patch.settings;
             }
@@ -848,6 +952,10 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
             Ok(device::plan(document, &chosen(document, objects)?, *setting))
         }
         Command::SetDetail { objects, detail } => detail::plan(document, &chosen(document, objects)?, detail),
+        Command::Relate { a, b, kind, name } => relation::add(document, [a, b], *kind, name, ids),
+        Command::SetRelation { relation, setting } => relation::set(document, relation, setting),
+        Command::Areas(command) => areas::plan(document, command, ids),
+        Command::Notes(command) => notes::plan(document, command, ids),
         Command::SetView(setting) => Ok(view::plan(document, *setting)),
         Command::SetIgnored(points) => ignore::plan(document, points),
         Command::Pages(command) => pages::plan(document, command, ids),
@@ -890,14 +998,22 @@ fn device<'a>(document: &'a Document, id: &ObjectId) -> Result<(usize, &'a Devic
     found.ok_or_else(|| Refusal::UnknownObject(id.clone()))
 }
 
-/// Les objets choisis. Tous doivent être des équipements ou des câbles du document.
+/// Les objets choisis. Tous doivent être des équipements, des câbles, des relations, des zones ou des notes du document.
 fn chosen<'a>(document: &Document, objects: &'a [ObjectId]) -> Result<HashSet<&'a ObjectId>, Refusal> {
     let chosen: HashSet<&ObjectId> = objects.iter().collect();
     let mut others: HashSet<&ObjectId> = chosen.iter().copied().collect();
     others.retain(|id| document.rank(id).is_none());
     if !others.is_empty() {
-        for link in document.links() {
-            others.remove(&link.id);
+        let links = document.links().iter().map(|link| &link.id);
+        let areas = document.areas().iter().map(|area| &area.id);
+        let notes = document.notes().iter().map(|note| &note.id);
+        for id in links.chain(areas).chain(notes) {
+            others.remove(id);
+        }
+    }
+    if !others.is_empty() {
+        for relation in document.relations() {
+            others.remove(&relation.id);
         }
     }
     // Le premier dans l'ordre donné, pour que le refus soit toujours le même.

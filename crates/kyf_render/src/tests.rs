@@ -1,3 +1,6 @@
+mod areas;
+mod notes;
+
 use super::*;
 use kyf_scene::exit::{ARROW_FROM, Exit, FULL_FROM, SHORT_FROM};
 use kyf_scene::font::{self, Face};
@@ -6,6 +9,8 @@ use kyf_scene::path::{Ellipse, Path};
 use kyf_scene::sign::{Mark, Sign};
 use kyf_scene::{Item, NAMES_FROM, Point, Rect, Shape, Stroke, Token};
 use resvg::tiny_skia::Pixmap;
+
+mod relations;
 
 const SIZE: (u32, u32) = (400, 200);
 
@@ -70,6 +75,7 @@ fn aucun_cable_ne_traverse_un_nom() {
         let bare = pixels(
             &Scene {
                 items: vec![line(Token::Fiber, 110.0, 6.0)],
+                ..Scene::default()
             },
             &view(1.0),
             theme,
@@ -77,6 +83,7 @@ fn aucun_cable_ne_traverse_un_nom() {
         assert_eq!(pixel(&bare, 200, 110), fiber);
         let named = Scene {
             items: vec![line(Token::Fiber, 110.0, 6.0), label("i i i i i", 110.0)],
+            ..Scene::default()
         };
         let image = pixels(&named, &view(1.0), theme);
         assert_eq!(pixel(&image, 20, 110), fiber);
@@ -96,6 +103,7 @@ fn aucun_cable_ne_traverse_un_nom() {
 fn un_nom_s_ecrit_avec_la_police_livree() {
     let scene = Scene {
         items: vec![label("SW-Étage-1", 100.0)],
+        ..Scene::default()
     };
     let image = pixels(&scene, &view(1.0), Theme::Light);
     let ink = (0..SIZE.0)
@@ -116,6 +124,7 @@ fn un_nom_s_ecrit_avec_la_police_livree() {
 fn les_noms_disparaissent_sous_le_seuil() {
     let scene = Scene {
         items: vec![label("PC-1", 100.0)],
+        ..Scene::default()
     };
     let svg = |zoom| to_svg(&scene, &view(zoom), SIZE, Theme::Light);
     assert!(!svg(NAMES_FROM - 0.01).contains("<text"));
@@ -133,6 +142,7 @@ fn chaque_ligne_a_sa_police_et_son_bord() {
     let ink = |side| {
         let scene = Scene {
             items: vec![lines(&block, side, Point::new(200.0, 100.0))],
+            ..Scene::default()
         };
         let image = pixels(&scene, &view(1.0), Theme::Light);
         // L'image est coupée entre les deux lignes d'écriture : la première est quatre pixels au-dessus de l'ancre.
@@ -162,7 +172,15 @@ fn chaque_ligne_a_sa_police_et_son_bord() {
 #[test]
 fn seules_les_polices_employees_sont_jointes() {
     let count = |items: Vec<Item>| {
-        let svg = to_svg(&Scene { items }, &view(1.0), SIZE, Theme::Light);
+        let svg = to_svg(
+            &Scene {
+                items,
+                ..Scene::default()
+            },
+            &view(1.0),
+            SIZE,
+            Theme::Light,
+        );
         svg.matches("@font-face").count()
     };
     assert_eq!(count(vec![line(Token::Copper, 100.0, 2.0)]), 0);
@@ -179,6 +197,7 @@ fn seules_les_polices_employees_sont_jointes() {
 fn un_trait_fait_au_moins_un_pixel() {
     let scene = Scene {
         items: vec![line(Token::Copper, 100.0, 2.0)],
+        ..Scene::default()
     };
     assert!(to_svg(&scene, &view(0.05), SIZE, Theme::Light).contains("stroke-width=\"1\""));
     assert!(to_svg(&scene, &view(1.0), SIZE, Theme::Light).contains("stroke-width=\"2\""));
@@ -209,6 +228,7 @@ fn detailed() -> Scene {
             Item::path("a".into(), path, stroke),
             Item::ring("a".into(), ring, stroke),
         ],
+        ..Scene::default()
     }
 }
 
@@ -253,7 +273,10 @@ fn les_tirets_sont_ecrits_tant_qu_ils_se_voient() {
         panic!("un tracé");
     };
     stroke.dash = Some([14.0, 3.0, 14.0, 3.0]);
-    let scene = Scene { items: vec![dashed] };
+    let scene = Scene {
+        items: vec![dashed],
+        ..Scene::default()
+    };
     let svg = |zoom| to_svg(&scene, &view(zoom), SIZE, Theme::Light);
     let dashes = |zoom| {
         let svg = svg(zoom);
@@ -313,6 +336,7 @@ fn les_tirets_du_svg_sont_ceux_de_la_scene_et_ne_coupent_pas_un_pont() {
 fn ce_qui_est_hors_de_la_vue_n_est_pas_ecrit() {
     let scene = Scene {
         items: vec![label("PC-1", 900.0)],
+        ..Scene::default()
     };
     assert!(!to_svg(&scene, &view(1.0), SIZE, Theme::Light).contains("<text"));
 }
@@ -321,6 +345,7 @@ fn ce_qui_est_hors_de_la_vue_n_est_pas_ecrit() {
 fn un_nom_ne_peut_pas_ajouter_de_balise() {
     let scene = Scene {
         items: vec![label("</text><script>a&b\u{0}\u{ffff}", 100.0)],
+        ..Scene::default()
     };
     let svg = to_svg(&scene, &view(1.0), SIZE, Theme::Light);
     assert!(svg.contains("&lt;/text&gt;&lt;script&gt;a&amp;b  </text>"));
@@ -334,6 +359,7 @@ fn un_svg_n_a_pas_de_signe_qui_inverse_le_sens() {
     let name: String = signs.clone().flat_map(|sign| ['a', sign]).collect();
     let scene = Scene {
         items: vec![label(&name, 100.0)],
+        ..Scene::default()
     };
     let svg = to_svg(&scene, &view(1.0), SIZE, Theme::Light);
     assert!(svg.contains(">aaaaaaaaa</text>"));
@@ -350,6 +376,7 @@ fn chaque_dessin_du_catalogue_laisse_une_trace() {
                     rect: Rect::square(Point::new(200.0, 100.0), 64.0),
                     mark: None,
                 })],
+                ..Scene::default()
             };
             let image = pixels(&scene, &view(1.0), theme);
             let plan = theme.color(Token::Plan);
@@ -376,6 +403,7 @@ fn une_image_montre_les_statuts() {
                 mark: sign.map(|sign| Mark { sign, body: rect }),
             })])
             .collect(),
+        ..Scene::default()
     };
     for theme in [Theme::Light, Theme::Dark, Theme::Contrast] {
         let plain = pixels(&with(None, false), &view(1.0), theme);
@@ -413,6 +441,7 @@ fn hors_service_et_hors_du_vlan_suivi_sont_deux_dessins() {
     };
     let scene = Scene {
         items: vec![down(100.0), down(300.0)],
+        ..Scene::default()
     };
     for theme in [Theme::Light, Theme::Dark, Theme::Contrast] {
         let look = crate::svg::Look::of(theme, false);
@@ -457,6 +486,7 @@ fn une_taille_nulle_ou_demesuree_est_refusee() {
 fn la_meme_scene_donne_les_memes_octets() {
     let scene = Scene {
         items: vec![line(Token::Wan, 50.0, 2.0), label("PC-1", 100.0)],
+        ..Scene::default()
     };
     let png = || to_png(&scene, &view(0.8), SIZE, Theme::Dark).unwrap();
     assert_eq!(png(), png());
@@ -471,6 +501,7 @@ fn de_loin_l_image_montre_des_carres_comme_l_ecran() {
             rect: Rect::square(Point::new(1000.0, 500.0), 64.0),
             mark: None,
         })],
+        ..Scene::default()
     };
     assert!(to_svg(&scene, &view(0.25), SIZE, Theme::Light).contains("<use"));
     for zoom in [0.24, 0.02] {
@@ -511,6 +542,7 @@ fn un_renvoi_s_exporte_sans_fleche() {
     let frame = view(1.0).exit(&exit, false).frame.unwrap();
     let scene = Scene {
         items: vec![item(Shape::Exit(Box::new(exit)))],
+        ..Scene::default()
     };
     for theme in [Theme::Light, Theme::Dark] {
         let svg = to_svg(&scene, &view(1.0), SIZE, theme);

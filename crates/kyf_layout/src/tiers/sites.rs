@@ -18,15 +18,16 @@ const HUGE: f64 = 100_000.0;
 /// Du dehors partagé au premier étage des sites.
 const ABOVE: f64 = 192.0;
 
-/// Tout le plan, autour d'une origine quelconque. `None` : il faut s'arrêter.
-pub fn page(graph: &Graph, stop: &AtomicBool) -> Option<Tile> {
+/// Tout le plan, autour d'une origine quelconque. `beside` : combien de fois sa largeur le plan s'étendra, s'il a des voisins. `None` : il
+/// faut s'arrêter.
+pub fn page(graph: &Graph, beside: f64, stop: &AtomicBool) -> Option<Tile> {
     let all: Vec<usize> = (0..graph.nodes.len()).collect();
     let mut islands = graph.pieces(&all, |_| true, |_, _| true);
     // Le plus grand d'abord ; à égalité, l'ordre des rôles et des noms.
     islands.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     let (islands, alone): (Vec<_>, Vec<_>) = islands.into_iter().partition(|island| island.len() > 1);
     let tile = |nodes: &Vec<usize>| {
-        let tile = island(graph, nodes, stop)?;
+        let tile = island(graph, nodes, beside, stop)?;
         // Une file de milliers d'équipements sortirait du plan : elle se range par étages, comme ceux que rien ne relie.
         let is_huge = tile.width().max(tile.height()) > HUGE;
         Some(if is_huge { shelf(graph, nodes) } else { tile })
@@ -66,17 +67,17 @@ fn shelf(graph: &Graph, alone: &[usize]) -> Tile {
 }
 
 /// Un îlot : un site, ou plusieurs sous ce qu'ils partagent.
-fn island(graph: &Graph, nodes: &[usize], stop: &AtomicBool) -> Option<Tile> {
+fn island(graph: &Graph, nodes: &[usize], around: f64, stop: &AtomicBool) -> Option<Tile> {
     let Split { sites, shared } = split(graph, nodes);
     if shared.is_empty() && sites.len() < 2 {
-        return rows::site(graph, nodes, 1.0, stop);
+        return rows::site(graph, nodes, around, stop);
     }
     // Côte à côte, chacun a moins de largeur pour lui.
     let beside = match sites.len() {
         2 | 3 => sites.len() as f64,
         4..=8 => 2.0,
         _ => 1.0,
-    };
+    } * around;
     let tiles: Option<Vec<Tile>> = sites
         .iter()
         .map(|site| rows::site(graph, site, beside, stop))

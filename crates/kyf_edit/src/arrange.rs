@@ -1,7 +1,7 @@
 //! Aligner et espacer des équipements choisis.
 
 use crate::{Refusal, Transaction, shift};
-use kyf_model::{Change, Device, DeviceSize, Document, ObjectId, Patch, Position};
+use kyf_model::{Change, Device, DeviceSize, Document, ObjectId, Patch, Position, Relation};
 use std::collections::{HashMap, HashSet};
 
 /// Comment ranger ce qui est choisi.
@@ -72,6 +72,9 @@ pub fn side(size: DeviceSize) -> f64 {
 const WIDEST: f64 = 56.0 * 52.0 / 38.0;
 
 pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>, how: Arrange) -> Result<Transaction, Refusal> {
+    if let Some(done) = crate::areas::arrange(document, chosen, how)? {
+        return Ok(done);
+    }
     let devices = document.devices().iter().enumerate();
     let devices: Vec<Chosen<'_>> = devices
         .filter(|(_, device)| chosen.contains(&device.id))
@@ -252,9 +255,19 @@ fn patch(document: &Document, moved: &HashMap<usize, Position>) -> Patch {
             let follows = by(&link.b.device) == Some(own) && after != *link;
             follows.then(|| Change::replaced(rank, link.clone(), after))
         });
+    let relations = document.relations().iter().enumerate();
+    let relations = relations.filter_map(|(rank, own)| {
+        let shift = by(&own.a).filter(|shift| !own.waypoints.is_empty() && by(&own.b) == Some(*shift))?;
+        let after = Relation {
+            waypoints: shift::points(&own.waypoints, shift),
+            ..own.clone()
+        };
+        Some(Change::replaced(rank, own.clone(), after))
+    });
     Patch {
         devices: devices.collect(),
         links: links.collect(),
+        relations: relations.collect(),
         ..Patch::default()
     }
 }

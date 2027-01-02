@@ -19,6 +19,7 @@ impl App {
         self.tools.disarm(self.open.session_mut());
         self.review.close();
         self.addressing.close();
+        self.all_relations.close();
         self.vlans.open();
         ui.ctx().request_repaint();
     }

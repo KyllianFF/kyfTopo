@@ -2,12 +2,13 @@
 //!
 //! Un schéma d'une page s'écrit seul, sous son titre. Dès qu'il en a deux, chaque page porte son nom, et un renvoi mène à la sienne.
 
-use super::{Format, Unmade, going};
+use super::{Format, Unmade, Wish, going};
 use crate::files::Saving;
+use crate::session::relations::Relations;
 use kyf_exchange::to_drawio::{self, Look, Options, Place, Report, Sheet, WriteError};
 use kyf_exchange::to_visio;
 use kyf_layout::Layout;
-use kyf_model::{Document, ObjectId};
+use kyf_model::{Document, ObjectId, Relation};
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
@@ -30,6 +31,8 @@ pub(super) struct Drawn {
     leaves: Vec<Leaf>,
     /// Ce qui s'y perd se cherche là, une fois chacun.
     pub sources: Vec<Arc<Document>>,
+    /// Combien de relations du schéma n'y sont pas.
+    pub unseen: usize,
     /// La page que montre l'aperçu.
     pub page: usize,
 }
@@ -40,13 +43,95 @@ pub(super) fn chosen(document: &Document, apart: &BTreeSet<usize>) -> Vec<usize>
     all.filter(|page| !apart.contains(page)).collect()
 }
 
-/// Écrit ces pages. `whole` : le schéma, sans ce qui n'est que sur les pages laissées. `entire` : le même, déjà masqué.
+/// Cette page, avec les relations que l'écran y montre : toutes, ou aucune. Il n'en montre aucune quand on suit un VLAN. Une sorte que cette version ne connaît pas n'y est pas : rien
+/// dans un dessin ne dirait ce qu'elle est.
+fn related(saving: &Saving, wish: &Wish, page: Arc<Document>) -> Result<Arc<Document>, Unmade> {
+    let all = page.relations();
+    // Demandées pour ce dessin, elles y sont : lui ne suit pas de VLAN.
+    let follows = wish.following.is_some() && wish.relations != Some(Relations::All);
+    let is_shown = !follows && Relations::of(saving.relations, all.len()) == Relations::All;
+    let is_seen = |own: &Relation| is_shown && saving.kept.unknown_relation(&own.id).is_empty();
+    if all.iter().all(is_seen) {
+        return Ok(page);
+    }
+    let kept = all.iter().filter(|own| is_seen(own)).cloned().collect();
+    let page = (*page).clone().with_relations(kept).map_err(Unmade::Model)?;
+    Ok(Arc::new(page))
+}
+
+/// Vrai si l'écran cache des relations de ce que l'on exporte, et que ce fichier peut les montrer.
+pub(super) fn can_show(saving: &Saving, wish: &Wish, whole: &Arc<Document>) -> bool {
+    let is_drawing = matches!(wish.format, Format::DrawIo | Format::Visio);
+    let has_plan = is_drawing || wish.format == Format::Pdf || wish.format.is_picture();
+    if !has_plan || wish.relations == Some(Relations::All) {
+        return false;
+    }
+    if wish.following.is_some() {
+        // Une image et un PDF suivent ce VLAN : tant qu'ils le suivent, aucune relation n'y est.
+        return is_drawing;
+    }
+    let pages = if wish.format.is_picture() {
+        vec![saving.page]
+    } else {
+        chosen(whole, &wish.sheets.apart)
+    };
+    pages.into_iter().any(|page| {
+        let number = whole.on_page(page).relations().len();
+        number > 0 && Relations::of(saving.relations, number) != Relations::All
+    })
+}
+
+/// Combien de relations ne se dessinent sur aucune de ces pages.
+fn unseen<'a>(whole: &Document, pages: impl Iterator<Item = &'a Arc<Document>>) -> usize {
+    let drawn = pages.flat_map(|page| page.relations());
+    let drawn: HashSet<&ObjectId> = drawn.filter(|own| own.a != own.b).map(|own| &own.id).collect();
+    let all = whole.relations().iter();
+    all.filter(|own| !drawn.contains(&own.id)).count()
+}
+
+/// Écrit ces pages : voir [`draw_all`]. Trop gros à cause de ses relations, le dessin se refuse en le disant.
 pub(super) fn draw(
     saving: &Saving,
-    (whole, entire): (&Arc<Document>, &Arc<Document>),
-    (format, apart): (Format, &BTreeSet<usize>),
+    documents: (&Arc<Document>, &Arc<Document>),
+    wish: &Wish,
     stops: &dyn Fn() -> bool,
 ) -> Result<Drawn, Unmade> {
+    let done = draw_all(saving, documents, wish, stops);
+    let Err(Unmade::TooLarge(format, _)) = done else {
+        return done;
+    };
+    let (whole, _) = documents;
+    let mut shown = HashSet::new();
+    for page in chosen(whole, &wish.sheets.apart) {
+        let page = related(saving, wish, whole.on_page(page))?;
+        shown.extend(page.relations().iter().map(|own| own.id.clone()));
+    }
+    if shown.is_empty() {
+        return done;
+    }
+    let bare = Wish {
+        relations: Some(Relations::Hidden),
+        ..wish.clone()
+    };
+    let without = Saving {
+        relations: bare.relations,
+        ..saving.clone()
+    };
+    match draw_all(&without, documents, &bare, stops) {
+        Ok(_) => Err(Unmade::TooManyRelations(format, shown.len())),
+        Err(Unmade::Stopped) => Err(Unmade::Stopped),
+        Err(_) => done,
+    }
+}
+
+/// Écrit ces pages. `whole` : le schéma, sans ce qui n'est que sur les pages laissées. `entire` : le même, déjà masqué.
+fn draw_all(
+    saving: &Saving,
+    (whole, entire): (&Arc<Document>, &Arc<Document>),
+    wish: &Wish,
+    stops: &dyn Fn() -> bool,
+) -> Result<Drawn, Unmade> {
+    let (format, apart) = (wish.format, &wish.sheets.apart);
     let Options { theme, legend, .. } = Options::default();
     let pages = chosen(whole, apart);
     let refused = |error| match error {
@@ -54,7 +139,7 @@ pub(super) fn draw(
         error => Unmade::Write(error),
     };
     let (Some(first), true) = (pages.first(), whole.page_count() > 1) else {
-        let document = entire.on_page(saving.page);
+        let document = related(saving, wish, entire.on_page(saving.page))?;
         let layout = kyf_layout::layout_after(&document, &saving.memory);
         let options = Options::default();
         let (bytes, report) = if format == Format::DrawIo {
@@ -64,7 +149,8 @@ pub(super) fn draw(
             let export = to_visio::write(&document, &layout, &options).map_err(refused)?;
             (export.bytes, export.report)
         };
-        let before = whole.on_page(saving.page);
+        let before = related(saving, wish, whole.on_page(saving.page))?;
+        let unseen = unseen(whole, [&before].into_iter());
         let leaf = Leaf {
             before: Arc::clone(&before),
             name: String::new(),
@@ -76,16 +162,17 @@ pub(super) fn draw(
             report,
             leaves: vec![leaf],
             sources: vec![before],
+            unseen,
             page: saving.page,
         });
     };
     let (mut leaves, mut masked) = (Vec::new(), Vec::new());
     for page in &pages {
         going(stops)?;
-        let document = entire.on_page(*page);
+        let document = related(saving, wish, entire.on_page(*page))?;
         let layout = kyf_layout::layout_after(&document, &saving.drawing(*page));
         leaves.push(Leaf {
-            before: whole.on_page(*page),
+            before: related(saving, wish, whole.on_page(*page))?,
             name: kyf_edit::page_name(whole, *page),
             id: whole.pages()[*page].id.clone(),
             layout,
@@ -122,6 +209,7 @@ pub(super) fn draw(
     Ok(Drawn {
         bytes,
         report,
+        unseen: unseen(whole, leaves.iter().map(|leaf| &leaf.before)),
         leaves,
         sources,
         page,

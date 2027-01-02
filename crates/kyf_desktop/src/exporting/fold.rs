@@ -21,6 +21,10 @@ pub struct Fold {
 
 /// Ce qui change dans ce format, puis ce qu'il ne porte pas. `warns` : avec le triangle.
 pub fn told(ui: &mut Ui, palette: &Palette, made: &Made, warns: bool, fold: &mut Fold) {
+    // Un titre qui annonce des changements en a au moins un dessous.
+    if made.changes.is_empty() && made.lacks.is_none() {
+        return;
+    }
     let indent = if warns { WARNED } else { 0.0 };
     let first = FIRST - usize::from(made.lacks.is_some());
     let others = made.changes.len().saturating_sub(first);

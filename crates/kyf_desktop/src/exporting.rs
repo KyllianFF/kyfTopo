@@ -7,10 +7,9 @@ use crate::canvas::viewer::Viewer;
 use crate::importing::{at_right, into_view, say};
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use crate::widgets::{
-    Button, Glyph, Line, Look, SMALL_HEIGHT, SOON, announce, clip_node, focus_ring, rule_across, scroll_edge,
+    Button, Glyph, Line, Look, SMALL_HEIGHT, announce, clip_node, focus_ring, rule_across, scroll_edge,
     scroll_style,
 };
-use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{
     self, Color32, ColorImage, Context, Popup, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Theme, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
@@ -24,6 +23,7 @@ use kyf_app::exporting::{Writing, texts};
 use kyf_app::file_texts::Button as Pressed;
 use kyf_app::model::VlanId;
 use kyf_app::session::Insets;
+use kyf_app::session::relations::Relations;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -343,7 +343,7 @@ impl Exporting {
         self.follow();
         self.forget();
         self.place = Place::default();
-        self.wish.following = following;
+        (self.wish.following, self.wish.relations) = (following, None);
         self.put(Step::Choosing);
     }
 
@@ -442,7 +442,7 @@ impl Exporting {
         ctx.request_repaint();
     }
 
-    /// Ce qui est demandé. Le fond n'est qu'à une image, les pages qu'à un PDF et à un dessin, et le VLAN suivi qu'à une image et à un PDF : les changer ne refait pas les autres formats.
+    /// Ce qui est demandé. Le fond n'est qu'à une image, les pages qu'à un PDF et à un dessin, le VLAN suivi et les relations qu'à eux trois : les changer ne refait pas les autres formats.
     fn asked(&self) -> Wish {
         let own = &self.wish;
         let mut asked = Wish::new(own.format, own.hidden);
@@ -454,8 +454,9 @@ impl Exporting {
         } else if own.format.has_pages() {
             asked.sheets.apart = own.sheets.apart.clone();
         }
-        if own.format.is_picture() || own.format == Format::Pdf {
-            asked.following = own.following;
+        let is_drawing = matches!(own.format, Format::DrawIo | Format::Visio);
+        if is_drawing || own.format.is_picture() || own.format == Format::Pdf {
+            (asked.following, asked.relations) = (own.following, own.relations);
         }
         // Les autres n'ont pas ce champ, donc pas de case : un numéro cité dans un texte y suit les noms et les adresses.
         if matches!(own.format, Format::Kyftopo | Format::KyfRev | Format::Csv) {
@@ -566,8 +567,8 @@ impl Exporting {
     }
 
     fn wants(&mut self, wish: Wish) {
-        if self.wish.format != wish.format {
-            // Un refus ne vaut que pour son format.
+        if self.wish != wish {
+            // Un refus ne vaut que pour ce qui était demandé.
             self.made.take_if(|made| made.is_err());
         }
         self.wish = wish;
@@ -946,7 +947,9 @@ impl Exporting {
 
     /// Une image et un PDF suivent le VLAN que suit le plan : la fenêtre le dit, et peut tout montrer. Le plan, lui, garde sa vue.
     fn view(&mut self, ui: &mut Ui, palette: &Palette) {
-        let Some(vlan) = self.asked().following else {
+        let asked = self.asked();
+        let follows = asked.format.is_picture() || asked.format == Format::Pdf;
+        let Some(vlan) = asked.following.filter(|_| follows) else {
             return;
         };
         let mut clicked = false;
@@ -970,6 +973,13 @@ impl Exporting {
 
     /// Ce qui change dans ce format, ou pourquoi il ne se fait pas.
     fn changes(&mut self, ui: &mut Ui, palette: &Palette) {
+        let refused = self.made.as_ref().and_then(|made| made.as_ref().err());
+        if let Some(why @ Unmade::TooManyRelations(..)) = refused {
+            let text = texts::unmade(why);
+            self.relate(ui, palette, (&text, texts::WITHOUT_RELATIONS), Relations::Hidden);
+            ui.add_space(6.0);
+            return;
+        }
         match &self.made {
             Some(Ok(made)) => {
                 fold::told(ui, palette, made, made.warns, &mut self.place.fold);
@@ -979,9 +989,35 @@ impl Exporting {
             None => _ = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover()),
         }
         ui.add_space(6.0);
+        let made = self.made.as_ref().and_then(|made| made.as_ref().ok());
+        if let Some(text) = made.and_then(|made| made.relations.clone()) {
+            let text = format!("{text}.");
+            self.relate(ui, palette, (&text, texts::WITH_RELATIONS), Relations::All);
+            ui.add_space(6.0);
+        }
     }
 
-    /// Le fond d'une image, puis ce qui viendra plus tard.
+    /// Un bouton qui change ce que le fichier montre des relations, sous la phrase qui le propose.
+    fn relate(&mut self, ui: &mut Ui, palette: &Palette, (text, button): (&str, &str), how: Relations) {
+        let mut clicked = false;
+        framed_with(ui, palette, text, how == Relations::Hidden, |ui| {
+            let button = Button::text(button, Look::Framed).small().show(ui, palette);
+            clip_node(ui, &button);
+            into_view(&button);
+            clicked = button.clicked();
+        });
+        if clicked {
+            self.wants(Wish {
+                relations: Some(how),
+                ..self.wish.clone()
+            });
+            // Le bouton s'en va : le clavier retourne au format.
+            self.number += 1;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Le fond d'une image.
     fn backdrop(&mut self, ui: &mut Ui, palette: &Palette) {
         if !self
             .made
@@ -1022,11 +1058,6 @@ impl Exporting {
             if button.clicked() {
                 wish.backdrop = backdrop;
             }
-        }
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SMALL_HEIGHT), Sense::hover());
-        let mut left = row.left();
-        for name in texts::LATER {
-            left = later(ui, palette, name, pos2(left, row.center().y)) + 18.0;
         }
         ui.add_space(4.0);
         if wish != self.wish {
@@ -1230,47 +1261,6 @@ fn edge(ui: &mut Ui, palette: &Palette, rect: Rect, plan: &Response) {
     ui.painter().rect_stroke(rect, 0, line, StrokeKind::Inside);
     focus_ring(ui, plan, rect, palette);
     ui.add_space(6.0);
-}
-
-/// Une case d'un lot à venir, grisée. `at` : son bord gauche, à mi-hauteur. Rend son bord droit.
-fn later(ui: &Ui, palette: &Palette, name: &str, at: egui::Pos2) -> f32 {
-    let faint = palette.surface.lerp_to_gamma(palette.second, 0.8);
-    let text = ui.painter().layout_no_wrap(name.to_owned(), regular(TEXT), faint);
-    let square = Rect::from_center_size(at + vec2(8.0, 0.0), vec2(16.0, 16.0));
-    let place = pos2(square.right() + 8.0, at.y - text.size().y / 2.0);
-    let whole = square.union(Rect::from_min_size(place, text.size()));
-    // Le gris seul ne suffit pas à dire qu'elle ne sert pas encore, surtout en contraste élevé : des tirets, comme pour le PDF.
-    for dash in dashes(square.round_to_pixels(ui.pixels_per_point())) {
-        ui.painter().rect_filled(dash, 0, palette.outline);
-    }
-    ui.painter().galley(place, text, faint);
-    let response = ui.interact(whole, ui.scope_id().with(name), Sense::hover());
-    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, false, false, name));
-    ui.ctx()
-        .accesskit_node_builder(response.id, |node| node.set_description(SOON.to_owned()));
-    clip_node(ui, &response);
-    response.on_hover_text(SOON);
-    whole.right()
-}
-
-/// Le tour d'une case en tirets : trois par côté, séparés de deux pixels, et les quatre coins pleins.
-fn dashes(square: Rect) -> Vec<Rect> {
-    let mut all = Vec::new();
-    for along in [0.0, 6.0, 12.0] {
-        let along = along * square.width() / 16.0;
-        let long = square.width() / 4.0;
-        for across in [0.0, square.width() - 1.0] {
-            all.push(Rect::from_min_size(
-                square.min + vec2(along, across),
-                vec2(long, 1.0),
-            ));
-            all.push(Rect::from_min_size(
-                square.min + vec2(across, along),
-                vec2(1.0, long),
-            ));
-        }
-    }
-    all
 }
 
 /// Une colonne qui défile à cette place. Rend de combien elle est descendue.
@@ -1595,22 +1585,6 @@ fn row(ui: &mut Ui, palette: &Palette, text: &str, is_hidden: bool) -> Response 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Des coins ouverts laisseraient quatre traits épars à la place d'une case.
-    #[test]
-    fn une_case_en_tirets_garde_ses_coins() {
-        let square = Rect::from_min_size(pos2(10.0, 20.0), vec2(16.0, 16.0));
-        let all = dashes(square);
-        let is_inked = |x: f32, y: f32| all.iter().any(|dash| dash.contains(pos2(10.5 + x, 20.5 + y)));
-        for (x, y) in [(0.0, 0.0), (15.0, 0.0), (0.0, 15.0), (15.0, 15.0)] {
-            assert!(is_inked(x, y), "{x} {y}");
-        }
-        let side: String = (0..16)
-            .map(|x| if is_inked(x as f32, 0.0) { '#' } else { '.' })
-            .collect();
-        assert_eq!(side, "####..####..####");
-        assert!(!is_inked(8.0, 8.0) && all.iter().all(|dash| square.contains_rect(*dash)));
-    }
     use egui_kittest::kittest::Queryable;
     use kyf_app::exporting::Unwritten;
     use kyf_app::samples::siege;

@@ -10,7 +10,7 @@
 - Chaque réglage vivra sur l'objet qu'il règle. Une liste à part, qui citerait des objets, mentirait dès qu'une version d'avant en supprime un.
 - `network` ne s'annonce pas dans `requires` : rien de ce que montre la 0.1.0 ne devient faux sans lui, et elle doit pouvoir corriger un nom.
 
-**Une version d'avant ne perd rien de `network`** quand elle renomme, déplace, supprime un autre objet, annule ou réécrit. Il part avec l'objet que l'on supprime, et revient avec « Annuler ». Une copie ne l'a pas. Un témoin et des essais le prouvent avec les gestes de la session. Une relation a son propre témoin : un schéma qui en a une s'ouvre encore en lecture seule, et le fichier demeure alors tel quel. Les commandes et l'écriture la gardent déjà. Son contenu a des noms en `x-`, pour rester valable quand `network` aura un sens.
+**Une version d'avant ne perd rien de `network`** quand elle renomme, déplace, supprime un autre objet, annule ou réécrit. Il part avec l'objet que l'on supprime, et revient avec « Annuler ». Une copie ne l'a pas. Un témoin et des essais le prouvent avec les gestes de la session. Une relation a son propre témoin. Son contenu a des noms en `x-`, pour rester valable quand `network` aura un sens.
 
 **Un tunnel n'est pas un câble.** Il s'écrit en relation, et ses réglages iront dans le `network` de celle-ci ou de ses équipements. Écrit dans `links`, une version d'avant le prendrait pour un chemin de secours, et sa revue tairait une vraie coupure.
 

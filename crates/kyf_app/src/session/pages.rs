@@ -97,15 +97,20 @@ struct Look {
     view: View,
     size: Point,
     frame: Option<Frame>,
-    /// On y a déjà vu un équipement : cette vue a été choisie pour ce qu'elle montre.
+    /// On y a déjà vu un équipement ou une zone : cette vue a été choisie pour ce qu'elle montre.
     is_filled: bool,
 }
 
 impl Look {
     /// Vrai si cette vue, laissée sur une page encore vide, ne dit rien de ce que la page montre maintenant.
     fn is_stale(&self, sheet: &Document) -> bool {
-        !self.is_filled && !sheet.devices().is_empty()
+        !self.is_filled && is_filled(sheet)
     }
+}
+
+/// Vrai si cette page montre quelque chose.
+fn is_filled(sheet: &Document) -> bool {
+    !(sheet.devices().is_empty() && sheet.areas().is_empty() && sheet.notes().is_empty())
 }
 
 /// Ce que garde une page que l'on ne regarde pas.
@@ -322,6 +327,14 @@ impl Session {
         if let Some(device) = document.device(id) {
             return pages().find(|page| document.place_on(device, *page).is_some());
         }
+        if let Some(own) = self.relation(id) {
+            let ends = [&own.a, &own.b].map(|end| document.device(end));
+            let has = |page: &usize| {
+                let mut ends = ends.iter().flatten();
+                ends.all(|end| document.place_on(end, *page).is_some())
+            };
+            return pages().find(has).or_else(|| self.page_with(&own.a));
+        }
         let link = document.links().iter().find(|link| link.id == *id)?;
         let shown = pages().find(|page| document.shows(link, *page));
         shown.or_else(|| self.page_with(&link.a.device))
@@ -362,7 +375,11 @@ impl Session {
             return self.selection.clone();
         }
         let links: HashSet<&ObjectId> = self.sheet.links().iter().map(|link| &link.id).collect();
-        let is_here = |id: &&ObjectId| self.sheet.rank(id).is_some() || links.contains(*id);
+        let areas = self.sheet.areas().iter().map(|area| &area.id);
+        let notes = self.sheet.notes().iter().map(|note| &note.id);
+        let drawn: HashSet<&ObjectId> = areas.chain(notes).collect();
+        let is_here =
+            |id: &&ObjectId| self.sheet.rank(id).is_some() || links.contains(*id) || drawn.contains(*id);
         self.selection.iter().filter(is_here).cloned().collect()
     }
 
@@ -390,7 +407,7 @@ impl Session {
                 view: self.view,
                 size: self.size,
                 frame: self.frame,
-                is_filled: self.pages.was_filled || !self.sheet.devices().is_empty(),
+                is_filled: self.pages.was_filled || is_filled(&self.sheet),
             }),
             stamp: self.pages.stamp,
         }
@@ -517,7 +534,7 @@ impl Session {
         // Ailleurs que sur cette page, rien n'est à redessiner ici.
         if self.document.page_count() < 2 || *sheet != *self.sheet {
             self.seen = self.version;
-            self.pages.was_filled |= !self.sheet.devices().is_empty();
+            self.pages.was_filled |= is_filled(&self.sheet);
             self.sheet = sheet;
         } else if self.plan.version() == self.seen {
             self.remember(Arc::clone(&self.plan.memory));

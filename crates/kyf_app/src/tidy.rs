@@ -43,6 +43,8 @@ pub const LINES: [(Tidy, &str, &str); 2] = [
 const WHOLE: [&str; 2] = ["Tout le schéma", "Toute cette page"];
 /// Quand il n'y a rien à ranger.
 const EMPTY: &str = "Ajoutez d'abord un équipement.";
+/// Quand il n'y a pas de quoi ranger dans les zones choisies.
+const BARE: &str = "Ces zones n'ont pas deux équipements à ranger.";
 
 /// Ce qui se lit dans le bandeau et pendant le calcul.
 pub const NAME: &str = "Aperçu";
@@ -65,10 +67,28 @@ pub const WAIT: &str = "Rangement en cours…";
 /// L'arrête.
 pub const STOP: &str = "Arrêter";
 
-/// Ce que le menu concerne, avec tant d'équipements choisis. Un seul ne se range pas par rapport à lui-même : c'est alors toute la page.
+/// Ce que le menu concerne, avec tant d'équipements choisis, ou de zones. Un seul ne se range pas par rapport à lui-même : c'est alors
+/// toute la page.
 pub fn title(session: &Session, devices: usize) -> String {
     let whole = WHOLE[usize::from(session.document().page_count() > 1)];
-    arrange::title(devices).unwrap_or_else(|| whole.to_owned())
+    let are_areas = arrange::moves_areas(session, session.selection());
+    arrange::title(devices, are_areas).unwrap_or_else(|| whole.to_owned())
+}
+
+/// Les équipements à ranger : ceux qui sont choisis ou, si ce sont des zones, ceux qu'elles contiennent. `None` : toute la page, comme le
+/// dit [`title`].
+fn aimed(session: &Session) -> Option<Vec<ObjectId>> {
+    let chosen = session.selection();
+    let are_areas = arrange::moves_areas(session, chosen);
+    arrange::title(arrange::devices(session, chosen), are_areas)?;
+    let inside = if are_areas {
+        session.inside(chosen)
+    } else {
+        Vec::new()
+    };
+    let all = if are_areas { &inside } else { chosen };
+    let is_device = |id: &&ObjectId| session.sheet().rank(id).is_some();
+    Some(all.iter().filter(is_device).cloned().collect())
 }
 
 /// Pourquoi ces deux lignes ne servent pas. `None` : elles servent.
@@ -77,6 +97,8 @@ pub fn why(session: &Session) -> Option<&'static str> {
         Some(READ_ONLY)
     } else if session.sheet().devices().is_empty() {
         Some(EMPTY)
+    } else if aimed(session).is_some_and(|aimed| aimed.len() < 2) {
+        Some(BARE)
     } else {
         None
     }
@@ -116,7 +138,7 @@ enum Still {
     Ordered,
     /// Tous ceux que l'on demandait de ranger sont verrouillés.
     Locked,
-    /// Une zone couvrirait d'autres équipements.
+    /// Une zone ne pourrait pas suivre : elle est verrouillée, elle couvrirait d'autres équipements ou une autre zone.
     Areas,
     /// Le schéma se lirait moins bien. Ce n'est pas dire qu'il est au mieux : on n'a pas tout essayé.
     Unfound,
@@ -130,12 +152,20 @@ pub struct Preview {
     of: Version,
     command: Command,
     moves: Vec<Move>,
+    /// Les notes qui bougent avec eux, et de combien.
+    notes: Vec<(ObjectId, Position)>,
+    /// Combien de notes suivent un équipement ou une zone, puis combien n'accompagnent personne.
+    follow: usize,
+    apart: usize,
     /// Le rang de chacun dans `moves`.
     sides: HashMap<ObjectId, usize>,
     locked: Vec<Fixed>,
     /// Combien de zones il a laissées en place, avec ce qu'elles contiennent.
     areas: usize,
-    retraced: usize,
+    /// Combien de zones verrouillées restent en place pendant que des équipements y bougent.
+    fixed: usize,
+    /// Combien de câbles, puis de relations, y perdent leurs coudes.
+    retraced: [usize; 2],
     /// Combien de câbles y passent sur un équipement qui n'est pas le leur.
     covering: usize,
     /// La nouvelle forme des câbles, s'il la change.
@@ -167,6 +197,11 @@ impl Preview {
         &self.moves
     }
 
+    /// Les notes qui bougent avec eux, et de combien.
+    pub fn notes(&self) -> &[(ObjectId, Position)] {
+        &self.notes
+    }
+
     /// Ce que fait de celui-ci l'aperçu, s'il le déplace.
     pub fn of_device(&self, id: &ObjectId) -> Option<&Move> {
         self.moves.get(*self.sides.get(id)?)
@@ -189,7 +224,7 @@ impl Preview {
         let said = match (self.still?, self.wish.how) {
             (Still::Unfound, _) => "Rien de mieux trouvé.",
             (Still::Kept, _) => "Rien de mieux trouvé avec cette forme de câbles.",
-            (Still::Areas, _) => "Rien n'a bougé\u{a0}: une zone aurait couvert d'autres équipements.",
+            (Still::Areas, _) => "Rien n'a bougé\u{a0}: une zone n'aurait pas pu suivre ses équipements.",
             (Still::Locked, _) => "Rien ne peut bouger\u{a0}: tout est verrouillé.",
             (Still::Ordered, Tidy::Straighten) => "Tout est déjà en ligne.",
             (Still::Ordered, Tidy::ByRole) => "Tout est déjà rangé.",
@@ -232,6 +267,7 @@ impl Preview {
         };
         let moved = self.moves.len();
         let mut said = match moved {
+            0 if self.still.is_none() => "Les zones s'ajustent autour des noms".to_owned(),
             1 => format!("1 équipement {done}"),
             _ => format!("{} équipements {done}s", count(moved)),
         };
@@ -239,6 +275,7 @@ impl Preview {
             said.push_str(&format!(", {stay}"));
         }
         said.push('.');
+        said.push_str(&self.annotated());
         match self.areas {
             0 => {}
             1 => said.push_str(" 1 zone reste en place avec ses équipements."),
@@ -247,23 +284,59 @@ impl Preview {
                 count(areas)
             )),
         }
+        match self.fixed {
+            0 => {}
+            1 => said.push_str(" 1 zone verrouillée ne bouge pas."),
+            areas => said.push_str(&format!(" {} zones verrouillées ne bougent pas.", count(areas))),
+        }
         if self.shape.is_some() {
             said.push_str(" Les câbles passent à angle.");
         }
-        match self.retraced {
-            0 => {}
-            1 => said.push_str(" 1 câble plié à la main sera retracé."),
-            cables => said.push_str(&format!(
-                " {} câbles pliés à la main seront retracés.",
-                count(cables)
-            )),
-        }
+        said.push_str(&self.unbent());
         match self.covering {
             0 => {}
             1 => said.push_str(" 1 câble passera sur une icône."),
             cables => said.push_str(&format!(" {} câbles passeront sur des icônes.", count(cables))),
         }
         ("Aperçu.", said)
+    }
+
+    /// Ce qui perd ses coudes, en une phrase courte : le bandeau d'une fenêtre étroite n'a que peu de lignes. Vide s'il n'y a rien.
+    fn unbent(&self) -> String {
+        let cables = |cables| if cables == 1 { "câble" } else { "câbles" };
+        let relations = |relations| if relations == 1 { "relation" } else { "relations" };
+        match self.retraced {
+            [0, 0] => String::new(),
+            [1, 0] => " 1 câble plié à la main sera retracé.".to_owned(),
+            [own, 0] => format!(" {} câbles pliés à la main seront retracés.", count(own)),
+            [0, 1] => " 1 relation pliée sera retracée.".to_owned(),
+            [0, own] => format!(" {} relations pliées seront retracées.", count(own)),
+            [one, other] => format!(
+                " {} {} et {} {} pliés seront retracés.",
+                count(one),
+                cables(one),
+                count(other),
+                relations(other)
+            ),
+        }
+    }
+
+    /// « 2 notes suivent, 1 reste à part. » Vide sans note à dire.
+    fn annotated(&self) -> String {
+        let follow = match self.follow {
+            0 => String::new(),
+            1 => " 1 note suit".to_owned(),
+            notes => format!(" {} notes suivent", count(notes)),
+        };
+        let apart = match (self.apart, self.follow) {
+            (0, 0) => return String::new(),
+            (0, _) => String::new(),
+            (1, 0) => " 1 note reste à part".to_owned(),
+            (notes, 0) => format!(" {} notes restent à part", count(notes)),
+            (1, _) => ", 1 reste à part".to_owned(),
+            (notes, _) => format!(", {} restent à part", count(notes)),
+        };
+        format!("{follow}{apart}.")
     }
 
     /// La même chose au lecteur d'écran, avec les touches.
@@ -511,6 +584,86 @@ mod tests {
             "Aperçu. 3 équipements déplacés, 1 verrouillé reste en place. 1 câble plié à la main sera retracé. Entrée pour garder, Échap pour refuser."
         );
         assert_eq!(made.said(true), ("Avant.", "Rien n'est changé.".to_owned()));
+    }
+
+    /// Un pli de relation perdu se dit comme celui d'un câble, en une seule phrase ; une relation droite ne se dit pas.
+    #[test]
+    fn le_bandeau_dit_les_relations_retracees() {
+        use kyf_model::{Relation, RelationKind};
+        let relation = |name: &str, a: &str, b: &str, is_bent: bool| Relation {
+            waypoints: is_bent
+                .then_some(Position { x: 30.0, y: 160.0 })
+                .into_iter()
+                .collect(),
+            ..Relation::new(
+                ObjectId::new(name),
+                RelationKind::Dependency,
+                ObjectId::new(a),
+                ObjectId::new(b),
+            )
+        };
+        let one = vec![
+            relation("r1", "RTR", "PC-1", true),
+            relation("r2", "PC-1", "PC-2", false),
+        ];
+        let two = vec![
+            relation("r1", "RTR", "PC-1", true),
+            relation("r2", "PC-1", "PC-2", true),
+        ];
+        // « Redresser » ne bouge que le routeur : la seconde relation garde son pli, et ne se compte pas.
+        for (how, relations, has_cable, left, said) in [
+            (Tidy::ByRole, &one, false, 0, " 1 relation pliée sera retracée."),
+            (
+                Tidy::ByRole,
+                &two,
+                false,
+                0,
+                " 2 relations pliées seront retracées.",
+            ),
+            (
+                Tidy::ByRole,
+                &one,
+                true,
+                0,
+                " 1 câble et 1 relation pliés seront retracés.",
+            ),
+            (
+                Tidy::ByRole,
+                &two,
+                true,
+                0,
+                " 1 câble et 2 relations pliés seront retracés.",
+            ),
+            (
+                Tidy::Straighten,
+                &two,
+                true,
+                1,
+                " 1 relation pliée sera retracée.",
+            ),
+        ] {
+            let base = askew(false).document().clone();
+            let mut links = base.links().to_vec();
+            if !has_cable {
+                links[0].waypoints.clear();
+            }
+            let document = Document::new("Étoile", base.devices().to_vec(), links).unwrap();
+            let document = document.with_relations(relations.clone()).unwrap();
+            let mut session = Session::new(document);
+            let made = preview(&session, how);
+            assert!(
+                made.said(false).1.ends_with(said),
+                "{how:?} {}",
+                made.said(false).1
+            );
+            made.keep(&mut session).unwrap();
+            let kept = session.document().relations().iter();
+            assert_eq!(
+                kept.filter(|own| !own.waypoints.is_empty()).count(),
+                left,
+                "{how:?}"
+            );
+        }
     }
 
     #[test]

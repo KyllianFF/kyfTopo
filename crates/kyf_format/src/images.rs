@@ -232,7 +232,7 @@ mod tests {
             (image.width, image.height, image.bytes.len()),
             (10_000, 1, MAX_IMAGE)
         );
-        kept.lock();
+        kept.is_locked = true;
         assert_eq!(kept.add_image(&png(1, 1)), Err(NoImage::ReadOnly));
     }
 }

@@ -110,6 +110,8 @@ impl<I: Ink> Writer<'_, I> {
             token: line.token(),
             is_bold: false,
             frame: Some(tag.frame),
+            // Son cadre le couvre.
+            ground: self.options.theme.color(Token::Plan),
             lines: vec![one_line(line.text())],
         });
     }

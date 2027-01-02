@@ -1,6 +1,8 @@
 //! Ce qu'un fichier ne porte pas, alors que ce schéma l'a. Ce qu'il n'a pas ne se dit pas.
 
-use super::{Format, mask};
+use super::table::Listing;
+use super::{Format, Wish, mask};
+use crate::note_texts;
 use kyf_model::{Device, DeviceDetails, Document, LinkDetails, PortDetails, VlanDetails};
 
 /// Ce que la phrase nomme, au plus : le reste se compte.
@@ -17,10 +19,12 @@ pub struct Lacks {
 
 impl Lacks {
     /// Ce qui manque à une image, à un PDF ou à un tableau de ce schéma. `None` : rien, ou ce format le dit d'une autre façon.
+    /// Un tableau de l'adressage dit lui-même les équipements et les adresses qui n'y sont pas ; ici, ce que le plan a de plus.
     /// `closer` : vrai si son plan a des ports, puis des débits, qu'il n'écrit que de plus près.
-    pub(super) fn of(document: &Document, format: Format, closer: (bool, bool)) -> Option<Self> {
-        let all = match format {
+    pub(super) fn of(document: &Document, wish: &Wish, closer: (bool, bool)) -> Option<Self> {
+        let all = match wish.format {
             Format::Svg | Format::Png | Format::Pdf => on_plan(document, closer),
+            Format::Csv if wish.listing == Listing::Addresses => marks(document).into(),
             Format::Csv => in_table(document),
             Format::Kyftopo | Format::KyfRev | Format::DrawIo | Format::Visio => return None,
         };
@@ -78,7 +82,7 @@ fn on_plan(document: &Document, (has_ports, has_speeds): (bool, bool)) -> Vec<Fo
     let has = |has: fn(&DeviceDetails) -> bool| details(document).any(has);
     let vlans = document.vlans();
     let mut all = vec![(has_ports, "ports"), (has_speeds, "débits")];
-    all.extend(drawn(document));
+    all.push((note_texts::are_undrawn(document), note_texts::UNDRAWN));
     all.extend([
         (
             document.aggregates().iter().any(|group| group.lacp.is_some()),
@@ -159,13 +163,13 @@ fn in_table(document: &Document) -> Vec<Found> {
         (!document.aggregates().is_empty(), "agrégats"),
     ];
     all.extend(untold(document));
-    all.extend(drawn(document));
+    all.extend(marks(document));
     all.push((!document.description().trim().is_empty(), "description du schéma"));
     all
 }
 
-/// Ce que le plan dessine autour des équipements, et qu'aucun de ces formats n'a encore.
-fn drawn(document: &Document) -> [Found; 3] {
+/// Ce qui se pose sur un plan sans être un équipement ni un câble : aucun tableau ne l'a.
+fn marks(document: &Document) -> [Found; 3] {
     [
         (!document.areas().is_empty(), "zones"),
         (!document.notes().is_empty(), "notes du plan"),

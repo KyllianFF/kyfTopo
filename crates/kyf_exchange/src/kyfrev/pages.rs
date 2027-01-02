@@ -6,6 +6,7 @@
 use super::drawn::{self, Drawn};
 use super::labels::Ports;
 use super::raw::{Loose, Raw, RawDevice, RawLink, RawManagement, RawPoint};
+use super::relations::{self, Found};
 use super::unread::{self, Tables};
 use super::{
     ImportError, Left, Losses, MAX_PAGES, Omission, RawRoute, Report, Route, Shared, details, interface_id,
@@ -15,7 +16,7 @@ use crate::drawio::{self, MAX_PAGE_NAME, Numbers, Progress, Reason, Taken};
 use kyf_catalog::GENERIC;
 use kyf_model::{
     Counted, Device, Document, MAX_LONG_DETAIL, MAX_PRESENCES, MAX_TRACES, ModelError, ObjectId, Page,
-    Presence, Trace, shorten,
+    Presence, Relation, Trace, shorten,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -189,6 +190,22 @@ impl Plan {
         Ok(plan)
     }
 
+    /// Les pages où ces deux équipements sont ensemble, dans l'ordre. `None` s'il en manque un.
+    pub fn common(&self, devices: [&ObjectId; 2]) -> Option<Vec<usize>> {
+        let [a, b] = devices.map(|device| self.spots.get(*self.ranks.get(device)?));
+        let (a, b) = (a?, b?);
+        let both = a.iter().filter(|page| b.binary_search(page).is_ok());
+        Some(both.copied().collect())
+    }
+
+    /// La page d'un équipement.
+    pub fn home(&self, device: &ObjectId) -> usize {
+        let places = self.ranks.get(device).and_then(|rank| self.places.get(*rank));
+        places
+            .and_then(|places| places.first())
+            .map_or(0, |(page, _)| *page)
+    }
+
     /// Le rang d'une page, par son identifiant.
     pub fn page(&self, id: &str) -> Option<usize> {
         self.names.get(id).copied()
@@ -253,7 +270,6 @@ pub fn read_with(
     let mut losses = Losses::default();
     let description = losses.long(std::mem::take(&mut raw.description), MAX_LONG_DETAIL);
     apart.add_losses(losses);
-    apart.add(Omission::Relations, raw.relations.0);
     apart.add(Omission::HardwareModels, raw.modeles.0);
     apart.add(Omission::Groupings, raw.ensembles.0);
     let plan = if first_format {
@@ -262,14 +278,23 @@ pub fn read_with(
         Plan::of(&mut raw)?
     };
     let mut reading = Reading::new(&plan);
-    let (document, drawn) = if first_format {
+    let (document, drawn, related) = if first_format {
         reading.go_on(0, &mut watch)?;
         let mut report = Report::default();
-        let (devices, links) = read_format_1(&mut raw, &mut reading.left, &mut report)?;
+        report.add(Omission::Relations, drawn::count(&raw.relations));
+        let (devices, links, relations) = read_format_1(&mut raw, &mut reading.left, &mut report)?;
         reading.reports[0].join(&report);
-        reading.taken[0] = taken_by(&devices, links.len());
-        let document = Document::new(title, devices, links).map_err(ImportError::Model)?;
-        (document, Drawn::default())
+        reading.taken[0] = Taken {
+            relations: relations.len(),
+            ..taken_by(&devices, links.len())
+        };
+        let document = Document::new(title, devices, links);
+        let document = document.and_then(|document| document.with_relations(relations));
+        (
+            document.map_err(ImportError::Model)?,
+            Drawn::default(),
+            Vec::new(),
+        )
     } else {
         reading.whole(&mut raw, title, &mut apart, &mut watch)?
     };
@@ -313,7 +338,14 @@ pub fn read_with(
     }
     unread::read(
         bytes,
-        Tables::new(&plan.names, &device_ranks, &drawn, &mut told, &mut told_apart),
+        Tables::new(
+            &plan.names,
+            &device_ranks,
+            [&drawn.areas, &drawn.notes],
+            &related,
+            &mut told,
+            &mut told_apart,
+        ),
     )?;
 
     let shared = told.split_off(plan.sheets.len());
@@ -408,7 +440,7 @@ impl<'p> Reading<'p> {
         title: String,
         apart: &mut Report,
         watch: &mut dyn FnMut(&Progress) -> bool,
-    ) -> Result<(Document, Drawn), ImportError> {
+    ) -> Result<(Document, Drawn, Vec<Option<usize>>), ImportError> {
         let plan = self.plan;
         let mut ids: HashSet<ObjectId> = plan.ranks.keys().cloned().collect();
         let links = raw.liens.items.iter().map(|link| link.id.as_deref());
@@ -508,7 +540,36 @@ impl<'p> Reading<'p> {
             &mut areas,
             &mut notes,
         );
+        let mut left = self.left.points;
+        let (found, related) = relations::read(
+            std::mem::take(&mut raw.relations),
+            plan,
+            &mut ids,
+            &mut left,
+            apart,
+            |pages, report| {
+                let rank = self.rank(pages);
+                self.reports[rank].join(report);
+                rank
+            },
+        );
         let home = |rank: usize| sheets.get(rank).map(|sheet| sheet.id.clone());
+        let found = found.into_iter().map(
+            |Found {
+                 relation,
+                 page,
+                 pages,
+             }| {
+                for page in pages {
+                    self.taken[page].relations += 1;
+                }
+                Relation {
+                    page: home(page),
+                    ..relation
+                }
+            },
+        );
+        let found: Vec<_> = found.collect();
         let areas = areas.into_iter().map(|(rank, mut area)| {
             self.taken[rank].areas += 1;
             area.page = home(rank);
@@ -527,8 +588,9 @@ impl<'p> Reading<'p> {
         let document = shared.put_on(document)?;
         let document = document
             .with_areas(areas)
-            .and_then(|document| document.with_notes(notes));
-        Ok((document.map_err(ImportError::Model)?, drawn))
+            .and_then(|document| document.with_notes(notes))
+            .and_then(|document| document.with_relations(found));
+        Ok((document.map_err(ImportError::Model)?, drawn, related))
     }
 
     /// Les pages du schéma. Une seule ne s'écrit pas. Un identifiant illisible, ou déjà celui d'un autre objet, est remplacé.

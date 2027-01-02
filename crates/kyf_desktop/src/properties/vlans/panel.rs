@@ -825,7 +825,11 @@ impl Vlans {
 }
 
 /// Les lignes que l'on voit, et `apart` si elle est plus loin : leur rang et leur place. Prend la hauteur de toutes.
-fn seen_rows(ui: &mut Ui, range: Range<usize>, apart: Option<usize>) -> Vec<(usize, Rect)> {
+pub(in crate::properties) fn seen_rows(
+    ui: &mut Ui,
+    range: Range<usize>,
+    apart: Option<usize>,
+) -> Vec<(usize, Rect)> {
     if range.is_empty() {
         return Vec::new();
     }

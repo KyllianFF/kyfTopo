@@ -1,7 +1,7 @@
 //! Masquer les numéros de série et d'inventaire.
 //!
-//! Un numéro ne se remplace que dans son champ, dans les descriptions et dans les notes, entier : ailleurs, le même texte est un nom, un lieu ou un
-//! modèle. Il s'y annonce, comme un numéro trop court, ou qui peut être une année. À partir de quatre signes, il s'annonce aussi collé à
+//! Un numéro ne se remplace que dans son champ, dans les descriptions, dans les notes et dans le nom d'une zone ou d'une relation, entier :
+//! ailleurs, le même texte est un nom, un lieu ou un modèle. Il s'y annonce, comme un numéro trop court, ou qui peut être une année. À partir de quatre signes, il s'annonce aussi collé à
 //! un autre mot ou à un autre numéro. Un morceau de date, lui, ne dit rien de personne.
 //!
 //! Un nombre de quatre chiffres est souvent un débit : « débit 1000 Mb/s » le garde, et il s'annonce. À partir de cinq signes, il se remplace
@@ -42,7 +42,7 @@ const NEAR: usize = 40;
 /// Ce que l'on fait des numéros dans un texte.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Reading {
-    /// Ils se remplacent : c'est une description ou une note.
+    /// Ils se remplacent : c'est une description, une note, ou le nom d'une zone ou d'une relation.
     Replaced,
     /// Ils s'annoncent.
     #[default]
@@ -194,8 +194,8 @@ impl Mask {
         }
     }
 
-    /// Le temps de lire une description ou une note.
-    pub(super) fn replacing<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+    /// Le temps de lire une description, une note ou le nom d'une zone.
+    pub fn replacing<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
         self.reads(Reading::Replaced);
         let own = read(self);
         self.reads(Reading::Told);

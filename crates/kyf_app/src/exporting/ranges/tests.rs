@@ -86,6 +86,33 @@ fn une_ligne_par_adresse_prise() {
     );
 }
 
+/// Les zones, les notes et les relations n'y sont pas, comme dans le tableau des équipements : il le dit aussi.
+#[test]
+fn ce_que_le_plan_a_de_plus_se_dit_perdu() {
+    use kyf_model::{Area, Extent, Note, NoteKind, Relation, RelationKind};
+    let size = Extent {
+        width: 200.0,
+        height: 100.0,
+    };
+    let (area, note) = (
+        Area::new(ObjectId::new("z"), Position::default(), size),
+        Note::new(ObjectId::new("n"), NoteKind::Info, "Réservé", Position::default()),
+    );
+    let ends = ["PC-Lyrane", "PC-Autre"].map(ObjectId::new);
+    let [a, b] = ends;
+    let relation = Relation::new(ObjectId::new("r"), RelationKind::Dependency, a, b);
+    let full = document().with_areas(vec![area]).unwrap();
+    let noted = full.with_notes(vec![note]).unwrap();
+    let all = noted.clone().with_relations(vec![relation]).unwrap();
+    for (document, said) in [
+        (noted, "sans zones ni notes du plan"),
+        (all, "sans zones, notes du plan ni relations entre équipements"),
+    ] {
+        let lacks = made_of(document, SHOWN).lacks.map(|own| own.whole);
+        assert_eq!(lacks.as_deref(), Some(said));
+    }
+}
+
 /// Masqué, rien du vrai ne sort, et deux lignes de la même adresse se reconnaissent encore.
 #[test]
 fn les_noms_et_les_adresses_se_masquent() {

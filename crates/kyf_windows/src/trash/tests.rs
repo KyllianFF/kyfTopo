@@ -323,3 +323,32 @@ fn la_vraie_corbeille() {
     restore(&binned, identity, &path).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "témoin");
 }
+
+/// Ce qui s'ouvrirait, sans rien ouvrir : le dossier du schéma, et jamais autre chose.
+#[test]
+fn seul_le_dossier_d_un_fichier_s_ouvre() {
+    let folder = Folder::new();
+    // Une virgule et une espace couperaient une ligne de commande, et Windows chercherait « Siège.exe » avant « Siège ».
+    let inside = folder.at("Réseaux, étage 2").join("Siège");
+    fs::create_dir_all(&inside).unwrap();
+    fs::write(inside.with_extension("exe"), b"un programme").unwrap();
+    let order = folder_to_show(&inside.join("plan.kyftopo")).unwrap();
+    let text = String::from_utf16(&order).unwrap();
+    assert_eq!(text, format!("{}\\\0", inside.display()));
+    // Même effacé, le schéma dit où chercher. Son dossier parti, rien ne s'ouvre, pas même celui d'au-dessus.
+    let gone = folder.at("parti").join("plan.kyftopo");
+    assert_eq!(kind(folder_to_show(&gone)), io::ErrorKind::NotFound);
+    for path in [
+        "plan.kyftopo",
+        r"dedans\plan.kyftopo",
+        r"C:plan.kyftopo",
+        r"\\.\C:\plan.kyftopo",
+        "C:\\a\0b\\c",
+    ] {
+        assert!(folder_to_show(Path::new(path)).is_err(), "{path:?}");
+    }
+    // Un programme n'est pas un dossier.
+    let program = inside.with_extension("exe").join("plan.kyftopo");
+    assert!(folder_to_show(&program).is_err());
+    assert_eq!(kind(show_in_folder(&gone)), io::ErrorKind::NotFound);
+}

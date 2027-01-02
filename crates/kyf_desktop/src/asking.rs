@@ -76,6 +76,7 @@ impl Shown {
         match self {
             Self::Question(question) => match question {
                 Question::Leave(_)
+                | Question::Text { .. }
                 | Question::Replace(..)
                 | Question::Conflict(_)
                 | Question::NoBin(_)
@@ -143,13 +144,15 @@ impl Asking {
     }
 
     /// Pose ce qui attend. `asks` : c'est le moment pour une question ou un refus ; `resumes` : pour ce qu'un arrêt a laissé.
-    /// Une seule chose à la fois, et ce qui est posé reste. Seule la question de la fermeture n'attend jamais. Vrai si
+    /// Une seule chose à la fois, et ce qui est posé reste. Seules les questions de la fermeture n'attendent jamais. Vrai si
     /// quelque chose vient d'arriver.
     pub fn turn(&mut self, question: Option<Question>, tabs: &Tabs, asks: bool, resumes: bool) -> bool {
         let is_free = self.setting.is_none();
         let is_clear = is_free && !self.refuses && !self.recovery.is_open() && !self.has_file();
         let is_posed = |question: &Question| {
-            matches!(question, Question::Leave(_)) || self.poses(question) || asks && is_clear
+            matches!(question, Question::Leave(_) | Question::Text { .. })
+                || self.poses(question)
+                || asks && is_clear
         };
         let posed = question.filter(is_posed);
         let is_new = posed.is_some() && posed != self.posed;
@@ -373,6 +376,7 @@ fn ask(ui: &Ui, palette: &Palette, question: &Question, asked: &Asked, is_new: b
     });
     let escape = match question {
         Question::Leave(_) => Button::Stay,
+        Question::Text { .. } => Button::TextBack,
         Question::Replace(..) | Question::Unprotected(..) | Question::Erase(_) => Button::Cancel,
         Question::NoBin(_) => Button::KeepFile,
         Question::Conflict(_) => Button::Pick(Choice::Later),

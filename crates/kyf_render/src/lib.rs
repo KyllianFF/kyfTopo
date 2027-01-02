@@ -7,6 +7,7 @@ mod mark;
 mod pale;
 mod pdf;
 mod picture;
+mod relation;
 mod sheet;
 mod svg;
 

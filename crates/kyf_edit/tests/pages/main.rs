@@ -3,6 +3,7 @@
 
 mod drawn;
 mod random;
+mod relations;
 
 use kyf_edit::{
     Arrange, Clip, Command, Counted, Ids, PageCommand, Paged, Plug, PlugPort, Refusal, Transaction,
@@ -548,6 +549,26 @@ fn ce_qui_arrive_est_sur_la_page_regardee() {
 }
 
 /// Ce que l'on note d'un équipement et de ses câbles est le même sur toutes ses pages.
+/// Une note et une zone posées arrivent aussi sur la page que l'on regarde.
+#[test]
+fn une_note_ecrite_est_sur_la_page_regardee() {
+    let size = kyf_model::Extent {
+        width: 250.0,
+        height: 40.0,
+    };
+    let note = Command::Notes(kyf_edit::NoteCommand::Add {
+        kind: kyf_model::NoteKind::Info,
+        text: "Ici".to_owned(),
+        at: at(10.0, 20.0),
+        size,
+    });
+    for page in 0..2 {
+        let (after, _) = on(&three(), page, &note);
+        let own = after.notes().last().unwrap();
+        assert_eq!(after.page_rank(own.page.as_ref()), Some(page));
+    }
+}
+
 #[test]
 fn les_details_suivent_sur_la_page_copiee() {
     let start = three();

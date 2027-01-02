@@ -1,11 +1,12 @@
 //! Supprimer.
 
-use crate::{Report, Transaction};
+use crate::{Related, Report, Transaction};
 use kyf_model::{Change, Document, ObjectId, Patch};
 use std::collections::HashSet;
 
 /// Un équipement part avec ses câbles, ses agrégats et ses relations, comme dans kyfRev. Un câble part seul : les interfaces et les
-/// agrégats de ses deux équipements restent. Un équipement verrouillé reste, avec ses câbles.
+/// agrégats de ses deux équipements restent ; une relation aussi. Une zone part sans rien de ce qu'elle contient. Ce qui est verrouillé
+/// reste, avec ses câbles.
 pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>) -> Transaction {
     removed(document, chosen, true)
 }
@@ -49,10 +50,29 @@ fn removed(document: &Document, chosen: &HashSet<&ObjectId>, keeps_locked: bool)
             patch.aggregates.push(Change::removed(rank, aggregate.clone()));
         }
     }
-    // Une relation ne tient que par ses deux équipements.
+    // Une relation ne tient que par ses deux équipements. Choisie, elle part seule.
     for (rank, relation) in document.relations().iter().enumerate() {
-        if gone.contains(&relation.a) || gone.contains(&relation.b) {
+        if chosen.contains(&relation.id) || gone.contains(&relation.a) || gone.contains(&relation.b) {
+            report.relations.push(Related::of(document, relation));
             patch.relations.push(Change::removed(rank, relation.clone()));
+        }
+    }
+    for (rank, area) in document.areas().iter().enumerate() {
+        if !chosen.contains(&area.id) {
+            continue;
+        }
+        if area.locked && keeps_locked {
+            report.locked.push(area.name.clone());
+            report.locked_areas += 1;
+        } else {
+            report.areas.push(area.name.clone());
+            patch.areas.push(Change::removed(rank, area.clone()));
+        }
+    }
+    for (rank, note) in document.notes().iter().enumerate() {
+        if chosen.contains(&note.id) {
+            report.notes += 1;
+            patch.notes.push(Change::removed(rank, note.clone()));
         }
     }
     Transaction { patch, report }

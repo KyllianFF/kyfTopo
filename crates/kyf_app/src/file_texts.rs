@@ -9,12 +9,12 @@
 //! 4. Un bouton qui ne peut pas réussir n'est pas montré.
 
 use crate::files::{
-    Doomed, Failure, Foreign, FormatError, Leftover, Lock, NotOpened, NotYet, Past, State, Trouble, Unopened,
+    Doomed, Failure, Foreign, FormatError, Leftover, Lock, NotOpened, Past, State, Trouble, Unopened,
     shown_name,
 };
 use crate::tabs::{Choice, Notice, Tab};
 use crate::texts::count;
-use kyf_model::{Counted, Document, ModelError};
+use kyf_model::{Counted, ModelError};
 use kyf_storage::{Cause, Reason};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -241,6 +241,12 @@ pub enum Button {
     Lose,
     /// [`crate::tabs::Tabs::stay`].
     Stay,
+    /// Revenir au texte que le schéma a refusé.
+    TextBack,
+    /// Le copier, puis fermer. Vrai : il y en a plusieurs.
+    CopyText(bool),
+    /// Fermer sans lui. De même.
+    LoseText(bool),
     /// [`crate::tabs::Tabs::choose`].
     Pick(Choice),
     /// [`crate::tabs::Tabs::take`], à la place du fichier.
@@ -298,6 +304,11 @@ impl Button {
             Self::InClear => "Enregistrer sans protection",
             Self::Lose => "Fermer sans garder",
             Self::Stay => "Rester",
+            Self::TextBack => "Revenir au texte",
+            Self::CopyText(false) => "Copier le texte et fermer",
+            Self::CopyText(true) => "Copier les textes et fermer",
+            Self::LoseText(false) => "Fermer sans ce texte",
+            Self::LoseText(true) => "Fermer sans ces textes",
             Self::Pick(Choice::Beside) => "Enregistrer la mienne à côté",
             Self::Pick(Choice::Mine) => "Garder la mienne",
             Self::Pick(Choice::Theirs) => "Prendre celle du disque",
@@ -336,6 +347,7 @@ impl Button {
             Self::Replace
                 | Self::InClear
                 | Self::Lose
+                | Self::LoseText(_)
                 | Self::Erase
                 | Self::EraseKept
                 | Self::EraseFile
@@ -473,7 +485,7 @@ pub fn banner(tab: &Tab, now: Duration, clock: Clock<'_>) -> Option<Banner> {
             });
         }
         State::ReadOnly(lock) => {
-            let text = locked(lock, tab.session().document());
+            let text = locked(lock).to_owned();
             (Tone::Warning, "Lecture seule.", text, &[COPY])
         }
         State::Unkept => {
@@ -519,20 +531,14 @@ fn exceeds(tab: &Tab) -> bool {
     failures.into_iter().flatten().any(is_too_large)
 }
 
-fn locked(lock: Lock, document: &Document) -> String {
-    let text = match lock {
+fn locked(lock: Lock) -> &'static str {
+    match lock {
         Lock::Attribute => "Ce fichier est protégé contre les modifications.",
         Lock::Right => "Windows ne vous laisse pas écrire dans ce fichier.",
         Lock::Newer => {
             "Ce fichier vient d'une version plus récente de kyfTopo. L'ouvrir ici ne le change pas."
         }
-        Lock::NotYet(NotYet::Relations) => {
-            "Cette version de kyfTopo ne sait pas encore modifier un tel schéma."
-        }
-    };
-    // GARDE : rien à l'écran ne montre les relations.
-    let unseen = crate::relations::unseen(document);
-    unseen.map_or_else(|| text.to_owned(), |unseen| format!("{unseen} {text}"))
+    }
 }
 
 /// « de 14 h 10 », « d'hier à 17 h 05 », « du 18 déc. à 9 h 40 ».
@@ -556,9 +562,9 @@ pub struct Phrase {
 }
 
 /// Essayer de modifier un schéma que l'on regarde seulement, pour cette raison. Une copie ne se modifierait pas mieux s'il vient d'une autre
-/// version, ou si celle-ci ne sait pas encore faire.
+/// version.
 pub fn read_only(lock: Option<Lock>) -> Phrase {
-    if let Some(Lock::Newer | Lock::NotYet(_)) = lock {
+    if let Some(Lock::Newer) = lock {
         return phrase(
             None,
             "Lecture seule : cette version de kyfTopo ne peut pas modifier ce schéma.",
@@ -818,6 +824,50 @@ pub fn leave(tab: &Tab) -> Asked {
         if exceeds(tab) { &short } else { &all },
         Button::Stay,
     )
+}
+
+/// Fermer perdrait ces textes, que le schéma a refusés. `is_stuck` : on vient de demander à les copier, et ils ne le sont pas.
+pub fn leave_text(texts: &[&str], is_stuck: bool) -> Asked {
+    let many = texts.len() > 1;
+    let last = texts.last().map_or_else(String::new, |text| first_line(text));
+    let quoted = format!("« {last} »");
+    let number = count(texts.len());
+    let (title, text) = match (many, is_stuck) {
+        (false, false) => (
+            "Ce texte n'est pas gardé".to_owned(),
+            format!("{quoted} n'est pas dans le schéma. Si vous fermez, il sera perdu."),
+        ),
+        (true, false) => (
+            "Ces textes ne sont pas gardés".to_owned(),
+            format!(
+                "{number} textes ne sont pas dans le schéma, dont {quoted}. Si vous fermez, ils seront perdus."
+            ),
+        ),
+        (false, true) => (
+            TEXT_STUCK.to_owned(),
+            format!("{STUCK} {quoted} est toujours là : rien n'est fermé."),
+        ),
+        (true, true) => (
+            "Les textes ne sont pas copiés".to_owned(),
+            format!("{STUCK} Ils sont toujours là : rien n'est fermé."),
+        ),
+    };
+    let buttons = [Button::LoseText(many), Button::CopyText(many), Button::TextBack];
+    asked(&title, &text, &buttons, Button::TextBack)
+}
+
+const TEXT_STUCK: &str = "Le texte n'est pas copié";
+const STUCK: &str = "Le presse-papiers ne répond pas.";
+
+/// « Copier » n'a pas pu : le message garde le texte, et son bouton.
+pub fn not_copied() -> String {
+    format!("{TEXT_STUCK}. {STUCK}")
+}
+
+/// Le début d'un texte, cité dans une phrase : sa première ligne écrite.
+pub fn first_line(text: &str) -> String {
+    let first = text.lines().find(|line| !line.trim().is_empty());
+    crate::details::quoted(first.unwrap_or_default().trim())
 }
 
 /// Les deux colonnes d'un conflit.
@@ -1548,8 +1598,7 @@ mod tests {
             Trouble::Refused,
         ];
         let others = [State::NoFile, State::Modified, State::Writing, State::Unkept];
-        let relations = Lock::NotYet(NotYet::Relations);
-        let locks = [Lock::Attribute, Lock::Right, Lock::Newer, relations].map(State::ReadOnly);
+        let locks = [Lock::Attribute, Lock::Right, Lock::Newer].map(State::ReadOnly);
         assert_eq!(state(State::Saved), "enregistré");
         for one in troubles
             .map(State::Trouble)
@@ -1699,6 +1748,9 @@ mod tests {
         );
         for asked in [
             leave(tab),
+            leave_text(&["Accès"], false),
+            leave_text(&["Accès"], true),
+            leave_text(&["Accès", "Câbles"], false),
             conflict(tab, clock()),
             replace(Path::new("/s/X.kyftopo")),
             unprotected(tab),

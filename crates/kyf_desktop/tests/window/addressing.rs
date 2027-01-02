@@ -727,6 +727,76 @@ fn presenter_et_la_revue_le_ferment() {
     assert!(!is_shown(&window, PANEL) && !window.state().addressing().is_open());
 }
 
+/// Un schéma qui a tout : deux pages, une zone, une note, des relations, et deux adresses écrites dans la zone et dans la note.
+fn together() -> Document {
+    let base = super::relating::everything();
+    let (mut areas, mut notes) = (base.areas().to_vec(), base.notes().to_vec());
+    areas[0].name = "Salle 10.0.20.1".to_owned();
+    notes[0].text = "Réservée : 10.0.20.2".to_owned();
+    let vlan = Vlan {
+        id: object("v20"),
+        number: VlanId::new(20).unwrap(),
+        name: "Serveurs".to_owned(),
+        color: None,
+        details: Some(Arc::new(VlanDetails {
+            subnets: vec!["10.0.20.0/24".to_owned()],
+            ..VlanDetails::default()
+        })),
+    };
+    let made = base.with_areas(areas).and_then(|made| made.with_notes(notes));
+    made.and_then(|made| made.with_vlans(vec![vlan])).unwrap()
+}
+
+/// L'adressage et les relations du schéma ne sont jamais ouverts ensemble, à toutes les tailles, et Échap ferme celui qui reste.
+#[test]
+fn les_relations_du_schema_et_lui_se_remplacent() {
+    const RELATIONS: &str = "Relations du schéma";
+    for size in [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+        let mut window = sized(size, together());
+        let relations = |window: &mut Window| {
+            if size[0] < 620.0 && is_shown(window, PANEL) {
+                // Il couvre la barre du bas, comme les autres panneaux.
+                key(window, Key::Escape);
+            }
+            super::relating::open(window);
+            super::relating::open_all(window);
+            settle(window);
+        };
+        for _ in 0..2 {
+            enter(&mut window);
+            assert!(!is_shown(&window, RELATIONS), "{size:?}");
+            relations(&mut window);
+            assert!(is_shown(&window, RELATIONS), "{size:?}");
+            assert!(
+                !is_shown(&window, PANEL) && !window.state().addressing().is_open(),
+                "{size:?}"
+            );
+        }
+        enter(&mut window);
+        key(&mut window, Key::Escape);
+        assert!(
+            !is_shown(&window, PANEL) && !is_shown(&window, RELATIONS),
+            "{size:?}"
+        );
+    }
+}
+
+/// Une adresse écrite dans une zone ou une note ne se propose pas : la recherche dit où elle est.
+#[test]
+fn une_adresse_d_une_zone_ou_d_une_note_ne_se_propose_pas() {
+    let mut window = sized([1280.0, 800.0], together());
+    enter(&mut window);
+    let known = window.state().addressing().known(window.state().session());
+    let next = known.and_then(|own| own.ranges[0].content.next()).unwrap();
+    assert_eq!(next.to_string(), "10.0.20.3");
+    for (address, place) in [("10.0.20.1", "dans une zone"), ("10.0.20.2", "dans une note")] {
+        search(&mut window, address);
+        let found = lines(&window, DETAIL);
+        assert!(found.iter().any(|line| line.contains(place)), "{found:?}");
+        key(&mut window, Key::Escape);
+    }
+}
+
 /// Ses places : le plan et la barre du bas restent au-dessus de lui, et il ne dépasse pas 1 600 de large.
 #[test]
 fn le_plan_reste_au_dessus() {
@@ -936,6 +1006,39 @@ mod images {
         enter(window);
     }
 
+    /// « Exporter », le tableau, l'adressage.
+    fn export(window: &mut Window) {
+        let tap = |window: &mut Window, start: &str| {
+            let mut all = window.query_all_by(|node| {
+                let label = node.label().unwrap_or_default();
+                label.starts_with(start) && !node.is_disabled()
+            });
+            let found = all.next().map(|node| node.click_accesskit());
+            drop(all);
+            window.run();
+            found.is_some()
+        };
+        if !tap(window, "Exporter") {
+            tap(window, "Autres commandes");
+            tap(window, "Exporter");
+        }
+        if !tap(window, "Tableau (.csv)") {
+            tap(window, "Format\u{a0}:");
+            tap(window, "Tableau (.csv)");
+        }
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(5));
+            window.step();
+            if tap(window, "Contenu\u{a0}: Adressage") {
+                break;
+            }
+        }
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(5));
+            window.step();
+        }
+    }
+
     /// La planche 2R. Écrit dans le dossier que nomme `KYFTOPO_CAPTURES`.
     #[test]
     #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]
@@ -944,7 +1047,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 18] = [
+        let scenes: [(&str, Act); 25] = [
             ("1-tableau", |window| {
                 enter(window);
             }),
@@ -985,37 +1088,7 @@ mod images {
                 window.run_steps(30);
                 window.get_by_label("La donner à PC-201").scroll_to_me();
             }),
-            ("8-export", |window| {
-                let tap = |window: &mut Window, start: &str| {
-                    let mut all = window.query_all_by(|node| {
-                        let label = node.label().unwrap_or_default();
-                        label.starts_with(start) && !node.is_disabled()
-                    });
-                    let found = all.next().map(|node| node.click_accesskit());
-                    drop(all);
-                    window.run();
-                    found.is_some()
-                };
-                if !tap(window, "Exporter") {
-                    tap(window, "Autres commandes");
-                    tap(window, "Exporter");
-                }
-                if !tap(window, "Tableau (.csv)") {
-                    tap(window, "Format\u{a0}:");
-                    tap(window, "Tableau (.csv)");
-                }
-                for _ in 0..200 {
-                    std::thread::sleep(Duration::from_millis(5));
-                    window.step();
-                    if tap(window, "Contenu\u{a0}: Adressage") {
-                        break;
-                    }
-                }
-                for _ in 0..40 {
-                    std::thread::sleep(Duration::from_millis(5));
-                    window.step();
-                }
-            }),
+            ("8-export", export),
             ("9-grand", |window| {
                 put(window, grand());
                 enter(window);
@@ -1064,6 +1137,40 @@ mod images {
                 window.run_steps(30);
                 window.get_by_label(GIVE).click_accesskit();
                 window.run();
+            }),
+            ("u1-ensemble", |window| {
+                put(window, together());
+                enter(window);
+            }),
+            ("u2-ensemble-zone", |window| {
+                put(window, together());
+                enter(window);
+                search(window, "10.0.20.1");
+            }),
+            ("u3-ensemble-relations", |window| {
+                put(window, together());
+                enter(window);
+                // Étroite, la barre du bas est dessous.
+                key(window, Key::Escape);
+                super::super::relating::open(window);
+                super::super::relating::open_all(window);
+            }),
+            ("u4-ensemble-relation-choisie", |window| {
+                put(window, together());
+                enter(window);
+                window.state_mut().session_mut().select(Some(object("copie")));
+            }),
+            ("u5-ensemble-autres", |window| {
+                put(window, together());
+                super::super::relating::open_more(window);
+            }),
+            ("u7-ensemble-vues", |window| {
+                put(window, together());
+                show_views(window);
+            }),
+            ("u6-ensemble-export", |window| {
+                put(window, together());
+                export(window);
             }),
             ("13-lecture-seule", |window| {
                 window.state_mut().session_mut().freeze(true);

@@ -2,6 +2,7 @@
 
 pub mod addresses;
 pub mod addressing;
+pub mod area_texts;
 pub mod arrange;
 pub mod clipboard;
 pub mod details;
@@ -16,10 +17,11 @@ pub mod import;
 mod index;
 pub mod launch;
 pub mod legend;
+pub mod note_texts;
 pub mod page_texts;
 pub mod plan;
 pub mod presenting;
-mod relations;
+pub mod relations;
 pub mod review;
 pub mod samples;
 pub mod session;
@@ -37,10 +39,12 @@ pub use kyf_catalog as catalog;
 pub use kyf_edit::Arrange;
 /// Les réglages du plan.
 pub use kyf_edit::ViewSetting;
+/// Ce qui se fait à une zone.
+pub use kyf_edit::{AreaCommand, AreaSetting};
 /// Ce qui se demande à un schéma, et ce que l'action en rend.
 pub use kyf_edit::{Command, Refusal, Report};
 /// Les réglages d'un équipement, d'un port et des VLAN.
-pub use kyf_edit::{DeviceSetting, PortSetting, VlanChange, VlanChoice, VlanSetting};
+pub use kyf_edit::{DeviceSetting, PortSetting, RelationSetting, VlanChange, VlanChoice, VlanSetting};
 /// Ce que propose le menu des ports, et où un câble se branche.
 pub use kyf_edit::{LinkSetting, PlugPort, PortChoice, PortMenu, Side};
 /// Ce qui se fait aux pages d'un schéma.
@@ -51,6 +55,8 @@ pub use kyf_layout::Shortcuts;
 pub use kyf_layout::Texts;
 /// Le trait d'un support.
 pub use kyf_layout::medium_stroke;
+/// Le cadre d'une zone, et sa couleur sur le plan.
+pub use kyf_layout::{area_frame, area_token, kind_token};
 /// Côté du dessin d'un équipement, selon sa taille.
 pub use kyf_layout::{mark as device_mark, side as device_side};
 /// Le document, tel que la fenêtre le lit.

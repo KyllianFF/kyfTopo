@@ -179,7 +179,10 @@ fn ce_que_kyfrev_ne_prend_pas_se_dit() {
     };
     let document = document.with_relations(vec![relation]).unwrap();
     let made = of(&Session::new(document), Format::KyfRev, NOTHING, &[]);
-    assert_eq!(made.changes[0], "1 relation entre équipements n'y est pas");
+    assert_eq!(
+        made.changes[0],
+        "1 relation n'y est pas\u{a0}: kyfRev n'a pas de mot connu pour sa sorte"
+    );
     assert!(!holds(&made.bytes, "198.51.100.7"));
     assert_eq!(made.addresses, 4);
     assert!(!made.stays_whole.contains("relations") && !made.stays_whole.contains("statuts"));

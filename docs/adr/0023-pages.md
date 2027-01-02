@@ -39,4 +39,4 @@
 
 **Ce qu'on y perd.** Changer de page recopie ce qui s'y montre. Un champ inconnu porté par une place s'en va si cette page devient la page principale de l'objet : le fichier n'a alors plus de ligne pour lui.
 
-**À revoir** quand l'écran montrera des relations : jusque-là, `kyf_app` ouvre un schéma qui en a en lecture seule.
+**Revu le 2 janvier 2027.** L'écran montre les relations, et un schéma qui en a se modifie : voir la décision 31.

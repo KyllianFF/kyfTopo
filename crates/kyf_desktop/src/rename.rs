@@ -11,12 +11,18 @@ use eframe::egui::{
     text::{CCursor, CCursorRange},
     vec2,
 };
-use kyf_app::model::{MAX_NAME, ObjectId};
+use kyf_app::model::{MAX_AREA_NAME, MAX_NAME, ObjectId};
 use kyf_app::plan::Version;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
 use kyf_scene::label::{NAME_SIZE, Side, text_size};
 use kyf_scene::{Point, View};
+
+mod area;
+mod note;
+
+pub use area::Change as AreaChange;
+pub use note::Change as NoteChange;
 
 /// Taille du nom dans le champ, au moins : de loin, il reste lisible.
 const SMALLEST: f32 = 12.0;
@@ -42,6 +48,8 @@ enum Spot {
     Plan,
     /// Dans la petite barre.
     Bar,
+    /// Dans celle d'une zone.
+    Area,
 }
 
 impl Spot {
@@ -50,7 +58,24 @@ impl Spot {
         Id::unique(match self {
             Self::Plan => "Nom sur le plan",
             Self::Bar => "Nom dans la barre",
+            Self::Area => "Nom de la zone",
         })
+    }
+
+    /// Ce que dit le champ au lecteur d'écran.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Plan | Self::Bar => NAME,
+            Self::Area => "Nom de la zone",
+        }
+    }
+
+    /// Les signes qu'il prend, au plus.
+    fn most(self) -> usize {
+        match self {
+            Self::Plan | Self::Bar => MAX_NAME,
+            Self::Area => MAX_AREA_NAME,
+        }
     }
 }
 
@@ -84,7 +109,7 @@ impl Editing {
         } else {
             return;
         };
-        self.is_typed |= catch_up(ctx, id, &mut self.text, chosen, MAX_NAME, events);
+        self.is_typed |= catch_up(ctx, id, &mut self.text, chosen, self.spot.most(), events);
     }
 }
 
@@ -115,6 +140,8 @@ pub struct Rename {
     had_typed: bool,
     /// Où est la petite barre.
     near: Option<Near>,
+    /// Celle d'une zone, si elle se voit.
+    area_bar: Option<Rect>,
 }
 
 /// Ce que montre la petite barre.
@@ -171,7 +198,11 @@ impl Rename {
     /// Ouvre le nom d'un équipement sur le plan, tout choisi. Ce qui reste à lire de cette image est pour lui. Rend le nom à garder,
     /// si Entrée ou Tab est déjà venue.
     pub fn open(&mut self, ctx: &Context, device: &ObjectId, name: &str) -> Option<Named> {
-        self.start(device, name, Spot::Plan);
+        self.open_in(ctx, device, name, Spot::Plan)
+    }
+
+    fn open_in(&mut self, ctx: &Context, device: &ObjectId, name: &str, spot: Spot) -> Option<Named> {
+        self.start(device, name, spot);
         let named = self.keys(ctx);
         if named.is_none()
             && let Some(editing) = &mut self.editing
@@ -249,7 +280,8 @@ impl Rename {
         let events: Vec<Event> = ctx.input(|input| input.events.iter().take(count).cloned().collect());
         editing.catch_up(ctx, &events);
         self.had_typed = editing.text != editing.value;
-        (!editing.text.trim().is_empty()).then_some(Named {
+        // Une zone peut ne pas avoir de nom.
+        (!editing.text.trim().is_empty() || editing.spot == Spot::Area).then_some(Named {
             device: editing.device,
             name: editing.text,
             then: Then::Leave,
@@ -275,7 +307,7 @@ impl Rename {
                     forward: !modifiers.shift,
                 }),
                 // Le clavier passe au bouton suivant, ou au précédent : egui s'en charge.
-                (Key::Tab, Spot::Bar) => Some(Then::Leave),
+                (Key::Tab, Spot::Bar | Spot::Area) => Some(Then::Leave),
                 _ => None,
             },
             _ => None,
@@ -295,7 +327,9 @@ impl Rename {
 
     /// Pose le champ sur le plan, s'il est ouvert. `corner` : le coin du plan. Rend le nom à garder.
     pub fn show(&mut self, ui: &Ui, palette: &Palette, session: &Session, corner: Pos2) -> Option<Named> {
-        let is_known = |editing: &Editing| session.document().device(&editing.device).is_some();
+        let is_known = |editing: &Editing| {
+            session.document().device(&editing.device).is_some() || session.area(&editing.device).is_some()
+        };
         self.editing.take_if(|editing| !is_known(editing));
         let named = self.keys(ui.ctx());
         let editing = self
@@ -547,10 +581,10 @@ fn write(ui: &mut Ui, palette: &Palette, editing: &mut Editing, place: Rect, fon
     }
     editing.is_shown = true;
     let (pad, _) = FIELD_PAD;
-    let field = Field::new(id, NAME)
+    let field = Field::new(id, editing.spot.label())
         .font(font)
         .room(pad, pad)
-        .most(MAX_NAME)
+        .most(editing.spot.most())
         .arrives(arrives);
     // Sur le plan, Tab passe au nom suivant.
     let field = if editing.spot == Spot::Plan {

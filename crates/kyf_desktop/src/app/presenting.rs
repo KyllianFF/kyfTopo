@@ -87,7 +87,7 @@ impl App {
             self.give_back_keyboard(id, is_keyed);
         }
         // La question qui attendait n'attend plus.
-        if self.open.tabs.question(self.open.now(ctx)).is_some() {
+        if self.question(self.open.now(ctx)).is_some() {
             self.expect_answer();
         }
         ctx.request_repaint();

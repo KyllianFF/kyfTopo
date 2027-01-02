@@ -37,8 +37,6 @@ const FAINT: (f32, f32) = (0.8, 0.55);
 const KEY_PAD: Vec2 = vec2(4.0, 0.0);
 /// Entre un menu et la bulle d'une de ses lignes.
 const BUBBLE_GAP: f32 = 4.0;
-/// Ce que dit un bouton d'un lot à venir.
-pub const SOON: &str = "Pas encore disponible";
 
 /// Un dessin au trait, posé sur une grille de 24.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +97,10 @@ pub enum Glyph {
     Grip,
     /// Ne se modifie pas.
     Lock,
+    /// Se déplace : le même cadenas, ouvert.
+    Unlock,
+    /// Un cadre en tirets, autour de ce qui est choisi.
+    Frame,
     /// Enregistrer.
     Save,
     /// Écrire.
@@ -155,6 +157,14 @@ pub enum Glyph {
     Copy,
     /// Une liste de signes : la légende.
     List,
+    /// On attend.
+    Clock,
+    /// Une fenêtre ouverte, à l'écran.
+    Screen,
+    /// Un échec.
+    Alert,
+    /// Tout est revenu comme avant.
+    Reset,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -400,11 +410,40 @@ impl Glyph {
                 line(&[(12.0, 10.0), (12.0, 14.5)]);
                 painter.circle_filled(at((12.0, 17.5)), 1.1 * scale.max(0.6), color);
             }
+            Self::Clock => {
+                ring(12.0, 12.0, 9.0);
+                line(&[(12.0, 7.0), (12.0, 12.0), (15.5, 14.0)]);
+            }
+            Self::Screen => {
+                boxes(&[(2.5, 4.0, 19.0, 13.0)]);
+                line(&[(12.0, 17.0), (12.0, 21.0)]);
+                line(&[(8.0, 21.0), (16.0, 21.0)]);
+            }
+            Self::Alert => {
+                ring(12.0, 12.0, 9.0);
+                line(&[(12.0, 7.0), (12.0, 12.5)]);
+                painter.circle_filled(at((12.0, 16.0)), 1.1 * scale.max(0.6), color);
+            }
+            Self::Reset => {
+                trace(&mut arc(12.0, 12.0, 9.0, 180.0, -137.0).chain([(3.0, 8.0)]));
+                line(&[(3.0, 3.0), (3.0, 8.0), (8.0, 8.0)]);
+            }
             Self::Lock => {
                 let place = Rect::from_min_max(at((4.5, 11.0)), at((19.5, 21.0)));
                 painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
                 let bow = arc(12.0, 7.5, 4.5, 180.0, 360.0);
                 trace(&mut [(7.5, 11.0)].into_iter().chain(bow).chain([(16.5, 11.0)]));
+            }
+            Self::Unlock => {
+                let place = Rect::from_min_max(at((4.5, 11.0)), at((19.5, 21.0)));
+                painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
+                let bow = arc(12.0, 7.5, 4.5, 180.0, 340.0);
+                trace(&mut [(7.5, 11.0)].into_iter().chain(bow));
+            }
+            Self::Frame => {
+                let edge = [(3.0, 3.0), (21.0, 3.0), (21.0, 21.0), (3.0, 21.0), (3.0, 3.0)];
+                let (full, hole) = (3.6 * scale, 2.4 * scale);
+                painter.extend(Shape::dashed_line(&edge.map(at), stroke, full, hole));
             }
             Self::Save => {
                 let edge = [(4.0, 4.0), (16.0, 4.0), (20.0, 8.0), (20.0, 20.0), (4.0, 20.0)];
@@ -777,13 +816,6 @@ impl<'a> Button<'a> {
         self
     }
 
-    /// Un bouton d'un lot à venir : à sa place, mais inactif.
-    pub fn soon(mut self) -> Self {
-        self.enabled = false;
-        self.tip = Some(SOON);
-        self
-    }
-
     fn pad(&self) -> f32 {
         if self.tight { 6.0 } else { 10.0 }
     }
@@ -872,11 +904,6 @@ impl<'a> Button<'a> {
         if let Some(is_open) = self.expands {
             ui.ctx()
                 .accesskit_node_builder(response.id, |node| node.set_expanded(is_open));
-        }
-        if self.tip == Some(SOON) {
-            ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_description(SOON.to_owned());
-            });
         }
 
         let is_contrast = palette.scene == Scene::Contrast;
@@ -1095,13 +1122,6 @@ impl<'a> Line<'a> {
     /// Rend la ligne inactive si `enabled` est faux : rien, pour l'instant, à faire de ce qui est choisi.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
-        self
-    }
-
-    /// Une ligne d'un lot à venir : à sa place, mais inactive.
-    pub fn soon(mut self) -> Self {
-        self.enabled = false;
-        self.why = Some(SOON);
         self
     }
 

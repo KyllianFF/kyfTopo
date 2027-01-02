@@ -11,6 +11,7 @@ use kyf_scene::theme::Theme;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read as _;
 
+mod relations;
 mod sheets;
 
 /// Les fichiers d'une archive, dépliés sans l'aide de notre lecteur.

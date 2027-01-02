@@ -27,6 +27,7 @@ impl App {
         self.tools.disarm(self.open.session_mut());
         self.review.close();
         self.leave_vlans(ui.ctx());
+        self.all_relations.close();
         let by_mouse = ui.input(|input| input.pointer.any_released());
         self.addressing.open(!by_mouse);
         ui.ctx().request_repaint();

@@ -1,0 +1,167 @@
+HKEY_CURRENT_USER\Software\Classes\.fh
+HKEY_CURRENT_USER\Software\Classes\.fh\OpenWithProgids
+HKEY_CURRENT_USER\Software\Classes\.fh\OpenWithProgids :: AppXtmyvd154r75whynphdjyax5d711yvn0s    REG_NONE
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n :: (Default)    REG_SZ    Feedback Hub
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n :: NoRecentlyInstalledPrompt    REG_NONE
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Application
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Application :: AppUserModelID    REG_SZ    Microsoft.WindowsFeedbackHub_8wekyb3d8bbwe!App
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Application :: ApplicationCompany    REG_SZ    Microsoft Corporation
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Application :: ApplicationDescription    REG_SZ    ms-resource:AppDescription
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Application :: ApplicationIcon    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubAppList.png}
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Application :: ApplicationName    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppStoreName}
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\DefaultIcon
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\DefaultIcon :: (Default)    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubAppList.png}
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Shell
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Shell\open
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Shell\open :: ActivatableClassId    REG_SZ    App.AppX8a058m3z7bwmc7kksebm2xhka70zvkt2.mca
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Shell\open :: ContractId    REG_SZ    Windows.Protocol
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Shell\open :: DesiredInitialViewState    REG_DWORD    0x0
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Shell\open :: PackageId    REG_SZ    Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Shell\open\command
+HKEY_CURRENT_USER\Software\Classes\AppXm4fjth7rfv9b2vppk3w1gcpsf4gy9r3n\Shell\open\command :: DelegateExecute    REG_SZ    {4ED3A719-CEA8-4BD9-910D-E252F997AFC2}
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt :: (Default)    REG_SZ    Feedback Hub
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt :: NoRecentlyInstalledPrompt    REG_NONE
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Application
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Application :: AppUserModelID    REG_SZ    Microsoft.WindowsFeedbackHub_8wekyb3d8bbwe!App
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Application :: ApplicationCompany    REG_SZ    Microsoft Corporation
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Application :: ApplicationDescription    REG_SZ    ms-resource:AppDescription
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Application :: ApplicationIcon    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubAppList.png}
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Application :: ApplicationName    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppStoreName}
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\DefaultIcon
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\DefaultIcon :: (Default)    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubAppList.png}
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Shell
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Shell\open
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Shell\open :: ActivatableClassId    REG_SZ    App.AppXwjp32rdaz7q4r04bpnrrb7tp1aqmcb04.mca
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Shell\open :: ContractId    REG_SZ    Windows.Protocol
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Shell\open :: DesiredInitialViewState    REG_DWORD    0x0
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Shell\open :: PackageId    REG_SZ    Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Shell\open\command
+HKEY_CURRENT_USER\Software\Classes\AppXmrzewgswm3y60fdz9attr7pr39wrb9dt\Shell\open\command :: DelegateExecute    REG_SZ    {4ED3A719-CEA8-4BD9-910D-E252F997AFC2}
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2 :: (Default)    REG_SZ    Feedback Hub
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2 :: NoRecentlyInstalledPrompt    REG_NONE
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Application
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Application :: AppUserModelID    REG_SZ    Microsoft.WindowsFeedbackHub_8wekyb3d8bbwe!App
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Application :: ApplicationCompany    REG_SZ    Microsoft Corporation
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Application :: ApplicationDescription    REG_SZ    ms-resource:AppDescription
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Application :: ApplicationIcon    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubAppList.png}
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Application :: ApplicationName    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppStoreName}
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\DefaultIcon
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\DefaultIcon :: (Default)    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubAppList.png}
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Shell
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Shell\open
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Shell\open :: ActivatableClassId    REG_SZ    App.AppXv1csxjnmmbpq0h094fkt3jmvgk44744g.mca
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Shell\open :: ContractId    REG_SZ    Windows.Protocol
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Shell\open :: DesiredInitialViewState    REG_DWORD    0x0
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Shell\open :: PackageId    REG_SZ    Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Shell\open\command
+HKEY_CURRENT_USER\Software\Classes\AppXsbz2fdbdmn6pz7xyd3zc95j9syhcnyc2\Shell\open\command :: DelegateExecute    REG_SZ    {4ED3A719-CEA8-4BD9-910D-E252F997AFC2}
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s :: NoRecentlyInstalledPrompt    REG_NONE
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Application
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Application :: AppUserModelID    REG_SZ    Microsoft.WindowsFeedbackHub_8wekyb3d8bbwe!App
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Application :: ApplicationCompany    REG_SZ    Microsoft Corporation
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Application :: ApplicationDescription    REG_SZ    ms-resource:AppDescription
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Application :: ApplicationIcon    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubAppList.png}
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Application :: ApplicationName    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppStoreName}
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\DefaultIcon
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\DefaultIcon :: (Default)    REG_SZ    C:\Program Files\WindowsApps\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\images\icon.png
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Shell
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Shell :: (Default)    REG_SZ    open
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Shell\open
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Shell\open :: ActivatableClassId    REG_SZ    App.AppXy43cfp9n8c3fafw81yc0qnrmta797zn0.mca
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Shell\open :: ContractId    REG_SZ    Windows.File
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Shell\open :: DesiredInitialViewState    REG_DWORD    0x0
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Shell\open :: PackageId    REG_SZ    Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Shell\open\command
+HKEY_CURRENT_USER\Software\Classes\AppXtmyvd154r75whynphdjyax5d711yvn0s\Shell\open\command :: DelegateExecute    REG_SZ    {4ED3A719-CEA8-4BD9-910D-E252F997AFC2}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.BackgroundTasks\PackageId\MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.BackgroundTasks\PackageId\MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe\ActivatableClassId
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.BackgroundTasks\PackageId\MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe\ActivatableClassId\Windows.Networking.BackgroundTransfer.Internal.BackgroundTransferTask.ClassId.1
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.BackgroundTasks\PackageId\MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe\ActivatableClassId\Windows.Networking.BackgroundTransfer.Internal.BackgroundTransferTask.ClassId.1 :: Description    REG_SZ
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.BackgroundTasks\PackageId\MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe\ActivatableClassId\Windows.Networking.BackgroundTransfer.Internal.BackgroundTransferTask.ClassId.1 :: DisplayName    REG_SZ
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.BackgroundTasks\PackageId\MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe\ActivatableClassId\Windows.Networking.BackgroundTransfer.Internal.BackgroundTransferTask.ClassId.1 :: Icon    REG_SZ    icon.png
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.BackgroundTasks\PackageId\MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe\ActivatableClassId\Windows.Networking.BackgroundTransfer.Internal.BackgroundTransferTask.ClassId.1 :: Vendor    REG_SZ
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.BackgroundTasks\PackageId\MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe\ActivatableClassId\Windows.Networking.BackgroundTransfer.Internal.BackgroundTransferTask.ClassId.1\CustomProperties
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.BackgroundTasks\PackageId\MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe\ActivatableClassId\Windows.Networking.BackgroundTransfer.Internal.BackgroundTransferTask.ClassId.1\CustomProperties :: Capabilities    REG_DWORD    0x1004
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.BackgroundTasks\PackageId\MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe\ActivatableClassId\Windows.Networking.BackgroundTransfer.Internal.BackgroundTransferTask.ClassId.2
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.BackgroundTasks\PackageId\MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe\ActivatableClassId\Windows.Networking.BackgroundTransfer.Internal.BackgroundTransferTask.ClassId.2 :: Description    REG_SZ
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.BackgroundTasks\PackageId\MicrosoftCorporationII.WindowsSubsystemForLinux_3.0.5.0_x64__8wekyb3d8bbwe\ActivatableClassId\Windows.Networking.BackgroundTransfer.Internal.BackgroundTransferTask.ClassId.2 :: DisplayName    REG_SZ
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.File\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.File\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.File\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXy43cfp9n8c3fafw81yc0qnrmta797zn0.mca
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.File\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXy43cfp9n8c3fafw81yc0qnrmta797zn0.mca :: Description    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppDescription}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.File\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXy43cfp9n8c3fafw81yc0qnrmta797zn0.mca :: DisplayName    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppStoreName}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.File\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXy43cfp9n8c3fafw81yc0qnrmta797zn0.mca :: Icon    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubMedTile.png}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.File\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXy43cfp9n8c3fafw81yc0qnrmta797zn0.mca :: Vendor    REG_SZ    Microsoft Corporation
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.File\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXy43cfp9n8c3fafw81yc0qnrmta797zn0.mca\CustomProperties
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.File\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXy43cfp9n8c3fafw81yc0qnrmta797zn0.mca\CustomProperties :: SupportedFileTypes    REG_SZ    .fh
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe\ActivatableClassId
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe\ActivatableClassId\App
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe\ActivatableClassId\App :: Description    REG_SZ    @{Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe?ms-resource://Microsoft.Windows.NarratorQuickStart/Resources/AppDescription}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe\ActivatableClassId\App :: DisplayName    REG_SZ    @{Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe?ms-resource://Microsoft.Windows.NarratorQuickStart/Resources/AppDisplayName}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe\ActivatableClassId\App :: Icon    REG_SZ    @{Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe?ms-resource://Microsoft.Windows.NarratorQuickStart/Files/assets/NarratorMedTile.png}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe\ActivatableClassId\App :: Vendor    REG_SZ    @{Microsoft.Windows.NarratorQuickStart_10.0.26100.1_neutral_neutral_8wekyb3d8bbwe?ms-resource://Microsoft.Windows.NarratorQuickStart/Resources/PublisherDisplayName}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App :: Description    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppDescription}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App :: DisplayName    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppStoreName}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App :: Icon    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubMedTile.png}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Launch\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App :: Vendor    REG_SZ    Microsoft Corporation
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppX8a058m3z7bwmc7kksebm2xhka70zvkt2.mca
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppX8a058m3z7bwmc7kksebm2xhka70zvkt2.mca :: Description    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppDescription}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppX8a058m3z7bwmc7kksebm2xhka70zvkt2.mca :: DisplayName    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppStoreName}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppX8a058m3z7bwmc7kksebm2xhka70zvkt2.mca :: Icon    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubMedTile.png}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppX8a058m3z7bwmc7kksebm2xhka70zvkt2.mca :: Vendor    REG_SZ    Microsoft Corporation
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppX8a058m3z7bwmc7kksebm2xhka70zvkt2.mca\CustomProperties
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppX8a058m3z7bwmc7kksebm2xhka70zvkt2.mca\CustomProperties :: Name    REG_SZ    windows-feedback
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXv1csxjnmmbpq0h094fkt3jmvgk44744g.mca
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXv1csxjnmmbpq0h094fkt3jmvgk44744g.mca :: Description    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppDescription}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXv1csxjnmmbpq0h094fkt3jmvgk44744g.mca :: DisplayName    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppStoreName}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXv1csxjnmmbpq0h094fkt3jmvgk44744g.mca :: Icon    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubMedTile.png}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXv1csxjnmmbpq0h094fkt3jmvgk44744g.mca :: Vendor    REG_SZ    Microsoft Corporation
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXv1csxjnmmbpq0h094fkt3jmvgk44744g.mca\CustomProperties
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXv1csxjnmmbpq0h094fkt3jmvgk44744g.mca\CustomProperties :: Name    REG_SZ    feedback-hub
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXwjp32rdaz7q4r04bpnrrb7tp1aqmcb04.mca
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXwjp32rdaz7q4r04bpnrrb7tp1aqmcb04.mca :: Description    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppDescription}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXwjp32rdaz7q4r04bpnrrb7tp1aqmcb04.mca :: DisplayName    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppStoreName}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXwjp32rdaz7q4r04bpnrrb7tp1aqmcb04.mca :: Icon    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubMedTile.png}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXwjp32rdaz7q4r04bpnrrb7tp1aqmcb04.mca :: Vendor    REG_SZ    Microsoft Corporation
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXwjp32rdaz7q4r04bpnrrb7tp1aqmcb04.mca\CustomProperties
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.Protocol\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXwjp32rdaz7q4r04bpnrrb7tp1aqmcb04.mca\CustomProperties :: Name    REG_SZ    insiderhub
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.ShareTarget
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App :: Description    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppDescription}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App :: DisplayName    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppStoreName}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App :: Icon    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubMedTile.png}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App :: Vendor    REG_SZ    Microsoft Corporation
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App\CustomProperties
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App\CustomProperties :: SupportedDataFormats    REG_SZ    Bitmap
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App\CustomProperties :: SupportedFileTypes    REG_SZ    .jpeg;.jpg;.png
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.UpdateTask
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.UpdateTask\PackageId
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.UpdateTask\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.UpdateTask\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.UpdateTask\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXzhfqa4p2pxce26y7w5yn9gse2mww45c8.mca
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.UpdateTask\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXzhfqa4p2pxce26y7w5yn9gse2mww45c8.mca :: Description    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppDescription}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.UpdateTask\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXzhfqa4p2pxce26y7w5yn9gse2mww45c8.mca :: DisplayName    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Resources/AppStoreName}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.UpdateTask\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXzhfqa4p2pxce26y7w5yn9gse2mww45c8.mca :: Icon    REG_SZ    @{Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsFeedbackHub/Files/Assets/FeedbackHubMedTile.png}
+HKEY_CURRENT_USER\Software\Classes\Extensions\ContractId\Windows.UpdateTask\PackageId\Microsoft.WindowsFeedbackHub_1.2512.16303.0_x64__8wekyb3d8bbwe\ActivatableClassId\App.AppXzhfqa4p2pxce26y7w5yn9gse2mww45c8.mca :: Vendor    REG_SZ    Microsoft Corporation
+HKEY_CURRENT_USER\Software\Classes\feedback-hub
+HKEY_CURRENT_USER\Software\Classes\feedback-hub :: (Default)    REG_SZ    URL:feedback-hub
+HKEY_CURRENT_USER\Software\Classes\feedback-hub :: URL Protocol    REG_SZ
+HKEY_CURRENT_USER\Software\Classes\insiderhub
+HKEY_CURRENT_USER\Software\Classes\insiderhub :: (Default)    REG_SZ    URL:insiderhub
+HKEY_CURRENT_USER\Software\Classes\insiderhub :: URL Protocol    REG_SZ
+HKEY_CURRENT_USER\Software\Classes\windows-feedback
+HKEY_CURRENT_USER\Software\Classes\windows-feedback :: (Default)    REG_SZ    URL:windows-feedback
+HKEY_CURRENT_USER\Software\Classes\windows-feedback :: URL Protocol    REG_SZ

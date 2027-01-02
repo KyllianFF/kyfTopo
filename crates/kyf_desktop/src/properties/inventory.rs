@@ -369,6 +369,21 @@ impl Properties {
         }));
     }
 
+    /// L'état d'une relation. Rend celui que l'on vient d'y prendre.
+    pub(super) fn status(&mut self, ui: &mut Ui, see: &See<'_>, own: Status) -> Option<Status> {
+        let all = details::STATUSES.iter();
+        let pick = Pick {
+            name: details::STATUS,
+            shown: details::status_name(own),
+            sign: Some(own),
+            differs: false,
+            menu: STATUS_MENU,
+            lines: all.map(|(one, name)| (*name, Some(*one), own == *one)).collect(),
+        };
+        let rank = self.pick(ui, see, &pick)?;
+        details::STATUSES.get(rank).map(|(one, _)| *one)
+    }
+
     /// Un choix, sous son libellé. Rend le rang de ce que l'on vient d'y prendre. En lecture seule, c'est un champ : il se copie.
     fn pick(&mut self, ui: &mut Ui, see: &See<'_>, pick: &Pick<'_>) -> Option<usize> {
         let palette = see.palette;

@@ -8,8 +8,8 @@ use super::pages::{Memories, Sheet, Turn, weight};
 use crate::focus::Target;
 use crate::plan::{Draft, Plan, Version};
 use crate::shortcuts::Action;
-use kyf_edit::{Command, Extra, PageCommand, Refusal, Report, Transaction};
-use kyf_format::{Access, Forgotten, Kept};
+use kyf_edit::{Clip, Command, Extra, PageCommand, Refusal, RelationSetting, Report, Transaction};
+use kyf_format::{Access, Forgotten, Kept, Kinds};
 use kyf_layout::{Gesture, Hints, Lost};
 use kyf_model::{Change, Device, Document, Landing, ModelError, ObjectId, Patch, Position};
 use kyf_scene::{Point, Scene};
@@ -156,7 +156,13 @@ impl Live {
         self.by
     }
 
-    /// Vrai pour un équipement déplacé, ou un câble qui en touche un : ses étiquettes ne sont plus à leur place dans le plan.
+    /// Ce qui bouge, câbles compris.
+    pub(super) fn moved(&self) -> impl Iterator<Item = &ObjectId> {
+        self.touched.iter()
+    }
+
+    /// Vrai pour un équipement ou une zone que l'on déplace, ou un câble qui en touche un : ses étiquettes ne sont plus à leur place dans
+    /// le plan.
     pub fn touches(&self, id: &ObjectId) -> bool {
         self.touched.contains(id)
     }
@@ -178,6 +184,37 @@ impl Session {
     pub fn play(&mut self, command: &Command) -> Result<Option<Report>, Refused> {
         let (changed, report) = self.run(command)?;
         Ok(changed.then_some(report))
+    }
+
+    /// Colle cette copie, décalée d'autant, comme [`Session::play`]. `kinds` : les sortes de ses relations que cette version ne connaît pas ;
+    /// elles le restent.
+    ///
+    /// # Errors
+    /// Comme [`Session::play`].
+    pub(crate) fn paste(
+        &mut self,
+        clip: &Arc<Clip>,
+        by: Position,
+        kinds: &Kinds,
+    ) -> Result<Option<Report>, Refused> {
+        let before = self.document.relations().len();
+        let clip = Arc::clone(clip);
+        let paste = Command::Paste {
+            clip: Arc::clone(&clip),
+            by,
+        };
+        let done = self.play(&paste)?;
+        if done.is_some() && !kinds.is_empty() {
+            let new = self.document.relations().iter().skip(before);
+            let words = kinds.given(clip.relations().zip(new.map(|own| &own.id)));
+            Arc::make_mut(&mut self.kept).forget(&words);
+            self.history.revise(|done, _| {
+                if let Some(step) = done {
+                    step.words = words;
+                }
+            });
+        }
+        Ok(done)
     }
 
     /// Joue une commande qui complète la précédente : si rien n'a changé depuis l'état `since`, les deux s'annulent ensemble. Seul un
@@ -300,13 +337,18 @@ impl Session {
                 (step.pages, step.lone) = (Some((before, after)), lone);
             }
         });
-        if let Some(first) = report.added.first() {
-            self.move_keyboard(&first.id);
-            self.select_only(report.added.iter().map(|added| added.id.clone()));
-            self.chained = from.map(|from| (first.id.clone(), from));
+        let arrived = report.added.iter().map(|added| &added.id).chain(&report.drawn);
+        let arrived: Vec<ObjectId> = arrived.cloned().collect();
+        if let Some(first) = arrived.first() {
+            self.move_keyboard(first);
+            self.select_only(arrived.iter().cloned());
+            self.chained = from.map(|from| (first.clone(), from));
         } else if let Some(linked) = &report.linked {
             self.move_keyboard(&linked.id);
             self.select_only([linked.id.clone()]);
+        } else if let (Command::Relate { b, .. }, Some(own)) = (command, &report.related) {
+            self.move_keyboard(b);
+            self.select_only([own.id.clone()]);
         }
         Ok((true, report))
     }
@@ -336,13 +378,17 @@ impl Session {
         }
     }
 
-    /// Une commande qui ne change pas le document remplace pourtant une négociation que cette version ne connaît pas : l'écran n'en montrait
-    /// aucune de retenue, et « Non précisé » est un choix comme un autre. Un pas à annuler. Vrai si c'est fait.
+    /// Une commande qui ne change pas le document remplace pourtant un mot que cette version ne connaît pas : l'écran ne montrait aucun choix
+    /// de retenu, et « Non précisé », ou une dépendance, est un choix comme un autre. Un pas à annuler. Vrai si c'est fait.
     fn replace_word(&mut self, command: &Command) -> bool {
-        let Command::SetLacp { bundle, .. } = command else {
-            return false;
+        let words = match command {
+            Command::SetLacp { bundle, .. } => self.kept.unknown_negotiation(bundle),
+            Command::SetRelation {
+                relation,
+                setting: RelationSetting::Kind(_),
+            } => self.kept.unknown_relation(relation),
+            _ => return false,
         };
-        let words = self.kept.unknown_negotiation(bundle);
         if words.is_empty() {
             return false;
         }
@@ -552,6 +598,7 @@ impl Session {
 
     /// Remet d'accord le survol et le relief avec le plan et le document.
     pub(super) fn look_again(&mut self) {
+        self.redraw_areas();
         self.aside = Arc::new(self.set_aside());
         self.hovered = self.hovered.filter(|target| !self.aside.contains(target));
         self.refocus();
@@ -564,8 +611,9 @@ impl Session {
         // Dans un agrégat, les autres câbles restent à leur place, et lui avec eux.
         let apart = self.apart.as_ref().and_then(|id| plan.target(id.as_str()));
         let apart = apart.filter(|target| self.objects(*target).len() == 1);
+        let areas = self.late.aside();
         if live.is_none() && self.seen == plan.version() {
-            return apart.into_iter().collect();
+            return apart.into_iter().chain(areas).collect();
         }
         let own: HashSet<&ObjectId> = self.sheet.links().iter().map(|link| &link.id).collect();
         let is_touched = |id: &ObjectId| live.is_some_and(|live| live.touches(id));
@@ -590,6 +638,7 @@ impl Session {
             .chain(sets)
             .chain(apart)
             .chain(exits)
+            .chain(areas)
             .collect()
     }
 
@@ -607,6 +656,7 @@ impl Session {
             document: Arc::clone(&self.sheet),
             memory: Arc::clone(&self.memory),
             following: self.following.clone(),
+            newer: self.newer_kinds(),
         }
     }
 
@@ -677,15 +727,24 @@ impl Session {
         });
     }
 
-    /// Commence à déplacer des équipements. Une sélection se donne telle quelle, câbles et équipements verrouillés
-    /// compris : ils restent. Faux s'il n'y a rien à déplacer, ou si un déplacement est déjà en cours.
+    /// Commence à déplacer des équipements, des zones et des notes. Une sélection se donne telle quelle, câbles et objets verrouillés
+    /// compris : ils restent. Une zone n'emporte pas d'elle-même ce qu'elle contient : voir [`Session::with_inside`]. Faux s'il n'y a rien
+    /// à déplacer, ou si un déplacement est déjà en cours.
     ///
     /// # Errors
     /// Un objet inconnu, ou un schéma en lecture seule : rien ne commence.
     pub fn start_drag(&mut self, objects: Vec<ObjectId>) -> Result<bool, Refused> {
         self.can_change()?;
         kyf_edit::reach(&self.document, &objects, Position::default())?;
-        let can_move = |id: &ObjectId| self.sheet.device(id).is_some_and(|device| !device.locked);
+        let areas = self.sheet.areas().iter().filter(|area| !area.locked);
+        let drawn: HashSet<&ObjectId> = areas
+            .map(|area| &area.id)
+            .chain(self.sheet.notes().iter().map(|note| &note.id))
+            .collect();
+        let can_move = |id: &ObjectId| match self.sheet.device(id) {
+            Some(device) => !device.locked,
+            None => drawn.contains(id),
+        };
         let objects: Vec<ObjectId> = objects.into_iter().filter(can_move).collect();
         let mut touched: HashSet<ObjectId> = objects.iter().cloned().collect();
         if touched.is_empty() || self.drag.is_some() {
@@ -730,6 +789,7 @@ impl Session {
         let frame = drag.gesture.frame(by);
         drag.live.moving = drag.gesture.scene(frame, by);
         drag.live.by = by;
+        self.redraw_areas();
         Ok(true)
     }
 

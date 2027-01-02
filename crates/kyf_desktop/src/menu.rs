@@ -8,13 +8,19 @@ use crate::theme::Palette;
 use crate::widgets::{Glyph, Line, menu_rule, menu_title};
 use eframe::egui::{self, Popup, PopupKind, Pos2, SetOpenCommand, Ui, accesskit::Role};
 use kyf_app::Arrange;
+use kyf_app::area_texts;
 use kyf_app::arrange::devices;
 use kyf_app::details::{self, READ_ONLY};
-use kyf_app::model::ObjectId;
+use kyf_app::model::{NoteKind, ObjectId};
+use kyf_app::note_texts;
 use kyf_app::page_texts;
+use kyf_app::relations;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::texts;
+
+mod areas;
+mod notes;
 
 /// Largeur du menu.
 const WIDTH: f32 = 230.0;
@@ -37,6 +43,12 @@ pub enum Choice {
     Also(also::Page),
     /// Les retirer de toutes les pages.
     Erase,
+    /// Choisir ce que contiennent les zones choisies.
+    Content,
+    /// Verrouiller la place des zones choisies, ou la libérer.
+    LockAreas(bool),
+    /// Donner cette sorte aux notes choisies.
+    NoteKind(NoteKind),
 }
 
 /// Ferme le menu, s'il est ouvert : on vient de toucher au plan.
@@ -88,8 +100,15 @@ impl Menu {
                 return;
             }
             menu_title(ui, palette, &title(session, &self.target), width);
-            let devices = devices(session, &self.target);
-            if devices == 0 {
+            let are_areas = areas::concerns(session, &self.target);
+            let moves = devices(session, &self.target);
+            let are_notes = notes::concerns(session, &self.target);
+            let devices = if are_areas || are_notes { 0 } else { moves };
+            if are_areas {
+                asked = areas::lines(ui, palette, session, &self.target, width);
+            } else if are_notes {
+                asked = notes::lines(ui, palette, session, &self.target, width);
+            } else if devices == 0 {
                 asked = cables(ui, palette, session, &self.target, width);
             }
             if let [only] = &*self.target
@@ -133,8 +152,8 @@ impl Menu {
                 }
             }
             menu_rule(ui, palette, width);
-            if devices > 1 {
-                let how = arrange::lines(ui, palette, (devices, session.changes()), width);
+            if moves > 1 {
+                let how = arrange::lines(ui, palette, (moves, session.changes()), width);
                 asked = how.map(Choice::Arrange).or(asked);
                 menu_rule(ui, palette, width);
             }
@@ -169,7 +188,7 @@ impl Menu {
     }
 }
 
-/// Les lignes des câbles seuls : les réunir s'il y en a plusieurs, puis leurs propriétés.
+/// Les lignes des câbles et des relations seuls : réunir les câbles s'il y en a plusieurs, puis leurs propriétés.
 fn cables(
     ui: &mut Ui,
     palette: &Palette,
@@ -178,7 +197,8 @@ fn cables(
     width: f32,
 ) -> Option<Choice> {
     let mut asked = None;
-    if target.len() > 1 {
+    let is_cable = target.iter().all(|id| session.link(id).is_some());
+    if target.len() > 1 && is_cable {
         let refusal = details::unite_cables(session.document(), target).err();
         let line = Line::new(Role::MenuItem, details::UNITE, width);
         let line = match &refusal {
@@ -212,9 +232,27 @@ fn title(session: &Session, target: &[ObjectId]) -> String {
     match target {
         [id] => match session.document().device(id) {
             Some(device) => device.name.clone(),
-            None => session.name(id).unwrap_or_default(),
+            None => match session.area(id) {
+                Some(area) => area_texts::name(area).to_owned(),
+                None => match session.note(id) {
+                    Some(note) => note_texts::title(note),
+                    None => match session.relation(id) {
+                        Some(own) => relations::line(session.document(), own, session.has_newer_kind(id)),
+                        None => session.name(id).unwrap_or_default(),
+                    },
+                },
+            },
         },
-        all if devices(session, all) == 0 => details::several(0, all.len()),
+        all if notes::concerns(session, all) => match all.iter().all(|id| session.note(id).is_some()) {
+            true => format!("{} notes", all.len()),
+            false => format!("{} objets", all.len()),
+        },
+        all if areas::concerns(session, all) => match all.iter().all(|id| session.area(id).is_some()) {
+            true => format!("{} zones", all.len()),
+            false => format!("{} objets", all.len()),
+        },
+        all if all.iter().all(|id| session.link(id).is_some()) => details::several(0, all.len()),
+        all if all.iter().all(|id| session.relation(id).is_some()) => relations::counted(all.len()),
         all => texts::elements(all.len()),
     }
 }

@@ -43,6 +43,8 @@ pub struct Flaws {
     pub stacked: usize,
     /// Équipements hors de la rangée des leurs, et écarts inégaux dans une rangée.
     pub astray: usize,
+    /// Noms et équipements qui sortent de leur zone, ou entrent dans celle d'un autre : voir [`super::spills`], qui les compte à part.
+    pub spilled: usize,
 }
 
 impl Flaws {
@@ -61,14 +63,16 @@ impl Flaws {
 
     /// Vrai si l'on y gagne, tout compté. Des croisements de moins ne rachètent rien : ils se suivent déjà de l'œil.
     pub fn gains_on(&self, other: &Self) -> bool {
-        let all = |flaws: &Self| TANGLE * (flaws.covered + flaws.crossed + flaws.merged + flaws.astray);
+        let all = |flaws: &Self| {
+            TANGLE * (flaws.covered + flaws.crossed + flaws.merged + flaws.astray + flaws.spilled)
+        };
         let more = self.tangled.saturating_sub(other.tangled);
         !self.costs_more_than(other) && all(self) + more < all(other)
     }
 
     /// Ce que rien ne rachète.
     fn costs_more_than(&self, other: &Self) -> bool {
-        self.hidden > other.hidden || self.stacked > other.stacked
+        self.hidden > other.hidden || self.stacked > other.stacked || self.spilled > other.spilled
     }
 }
 

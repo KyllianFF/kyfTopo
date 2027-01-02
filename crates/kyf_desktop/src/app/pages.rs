@@ -19,10 +19,13 @@ impl App {
         if page == self.session().page() || page >= self.session().document().page_count() {
             return;
         }
+        // Le second équipement d'une relation peut être sur l'autre page : elle reste en main.
+        let own = self.tools.lay_relation();
         self.leave_plan(ctx);
         self.uncovers = !self.session().has_seen(page);
         self.session_mut().go_to_page(page);
         self.arrive_page(ctx);
+        self.tools.lift_relation(own);
         ctx.request_repaint();
     }
 

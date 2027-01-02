@@ -271,7 +271,8 @@ pub fn run(folder: Option<String>) -> Result<(), Box<dyn Error>> {
         let stop = AtomicBool::new(false);
         let texts = Texts::of(&document);
         let start = Instant::now();
-        let ranged = tiers::by_role(&document, &texts, &[], &Held::default(), &stop).unwrap_or_default();
+        let ranged = tiers::by_role(&document, &texts, &[], &Held::default(), &stop);
+        let ranged = ranged.unwrap_or_default().devices;
         let (time, count) = (start.elapsed(), ranged.len());
         let start = Instant::now();
         let order = Order::new(&Session::new(document.clone()), Tidy::Straighten)?;

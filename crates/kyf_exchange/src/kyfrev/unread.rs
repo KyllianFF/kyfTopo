@@ -3,7 +3,6 @@
 //! Le fichier est relu d'un bout à l'autre sans rien garder d'autre que des comptes. Une information que ce programme ne connaît pas se
 //! compte aussi. Les noms des informations se disent, jamais leurs valeurs : l'une d'elles peut être un secret.
 
-use super::drawn::Drawn;
 use super::{ImportError, unreadable, without_mark};
 use crate::drawio::{Detailed, Reason, Report};
 use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -252,6 +251,20 @@ const AGGREGATE: &[Field] = &[
     part("vlan", PORT_VLANS, false, "PVID"),
 ];
 
+const RELATION: &[Field] = &[
+    known("id"),
+    known("genre"),
+    known("de"),
+    known("vers"),
+    known("nom"),
+    known("statut"),
+    whole("points", POINT),
+    known("pageDuTrace"),
+    field("proprietes", "champs ajoutés"),
+    field("description", "description"),
+    field("notes", "notes"),
+];
+
 /// Une zone, une note, une forme. Laissée, seul son nombre se dit, et le nom d'une zone.
 const DRAWN: &[Field] = &[
     special("page", Rule::Page),
@@ -274,7 +287,6 @@ const SCHEMA: &[Field] = &[
     known("version"),
     known("id"),
     known("titre"),
-    known("relations"),
     known("modeles"),
     known("ensembles"),
     known("vue"),
@@ -331,24 +343,29 @@ impl Tally {
 pub struct Tables<'a> {
     names: &'a HashMap<String, usize>,
     ranks: &'a [usize],
-    drawn: &'a Drawn,
+    drawn: [&'a [bool]; 2],
+    /// Pour chaque relation, le compte rendu où elle se dit, si elle est reprise.
+    related: &'a [Option<usize>],
+    relations: usize,
     /// Combien d'équipements, de zones et de notes sont déjà lus.
     devices: usize,
     areas: usize,
     notes: usize,
     reports: &'a mut [Report],
     apart: &'a mut Report,
-    /// Ce que perdent les équipements, les interfaces, les zones et les notes de chaque compte rendu.
-    details: Vec<[Tally; 4]>,
+    /// Ce que perdent les équipements, les interfaces, les zones les notes et les relations de chaque compte rendu.
+    details: Vec<[Tally; 5]>,
 }
 
 impl<'a> Tables<'a> {
     /// `names` : le rang de chaque page, qui est aussi celui de son compte rendu. `ranks` : le compte rendu de chaque équipement, dans
-    /// l'ordre du fichier. `drawn` : les zones et les notes reprises. `apart` : ce qui n'est à aucune page.
+    /// l'ordre du fichier. `drawn` : les zones, puis les notes, reprises ou non. `related` : où se dit chaque relation reprise. `apart` : ce qui n'est à
+    /// aucune page.
     pub fn new(
         names: &'a HashMap<String, usize>,
         ranks: &'a [usize],
-        drawn: &'a Drawn,
+        drawn: [&'a [bool]; 2],
+        related: &'a [Option<usize>],
         reports: &'a mut [Report],
         apart: &'a mut Report,
     ) -> Self {
@@ -356,10 +373,12 @@ impl<'a> Tables<'a> {
             names,
             ranks,
             drawn,
+            related,
+            relations: 0,
             devices: 0,
             areas: 0,
             notes: 0,
-            details: vec![<[Tally; 4]>::default(); reports.len()],
+            details: vec![<[Tally; 5]>::default(); reports.len()],
             reports,
             apart,
         }
@@ -380,17 +399,25 @@ impl<'a> Tables<'a> {
         }
     }
 
+    fn relation(&mut self, thing: &Thing) {
+        let rank = self.related.get(self.relations).copied().flatten();
+        self.relations += 1;
+        if let Some([.., relations]) = rank.and_then(|rank| self.details.get_mut(rank)) {
+            relations.add(thing.lost);
+        }
+    }
+
     fn drawn(&mut self, thing: Thing, is_zone: bool) {
         let page = self.page(&thing);
         let (rank, taken) = if is_zone {
-            (&mut self.areas, &self.drawn.areas)
+            (&mut self.areas, self.drawn[0])
         } else {
-            (&mut self.notes, &self.drawn.notes)
+            (&mut self.notes, self.drawn[1])
         };
         let is_taken = taken.get(*rank) == Some(&true);
         *rank += 1;
         if is_taken {
-            if let Some([.., areas, notes]) = self.details.get_mut(page) {
+            if let Some([.., areas, notes, _]) = self.details.get_mut(page) {
                 let tally = if is_zone { areas } else { notes };
                 tally.add(thing.lost);
             }
@@ -421,11 +448,13 @@ pub fn read(bytes: &[u8], mut tables: Tables<'_>) -> Result<(), ImportError> {
     // Le fichier s'est déjà lu une fois : seule une imbrication étrange peut encore échouer.
     let read = Schema(&mut tables).deserialize(&mut json);
     read.map_err(|error| unreadable(&error))?;
-    for (report, [devices, ports, areas, notes]) in tables.reports.iter_mut().zip(&tables.details) {
+    for (report, [devices, ports, areas, notes, relations]) in tables.reports.iter_mut().zip(&tables.details)
+    {
         devices.tell(Detailed::Devices, DEVICE, report);
         ports.tell(Detailed::Ports, PORT, report);
         areas.tell(Detailed::Areas, DRAWN, report);
         notes.tell(Detailed::Notes, DRAWN, report);
+        relations.tell(Detailed::Relations, RELATION, report);
     }
     Ok(())
 }
@@ -469,6 +498,7 @@ impl<'de> Visitor<'de> for Schema<'_, '_> {
             Pages,
             Zones,
             Notes,
+            Relations,
         }
         let list = |key: &str| {
             Some(match key {
@@ -479,6 +509,7 @@ impl<'de> Visitor<'de> for Schema<'_, '_> {
                 "pages" => List::Pages,
                 "groupes" | "zones" => List::Zones,
                 "annotations" | "notes" => List::Notes,
+                "relations" => List::Relations,
                 _ => return None,
             })
         };
@@ -497,6 +528,10 @@ impl<'de> Visitor<'de> for Schema<'_, '_> {
                 }
                 Some(List::Notes) => {
                     map.next_value_seed(Things(DRAWN, |thing| tables.drawn(thing, false)))?;
+                    continue;
+                }
+                Some(List::Relations) => {
+                    map.next_value_seed(Things(RELATION, |thing: Thing| tables.relation(&thing)))?;
                     continue;
                 }
                 None => {
