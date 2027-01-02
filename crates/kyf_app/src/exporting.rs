@@ -395,7 +395,14 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                 let has_images = original.notes().iter().any(|note| note.image.is_some());
                 (
                     bytes,
-                    texts::kept(is_masked, has_more, hides, has_images, whole.page_count()),
+                    texts::kept(
+                        is_masked,
+                        has_more,
+                        hides,
+                        has_images,
+                        !original.ignored().is_empty(),
+                        whole.page_count(),
+                    ),
                 )
             }
         }

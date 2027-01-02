@@ -135,9 +135,9 @@ pub(super) fn many(number: usize, one: &str, several: &str) -> String {
     format!("{} {words}", count(number))
 }
 
-/// « 42 adresses IP ».
+/// « 42 adresses IP et MAC ».
 pub fn addresses(number: usize) -> String {
-    many(number, "adresse IP", "adresses IP")
+    many(number, "adresse IP ou MAC", "adresses IP et MAC")
 }
 
 /// « 28 noms d'équipements ».
@@ -326,12 +326,13 @@ pub(super) const REPLACED: &str =
     "les valeurs masquées sont remplacées pour de bon\u{a0}: le rouvrir ne les rend pas";
 
 /// Ce qu'il faut savoir d'un fichier de kyfTopo. `hides` : il a des adresses que son plan ne montre pas.
-/// `has_images` : ses notes ont des images. `pages` : combien il en a.
+/// `has_images` : ses notes ont des images. `has_ignored` : on y ignore des points de la Revue. `pages` : combien il en a.
 pub(super) fn kept(
     is_masked: bool,
     has_more: bool,
     hides: bool,
     has_images: bool,
+    has_ignored: bool,
     pages: usize,
 ) -> Vec<String> {
     let mut all = Vec::new();
@@ -349,6 +350,9 @@ pub(super) fn kept(
         }
         if has_images {
             all.push("les images n'y sont pas\u{a0}: elles peuvent montrer ce que vous masquez".to_owned());
+        }
+        if has_ignored {
+            all.push("les points ignorés de la Revue n'y sont pas".to_owned());
         }
     } else {
         all.push("rien ne se perd".to_owned());
@@ -611,7 +615,7 @@ pub(super) fn stays(
         all.push("les numéros de VLAN".to_owned());
     }
     if has_addresses {
-        all.push("les adresses IP".to_owned());
+        all.push("les adresses".to_owned());
     }
     let start = if all.len() > 1 {
         "Restent lisibles"
@@ -683,14 +687,14 @@ pub fn done(path: &Path, done: &Done) -> Phrase {
         sheets,
     } = *done;
     let masked = [
-        (hidden.addresses, "adresses IP"),
+        (hidden.addresses, "adresses"),
         (hidden.names, "noms d'équipements"),
         (hides_numbers, "numéros de série et d'inventaire"),
     ];
     let masked: Vec<&str> = masked.iter().filter(|(is, _)| *is).map(|(_, own)| *own).collect();
     let masked = match masked[..] {
         [] => String::new(),
-        ["adresses IP"] => ", adresses IP masquées".to_owned(),
+        ["adresses"] => ", adresses masquées".to_owned(),
         _ => format!(", {} masqués", listed(&masked, true)),
     };
     let written = if sheets == 0 {

@@ -188,8 +188,8 @@ impl Presenting {
         let Some(turn) = self.deck.turn() else { return };
         self.stage.leave();
         ctx.request_repaint();
-        // Masquer, lui, garde la vue que l'on a choisie.
-        if turn.is_other_page || turn.is_other_schema {
+        // Masquer garde la vue que l'on a choisie. Un schéma relu aussi, tant qu'un équipement s'y voit ; « Tout voir » le cadre toujours.
+        if turn.is_other_page || turn.is_other_schema && (self.is_whole || !self.sees_a_device()) {
             (self.is_whole, self.framed) = (true, None);
         }
         let until = if turn.is_other_page {
@@ -203,6 +203,25 @@ impl Presenting {
             text: texts::rank(self.deck.page(), self.deck.count()),
             until,
         });
+    }
+
+    /// Vrai si le milieu d'un équipement se voit, hors des marges, de la légende et de la barre.
+    fn sees_a_device(&self) -> bool {
+        let Some((size, insets)) = self.framed else {
+            return false;
+        };
+        let (right, bottom) = (
+            f64::from(size.x) - insets.right,
+            f64::from(size.y) - insets.bottom,
+        );
+        let session = self.deck.session();
+        let mut places = session.sheet().devices().iter();
+        places.any(|device| {
+            let place = session.place(&device.id).map(|place| place.center());
+            place.is_some_and(|at| {
+                (insets.left..=right).contains(&at.x) && (insets.top..=bottom).contains(&at.y)
+            })
+        })
     }
 
     /// Une image. Vrai si l'on quitte.

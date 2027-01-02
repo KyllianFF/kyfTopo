@@ -90,8 +90,10 @@ impl App {
 
     /// Ce qui se masque d'office a été perdu : l'utilisateur doit le savoir avant d'exporter.
     pub(super) fn say_lost_settings(&mut self) {
-        if self.settings.now().is_hidden_lost {
-            self.notices.insist(plain(page::lost_notice().text));
+        let now = self.settings.now();
+        if now.is_hidden_lost {
+            self.notices
+                .insist(plain(page::lost_notice(now.is_all_lost).text));
         }
     }
 

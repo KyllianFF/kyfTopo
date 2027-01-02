@@ -943,8 +943,69 @@ fn un_fichier_change_ailleurs_attend_la_sortie() {
     assert_eq!(read(&path), template(1));
 }
 
-/// Relu sans question, le schéma se cadre de nouveau, même si l'on avait choisi sa vue : rien ne serait plus à l'écran. Le même schéma,
-/// masqué, garde la vue choisie.
+/// Un autre programme change le fichier pendant que l'on montre un détail : tant qu'un équipement se voit, le plan ne bouge pas. Même si
+/// les pages changent d'ordre.
+#[test]
+fn un_schema_relu_garde_la_vue_choisie() {
+    let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Empty);
+    let whole = two_pages();
+    let path = bench.file("Siege.kyftopo", whole.clone());
+    bench.open(&[&path]);
+    enter(&mut bench.window);
+    for _ in 0..3 {
+        push(&mut bench.window, "Zoom avant");
+    }
+    let own = view(&bench.window);
+    for (turn, swaps) in [false, true].into_iter().enumerate() {
+        let (mut devices, mut pages) = (whole.devices().to_vec(), whole.pages().to_vec());
+        let name = format!("SRV-{turn}");
+        devices[2].name.clone_from(&name);
+        if swaps {
+            pages.swap(0, 1);
+        }
+        let changed = Document::paged("Siège", pages, devices, whole.links().to_vec()).unwrap();
+        let other = bench.file(&format!("autre-{turn}.kyftopo"), changed);
+        once_free(|| std::fs::copy(&other, &path));
+        bench.until("le schéma relu", |window| {
+            let deck = window.state().presenting().unwrap().deck();
+            let devices = deck.session().document().devices();
+            deck.page() == usize::from(swaps) && devices.iter().any(|device| device.name == name)
+        });
+        settle(&mut bench.window);
+        assert_eq!(view(&bench.window), own, "{turn}");
+    }
+}
+
+/// Tant que l'on voit tout le plan, un schéma relu se cadre : ce qu'il a de neuf se voit aussi.
+#[test]
+fn un_schema_relu_se_voit_en_entier_si_l_on_voyait_tout() {
+    let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Empty);
+    let whole = one_page();
+    let path = bench.file("Siege.kyftopo", whole.clone());
+    bench.open(&[&path]);
+    enter(&mut bench.window);
+    let mut devices = whole.devices().to_vec();
+    let far = Position {
+        x: 2_500.0,
+        y: 1_200.0,
+    };
+    devices.push(Device::new(id("loin"), "switch", "SW-Loin", far));
+    let changed = Document::new("Siège", devices, whole.links().to_vec()).unwrap();
+    let other = bench.file("autre.kyftopo", changed);
+    once_free(|| std::fs::copy(&other, &path));
+    bench.until("le schéma relu", |window| {
+        let deck = window.state().presenting().unwrap().deck();
+        deck.session().document().devices().len() == whole.devices().len() + 1
+    });
+    settle(&mut bench.window);
+    let bar = area(&bench.window, texts::BAR);
+    let screen = egui::Rect::from_min_max(egui::Pos2::ZERO, pos2(1280.0, bar.top()));
+    for name in ["SW-Core", "loin"] {
+        assert!(screen.contains(spot(&bench.window, name)), "{name}");
+    }
+}
+
+/// Plus aucun équipement ne se voit dans la vue choisie : le schéma relu se cadre de nouveau. Le même schéma, masqué, garde la vue.
 #[test]
 fn un_schema_relu_se_cadre_de_nouveau() {
     let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Empty);

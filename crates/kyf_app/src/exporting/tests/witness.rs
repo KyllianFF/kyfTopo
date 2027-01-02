@@ -16,13 +16,23 @@ const TOLD: &str = "Koala5502";
 /// Celui d'un membre de la pile.
 const STACKED: &str = "Ibis9903";
 const NAME: &str = "Tapir01";
+/// La règle d'un point ignoré, que cette version ne connaît pas : rien n'en sort.
+const RULE: &str = "Dahu7704:77";
 const ADDRESS: &str = "10.77.1.1";
+/// Une carte que seuls des textes citent, dans ses trois écritures, puis en majuscules.
+const CARDS: [&str; 4] = [
+    "02:77:bb:00:00:fe",
+    "02-77-bb-00-00-fe",
+    "0277.bb00.00fe",
+    "02:77:BB:00:00:FE",
+];
 
 /// Les témoins déjà posés.
 #[derive(Default)]
 struct Witnesses {
     names: Vec<String>,
     addresses: Vec<String>,
+    macs: Vec<String>,
     ids: Vec<String>,
     /// Les textes qui se lisent encore, puis combien citent [`TOLD`].
     free: Vec<String>,
@@ -46,21 +56,36 @@ impl Witnesses {
         self.addresses.last().unwrap().clone()
     }
 
+    /// Chacune dans une autre écriture que la précédente.
     fn mac(&mut self) -> String {
-        self.addresses
-            .push(format!("02:77:aa:00:00:{:02x}", self.addresses.len() + 1));
-        self.addresses.last().unwrap().clone()
+        let (rank, last) = (self.macs.len(), format!("{:02x}", 0xa0 + self.macs.len()));
+        let own = CARDS[rank % CARDS.len()];
+        let own = own.replace("fe", &last).replace("FE", &last.to_uppercase());
+        self.macs.push(own.replace("bb", "aa").replace("BB", "AA"));
+        self.macs.last().unwrap().clone()
     }
 
     fn free(&mut self, number: &str) -> String {
         self.free.push(format!("Okapi{:02}", self.free.len() + 1));
-        format!("{} {NAME} {ADDRESS} {number}", self.free.last().unwrap())
+        let card = CARDS[self.free.len() % CARDS.len()];
+        format!("{} {NAME} {ADDRESS} {card} {number}", self.free.last().unwrap())
     }
 
     /// Un nom, un lieu, un rôle : un numéro y reste, et se dit.
     fn told(&mut self) -> String {
         self.told += 1;
         self.free(TOLD)
+    }
+
+    /// Pareil, en quarante signes : la carte, ou le nom et l'adresse IP.
+    fn short(&mut self, has_card: bool) -> String {
+        let text = self.told();
+        if has_card {
+            return text.replace(&format!(" {NAME} {ADDRESS}"), "");
+        }
+        CARDS
+            .iter()
+            .fold(text, |text, card| text.replace(&format!(" {card}"), ""))
     }
 
     /// Une description ou une note : un numéro s'y remplace.
@@ -91,7 +116,7 @@ impl Witnesses {
             vrf: self.told(),
             description: self.prose(),
             notes: self.prose(),
-            tags: vec![self.told()],
+            tags: vec![self.short(true), self.short(false)],
             members: vec![Member {
                 name: self.name(),
                 model: self.told(),
@@ -251,7 +276,7 @@ fn document() -> (Document, Witnesses) {
             name: own.told(),
             color: None,
             details: noted(VlanDetails {
-                usage: own.told(),
+                usage: own.short(false),
                 description: own.prose(),
                 subnets: vec![own.address()],
             }),
@@ -261,7 +286,7 @@ fn document() -> (Document, Witnesses) {
         description: own.prose(),
         view: View::Logical,
         ignored: vec![Ignored {
-            rule: own.told(),
+            rule: format!("{RULE} {NAME} {ADDRESS} {} {TOLD}", CARDS[0]),
             objects: vec![Cited {
                 object: own.id(),
                 port: Some(own.id()),
@@ -382,11 +407,12 @@ fn nothing_gets_out(session: &Session, own: &Witnesses) {
     let plain = make(&subject, wish(Format::Kyftopo, NOTHING)).unwrap_or_else(|why| panic!("{why:?}"));
     let whole = parts_of(&plain.bytes);
     let all = own.names.iter().chain(&own.addresses).chain(&own.ids);
-    for text in all.chain(&own.free) {
+    for text in all.chain(&own.macs).chain(&own.free) {
         assert!(is_in(&whole, text), "{text}");
     }
+    assert!(own.macs.len() >= CARDS.len() && CARDS.iter().all(|text| is_in(&whole, text)));
     let numbers = [REPLACED, TOLD, STACKED];
-    assert!(numbers.iter().all(|text| is_in(&whole, text)));
+    assert!(numbers.iter().chain([&RULE]).all(|text| is_in(&whole, text)));
     // Le retour vers kyfRev n'a ni les relations, ni les points ignorés : le reste y est.
     let back = make(&subject, wish(Format::KyfRev, NOTHING)).unwrap_or_else(|why| panic!("{why:?}"));
     let back = parts_of(&back.bytes);
@@ -414,9 +440,15 @@ fn nothing_gets_out(session: &Session, own: &Witnesses) {
             }
             if hidden.addresses {
                 own.addresses.iter().for_each(|text| absent(text));
+                own.macs.iter().for_each(|text| absent(text));
+                CARDS.iter().for_each(|text| absent(text));
             }
             absent(REPLACED);
             absent(STACKED);
+            absent(RULE);
+            absent("Dahu7704");
+            let is_told = made.changes.iter().any(|line| line.contains("points ignorés"));
+            assert!(is_told || format != Format::Kyftopo, "{what}");
             let left = made.left.iter().find(|left| left.text == TOLD);
             let count = left.map_or(0, |left| left.count);
             if format == Format::Kyftopo {
@@ -561,6 +593,50 @@ fn une_perte_ne_se_dit_qu_une_fois() {
             assert_eq!(count("plusieurs pages"), usize::from(is_drawing), "{case}");
             assert_eq!(count("sans câble"), 0, "{case}");
             assert!(!(is_drawing && made.lacks.is_some()), "{case}");
+        }
+    }
+}
+
+/// Coupée par un retour à la ligne, une adresse ne sort dans aucun format.
+#[test]
+fn une_adresse_coupee_par_une_ligne_ne_sort_nulle_part() {
+    let cut = [
+        ("2001:db8:\n77::9", "77::9"),
+        ("10.77.\n14.9", "14.9"),
+        ("10.77.20.\n0/24", "10.77.20"),
+        ("2001:db8:77::/\n48", "db8:77"),
+        ("MAC 3c:5a:b4:\n9f:e1:7d", "9f:e1:7d"),
+    ];
+    for (text, secret) in cut {
+        let note = Note::new(
+            id("n"),
+            NoteKind::Text,
+            text.to_owned(),
+            Position { x: 0.0, y: 300.0 },
+        );
+        let device = Device::new(id("a"), "switch", "SW-1", Position::default());
+        let area = Area {
+            name: text.to_owned(),
+            ..Area::new(
+                id("z"),
+                Position { x: 0.0, y: 0.0 },
+                Extent {
+                    width: 400.0,
+                    height: 300.0,
+                },
+            )
+        };
+        let own = Document::new("Plan", vec![device], vec![]).unwrap();
+        let own = own
+            .with_notes(vec![note])
+            .and_then(|own| own.with_areas(vec![area]))
+            .unwrap();
+        for format in Format::ALL {
+            let made = made(own.clone(), format, ADDRESSES);
+            assert!(!holds(&made.bytes, secret), "{format:?} : {text:?}");
+            let drawn = made.session.document();
+            assert!(!drawn.notes()[0].text.contains(secret), "{format:?} : {text:?}");
+            assert!(!drawn.areas()[0].name.contains(secret), "{format:?} : {text:?}");
         }
     }
 }

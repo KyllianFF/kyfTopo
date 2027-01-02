@@ -8,7 +8,9 @@ use kyf_app::exporting::sheets::{MAX_FIELD, Paper, Sheets};
 use kyf_app::file_texts::Moment;
 use kyf_app::files::{ShelfDesk, ShelfJob};
 use kyf_app::model::CableShape;
-use kyf_app::settings::{ALL_KEPT, Change, Keeper, Motion, NewLook, Settings, SettingsFile, Theme, page};
+use kyf_app::settings::{
+    ALL_KEPT, Change, Keeper, LAST_WAIT, Motion, NewLook, Settings, SettingsFile, Theme, page,
+};
 use kyf_storage::{Disk, SystemDisk};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -417,6 +419,80 @@ fn la_fermeture_essaie_encore() {
     keeper.finish(Duration::from_secs(30));
     let read = SettingsFile::new(folders.settings.clone()).read(&SystemDisk);
     assert!(read.hidden.addresses);
+}
+
+/// Une dizaine de choix, un disque lent, et la fenêtre qui se ferme : ils s'écrivent en une fois. Un par un, le temps laissé n'y suffit
+/// pas, et les derniers se perdent.
+#[test]
+fn la_fermeture_ecrit_tout_en_une_fois() {
+    let folder = Folder::new();
+    let folders = folder.folders();
+    let place = folders.settings.join("reglages.json");
+    std::fs::create_dir_all(&place).unwrap();
+    let (told, tells) = std::sync::mpsc::channel();
+    let (go, goes) = std::sync::mpsc::channel::<()>();
+    let goes = std::sync::Mutex::new(goes);
+    let mut keeper = Keeper::new(&folders).waking(move || {
+        let _ = told.send(());
+        let _ = goes.lock().unwrap().recv();
+    });
+    // Le disque refuse le premier, et le fil attend là que les autres soient demandés.
+    keeper.keep(Change::Theme(Theme::Dark));
+    tells.recv_timeout(Duration::from_secs(30)).unwrap();
+    for change in [
+        Change::TextSize(115),
+        Change::Motion(Motion::Still),
+        Change::Grid(false),
+        Change::Snap(false),
+        Change::Shape(CableShape::Curved),
+        Change::KeptVersions(200),
+        Change::Names(true),
+        Change::Addresses(true),
+    ] {
+        keeper.keep(change);
+    }
+    keeper.leave();
+    go.send(()).unwrap();
+    tells.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(keeper.unsaved().len(), 9, "les choix se tentent un par un");
+    std::fs::remove_dir(&place).unwrap();
+    drop(go);
+    assert!(keeper.ending().wait(LAST_WAIT, &|| false));
+    let read = SettingsFile::new(folders.settings.clone()).read(&SystemDisk);
+    assert!(read.hidden.names && read.hidden.addresses && !read.has_grid && !read.snaps);
+    assert_eq!((read.theme, read.kept_versions), (Theme::Dark, 200));
+}
+
+/// Un antivirus tient le fichier au lancement, trois secondes : les réglages sont là quand même. Tenu sans fin, tout est perdu pour cette
+/// fenêtre, cela se dit, et le fichier ne change pas.
+#[cfg(windows)]
+#[test]
+fn un_fichier_tenu_au_lancement_se_relit() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = Folder::new();
+    let file = SettingsFile::new(folder.folders().settings);
+    assert!(file.keep(&SystemDisk, &Change::Theme(Theme::Dark)));
+    let place = folder.folders().settings.join("reglages.json");
+    let alone = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&place)
+            .unwrap()
+    };
+    let held = alone();
+    let held = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        drop(held);
+    });
+    let read = file.read(&SystemDisk);
+    held.join().unwrap();
+    assert!(read.theme == Theme::Dark && !read.is_hidden_lost, "{read:?}");
+    let held = alone();
+    let read = file.read(&SystemDisk);
+    assert!(read.is_hidden_lost && read.is_all_lost && read.theme == Theme::System);
+    drop(held);
+    assert_eq!(file.read(&SystemDisk).theme, Theme::Dark);
 }
 
 /// Une fois la fenêtre partie : rien à écrire n'attend pas, un refus attend, et Windows qui s'arrête passe avant.

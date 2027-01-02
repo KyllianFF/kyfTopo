@@ -242,7 +242,7 @@ fn les_numeros_ont_leur_masque() {
     assert_eq!(made.numbers, 5);
     assert_eq!(
         made.stays,
-        "Restent lisibles\u{a0}: le nom du fichier, les noms d'équipements, les descriptions et les adresses IP."
+        "Restent lisibles\u{a0}: le nom du fichier, les noms d'équipements, les descriptions et les adresses."
     );
     let shown = listed(devices(), NOTHING, false);
     assert!(
