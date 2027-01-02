@@ -1,7 +1,7 @@
 //! « Adressage » dans la fenêtre : l'ouvrir, aller à une adresse, la copier, en donner une, le fermer.
 
 use super::App;
-use crate::addressing::{Ask, Panel};
+use crate::addressing::{Ask, Compute, Panel};
 use crate::bar::Bars;
 use crate::review::Travel;
 use crate::theme::Palette;
@@ -16,6 +16,11 @@ impl App {
     /// Le panneau, en lecture.
     pub fn addressing(&self) -> &Panel {
         &self.addressing
+    }
+
+    /// Calcule l'adressage autrement, pour les essais.
+    pub fn set_addressing(&mut self, compute: Compute) {
+        self.addressing.set_compute(compute);
     }
 
     /// « Adressage… », du menu des vues ou de l'onglet « Réseau ». Le tiroir garde son état : il revient avec sa place.

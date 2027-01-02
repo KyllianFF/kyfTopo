@@ -236,7 +236,8 @@ impl App {
         self.properties
             .set_swap(self.tools.swaps().map(|(link, side)| (link.clone(), side)));
         let known = self.addressing.known(self.open.session()).cloned();
-        self.properties.set_addressing(known);
+        let is_late = self.addressing.is_late(self.open.session());
+        self.properties.set_addressing(known, is_late);
         let asks = self.properties.show(ui, &see);
         for ask in asks {
             ui.ctx().request_repaint();

@@ -18,6 +18,7 @@ use kyf_app::addressing::{Addressing, Line, Opened, Subnet, texts};
 use kyf_app::files::Work;
 use kyf_app::model::{ObjectId, VlanId};
 use kyf_app::session::Session;
+pub use reader::Compute;
 use reader::Reader;
 use rows::Rows;
 use std::net::IpAddr;
@@ -238,9 +239,20 @@ impl Panel {
         id == table_id() || id == detail_id() || self.own.contains(&id)
     }
 
-    /// Vrai si ce qu'il montre est bien ce schéma, ou s'il est fermé. Pour les essais.
+    /// Vrai si ce qu'il montre, ou ce que l'onglet « Réseau » en montre, est bien ce schéma. Vrai aussi si personne ne regarde. Pour les
+    /// essais.
     pub fn is_settled(&self, session: &Session) -> bool {
-        !self.is_open || self.reader.is_settled(session.version())
+        !self.is_open && !self.reader.is_wanted() || !self.is_late(session)
+    }
+
+    /// Vrai si le calcul de ce schéma n'est pas encore là. Faux s'il a échoué : il ne viendra pas.
+    pub fn is_late(&self, session: &Session) -> bool {
+        !self.reader.is_settled(session.version())
+    }
+
+    /// Calcule autrement, pour les essais.
+    pub fn set_compute(&mut self, compute: Compute) {
+        self.reader.compute = compute;
     }
 
     /// Combien de calculs ont été lancés. Pour les essais.

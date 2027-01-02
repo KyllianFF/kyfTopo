@@ -18,6 +18,9 @@ const CALM: f64 = 0.25;
 /// Le premier calcul se dit s'il dure plus que cela.
 const LONG: f64 = 1.0;
 
+/// Le calcul lui-même. Un essai peut en mettre un autre, plus lent.
+pub type Compute = Arc<dyn Fn(&Arc<Document>) -> Addressing + Send + Sync>;
+
 /// Un calcul en route.
 struct Run {
     version: Version,
@@ -42,7 +45,7 @@ pub struct Reader {
     /// L'état du document dont le calcul a échoué : le recommencer échouerait encore.
     failed: Option<Version>,
     seen: Option<Seen>,
-    compute: fn(&Arc<Document>) -> Addressing,
+    pub compute: Compute,
     /// Combien sont partis.
     pub runs: usize,
 }
@@ -54,7 +57,7 @@ impl Default for Reader {
             found: None,
             failed: None,
             seen: None,
-            compute: Addressing::new,
+            compute: Arc::new(Addressing::new),
             runs: 0,
         }
     }
@@ -90,6 +93,11 @@ impl Reader {
             ctx.request_repaint_after_secs(left as f32);
         }
         left <= 0.0
+    }
+
+    /// Vrai si quelqu'un le regarde.
+    pub fn is_wanted(&self) -> bool {
+        self.seen.is_some()
     }
 
     pub fn is_settled(&self, now: Version) -> bool {
@@ -147,7 +155,7 @@ impl Reader {
 
     fn start(&mut self, ctx: &Context, version: Version, document: &Arc<Document>) {
         let (sender, result) = channel();
-        let (compute, document, ctx) = (self.compute, Arc::clone(document), ctx.clone());
+        let (compute, document, ctx) = (Arc::clone(&self.compute), Arc::clone(document), ctx.clone());
         let work = move || {
             // Lâché en dernier : le résultat est là, ou ne viendra plus, quand la fenêtre se réveille.
             let _wake = Wake(ctx);
