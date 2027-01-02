@@ -6,6 +6,7 @@ use crate::band;
 use crate::cables;
 use crate::display;
 use crate::pages::{self, Tag};
+use crate::relations;
 use crate::strip::HEIGHT as TABS;
 use crate::theme::Palette;
 use crate::views;
@@ -24,7 +25,9 @@ use kyf_app::file_texts;
 use kyf_app::following::texts as view_texts;
 use kyf_app::home_texts;
 use kyf_app::model::{Medium, VlanId};
+use kyf_app::relations::Word;
 use kyf_app::review::texts::{CLOSE as CLOSE_REVIEW, NAME as REVIEW, TIP as REVIEW_TIP};
+use kyf_app::session::relations::Relations;
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::tidy::{self, Tidy};
@@ -63,9 +66,9 @@ enum Tier {
 
 impl Tier {
     /// La largeur de cette barre.
-    fn needs(self, ui: &Ui) -> f32 {
+    fn needs(self, ui: &Ui, relates: Option<bool>) -> f32 {
         // Le pourcentage ne la change pas : la sienne est fixe.
-        width(ui, &tools(self, (Tool::Select, false, false), ("", "")))
+        width(ui, &tools(self, (Tool::Select, false, false), ("", ""), relates))
     }
 }
 
@@ -82,6 +85,10 @@ pub enum Ask {
     Export,
     /// Prendre un câble en main ; sans support, les ports décideront.
     Cable(Option<Medium>),
+    /// Prendre une relation, ou ouvrir la liste de toutes.
+    Relation(relations::Pick),
+    /// Montrer les relations de la page, celles du choisi, ou aucune.
+    Relations(Relations),
     /// La liste des câbles s'ouvre : le menu des ports d'un câble branché lui laisse la place.
     Cables,
     /// Ouvrir la liste des pages, ou la fermer.
@@ -116,6 +123,8 @@ enum Does {
     Views,
     /// Prendre un câble, dans le menu des câbles.
     Cables,
+    /// Prendre une relation, dans son menu.
+    Relations,
     /// Les pages.
     Pages,
     /// Ce que montre le plan.
@@ -152,6 +161,10 @@ pub struct State<'a> {
     pub adds: bool,
     /// Un câble est en main.
     pub links: bool,
+    /// Une relation est en main.
+    pub relates: bool,
+    /// La sorte que reprend sa touche.
+    pub word: &'static Word,
     /// La revue est ouverte.
     pub reviews: bool,
     /// Elle vient de se fermer : le clavier revient à son bouton.
@@ -176,6 +189,8 @@ pub struct Bars {
     /// La largeur de l'îlot du haut, à gauche.
     steps: f32,
     bottom: Tier,
+    /// Faux quand le schéma se regarde seulement : « Relation » n'y est pas.
+    changes: bool,
     /// Hauteur du bandeau, s'il y en a un.
     banner: Option<f32>,
     /// Ce que la légende prend à gauche, avec sa marge. Zéro : elle est fermée, ou pliée.
@@ -245,10 +260,16 @@ fn commands<'a>(view: f32, reviews: bool, (name, shown): (&'a str, &'a str)) -> 
     ]
 }
 
-/// L'îlot du bas.
-fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str, &'a str)) -> Vec<Slot<'a>> {
+/// L'îlot du bas. `relates` : vrai si une relation est en main, et `None` si l'on ne peut pas en ajouter.
+fn tools<'a>(
+    tier: Tier,
+    (held, adds, links): (Tool, bool, bool),
+    zoom: (&'a str, &'a str),
+    relates: Option<bool>,
+) -> Vec<Slot<'a>> {
+    let has_line = links || relates == Some(true);
     let pick = |action, glyph, own| {
-        let is_held = held == own && !adds && !links;
+        let is_held = held == own && !adds && !has_line;
         Some((tool(action, glyph).held(is_held), Does::Do(action)))
     };
     let select = pick(Action::PickSelect, Glyph::Select, Tool::Select);
@@ -256,11 +277,16 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
     let (name, tip) = shortcuts::of(Action::Add).map_or(("", ""), |line| (line.name, line.tip));
     let add = Button::text(name, Look::Primary).with(Glyph::Plus).tip(tip);
     // Un seul bouton plein : celui de l'outil en main. Avec la sélection, c'est lui.
-    let add = add.held(adds).rests(!adds && (links || held != Tool::Select));
+    let add = add.held(adds).rests(!adds && (has_line || held != Tool::Select));
     let add = Some((add, Does::Do(Action::Add)));
     let (name, tip) = shortcuts::of(Action::Connect).map_or(("", ""), |line| (line.name, line.tip));
     let connect = Button::text(name, Look::Bare).opens_list().tip(tip).held(links);
     let connect = Some((connect, Does::Cables));
+    let relate = relates.map(|held| {
+        let tip = shortcuts::of(Action::Relate).map_or("", |line| line.tip);
+        let button = soon_list(relations::NAME).tip(tip).held(held);
+        (button, Does::Relations)
+    });
     let list = |name| soon(soon_list(name));
     let arrange = Some((Button::glyph(ARRANGE, Glyph::Arrange).opens_list(), Does::Arrange));
     let view = Some((Button::glyph(DISPLAY, Glyph::Eye).opens_list(), Does::View));
@@ -271,7 +297,7 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
         .width(54.0);
     let percent = Some((percent, Does::Do(Action::ZoomReset)));
     let fit = act(Action::Fit, Glyph::Fit);
-    match tier {
+    let mut slots: Vec<Slot<'a>> = match tier {
         Tier::Narrow => {
             let more = Button::glyph("Autres commandes du plan", Glyph::More);
             let slots = [
@@ -291,7 +317,6 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
             hand,
             add,
             connect,
-            list("Relation"),
             list("Zone"),
             list("Texte"),
             None,
@@ -309,7 +334,6 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
                 hand,
                 add,
                 connect,
-                list("Relation"),
                 list("Zone"),
                 list("Texte"),
                 None,
@@ -323,14 +347,22 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
                 view,
             ]
         }
+    };
+    // « Relation » suit « Connecter ». Dans la barre étroite, elle est sous « ··· ».
+    let after = slots
+        .iter()
+        .position(|slot| matches!(slot, Some((_, Does::Cables))));
+    if let (Some(relate), Some(after), false) = (relate, after, tier == Tier::Narrow) {
+        slots.insert(after + 1, Some(relate));
     }
+    slots
 }
 
 impl Bars {
     /// Choisit la disposition pour cette largeur. Trop étroite, elle raccourcit d'abord le nom de la page ; les commandes du haut ne passent
     /// sous « ··· » qu'ensuite.
     pub fn new(ui: &Ui, session: &Session) -> Self {
-        let whole = ui.max_rect().width();
+        let (whole, changes) = (ui.max_rect().width(), session.changes());
         let room = whole - 2.0 * EDGE;
         let widest = match whole {
             LARGE.. => Tier::Large,
@@ -359,8 +391,9 @@ impl Bars {
             page,
             steps: width(ui, &steps(true, true, &Tag::new(ui, session, page))),
             bottom: tiers()
-                .find(|tier| tier.needs(ui) <= room)
+                .find(|tier| tier.needs(ui, changes.then_some(false)) <= room)
                 .unwrap_or(Tier::Narrow),
+            changes,
             banner: None,
             left: 0.0,
             right: 0.0,
@@ -393,7 +426,7 @@ impl Bars {
         let room = ui.max_rect().width() - self.right - 2.0 * EDGE;
         let tiers = [Tier::Large, Tier::Medium, Tier::Narrow].into_iter();
         let mut tiers = tiers.filter(|tier| *tier <= self.bottom);
-        if let Some(tier) = tiers.find(|tier| tier.needs(ui) <= room) {
+        if let Some(tier) = tiers.find(|tier| tier.needs(ui, self.changes.then_some(false)) <= room) {
             (self.bottom, self.aside) = (tier, self.right / 2.0);
         }
         self
@@ -514,9 +547,11 @@ impl Bars {
             self.bottom,
             (state.tool, state.adds, state.links),
             (&name, &percent),
+            self.changes.then_some(state.relates),
         );
         // Posée d'après sa largeur, et non d'après celle qu'elle avait : elle est au milieu dès l'image où elle change.
-        let left = (ui.max_rect().width() - self.bottom.needs(ui)) / 2.0 - self.aside;
+        let wide = self.bottom.needs(ui, self.changes.then_some(false));
+        let left = (ui.max_rect().width() - wide) / 2.0 - self.aside;
         let anchor = Align2::LEFT_BOTTOM;
         self.island(ui, palette, "Outils", anchor, left, bottom, state, &mut asks);
         asks
@@ -577,6 +612,7 @@ impl Bars {
                         Does::View => Some(display::is_open(ui.ctx())),
                         Does::Views => Some(views::is_open(ui.ctx())),
                         Does::Arrange => Some(arrange::is_open(ui.ctx())),
+                        Does::Relations => Some(relations::is_open(ui.ctx())),
                         _ => None,
                     };
                     let button = match does {
@@ -631,6 +667,10 @@ impl Bars {
                             }
                             asks.extend(cables::menu(&response, palette).map(Ask::Cable));
                         }
+                        Does::Relations => {
+                            let picked = relations::menu(&response, palette, state.session, state.word);
+                            asks.extend(picked.map(Ask::Relation));
+                        }
                         Does::View => {
                             asks.extend(display::menu(&response, palette, state));
                         }
@@ -642,7 +682,7 @@ impl Bars {
                         }
                         Does::BottomMenu => {
                             let mut opens = None;
-                            let menu = |ui: &mut Ui| opens = bottom_menu(ui, palette, asks);
+                            let menu = |ui: &mut Ui| opens = bottom_menu(ui, palette, self.changes, asks);
                             drop_down(&response, palette, "Autres commandes du plan", menu);
                             // Un des deux, ou aucun : celui que l'on vient de demander, et si c'est au clavier.
                             let asked = |low| opens.filter(|(own, _)| *own == low).map(|(_, by_key)| by_key);
@@ -650,6 +690,9 @@ impl Bars {
                                 arrange::low(ui, &response, palette, state.session, asked(Low::Arrange));
                             asks.extend(picked);
                             asks.extend(display::low(ui, &response, palette, state, asked(Low::View)));
+                            let seen = (state.session, state.word);
+                            let picked = relations::low(ui, &response, palette, seen, asked(Low::Relation));
+                            asks.extend(picked.map(Ask::Relation));
                         }
                     }
                 }
@@ -747,18 +790,24 @@ fn entry(ui: &mut Ui, palette: &Palette, action: Action, asks: &mut Vec<Ask>) {
 /// Un menu de la barre du bas qui s'ouvre par « ··· ».
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Low {
+    Relation,
     Arrange,
     View,
 }
 
-/// Ce que la barre du bas n'a pas la place de montrer. Rend le menu demandé, et si c'est au clavier.
-fn bottom_menu(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) -> Option<(Low, bool)> {
+/// Ce que la barre du bas n'a pas la place de montrer. `changes` : faux, « Relation » n'y est pas. Rend le menu demandé, et si c'est au clavier.
+fn bottom_menu(ui: &mut Ui, palette: &Palette, changes: bool, asks: &mut Vec<Ask>) -> Option<(Low, bool)> {
     entry(ui, palette, Action::PickHand, asks);
-    Line::new(Role::MenuItem, "Relation", MENU)
-        .soon()
-        .show(ui, palette);
-    let lows = [(Low::Arrange, ARRANGE), (Low::View, DISPLAY)];
+    let lows = [
+        (Low::Relation, relations::NAME),
+        (Low::Arrange, ARRANGE),
+        (Low::View, DISPLAY),
+    ];
+    let lows = lows
+        .into_iter()
+        .filter(|(low, _)| changes || *low != Low::Relation);
     let lows = lows.map(|(low, name)| (low, Line::new(Role::MenuItem, name, MENU).show(ui, palette)));
+    let lows: Vec<_> = lows.collect();
     menu_rule(ui, palette, MENU);
     for action in [Action::ZoomIn, Action::ZoomOut, Action::ZoomReset] {
         entry(ui, palette, action, asks);

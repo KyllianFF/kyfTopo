@@ -129,7 +129,8 @@ fn les_outils_qui_modifient_se_grisent_et_disent_pourquoi() {
         window.state_mut().session_mut().freeze(false);
         settle(&mut window);
         assert!(tool(&window, "Ajouter").0 && tool(&window, "Connecter").0);
-        assert_eq!(area(&window, "Outils"), place, "{size:?}");
+        // « Relation » revient : la barre s'élargit, sans monter ni descendre.
+        assert_eq!(area(&window, "Outils").y_range(), place.y_range(), "{size:?}");
     }
 }
 

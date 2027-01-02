@@ -1,12 +1,139 @@
 //! Ce que l'application dit des relations : un message, un refus, le lecteur d'écran. Une relation se lit comme une phrase, « SRV-Web utilise
 //! SRV-Base », et n'est jamais un câble.
 
+pub mod listing;
+
 use crate::session::Session;
+use crate::session::relations::{MANY, Relations};
 use crate::texts::{Notice, count, named, plain};
 use kyf_edit::{Refusal, Related, Report};
 pub use kyf_layout::relations::words::{kind, sentence, status, word};
 use kyf_model::{Document, MAX_RELATION_NAME, ObjectId, Relation, RelationKind, one_line};
 use std::sync::Arc;
+
+/// Une ligne du menu « Relation » : ce qu'elle dit, et ce qu'elle écrit.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Word {
+    /// Dans le menu : « Sauvegarde vers ».
+    pub text: &'static str,
+    /// Après le premier nom, tant que l'on cherche le second : « SRV-Web sauvegarde vers… ».
+    pub verb: &'static str,
+    /// La sorte écrite.
+    pub kind: RelationKind,
+    /// Le nom écrit : le format n'a pas de sorte pour tout.
+    pub name: &'static str,
+}
+
+const fn words(text: &'static str, verb: &'static str, kind: RelationKind, name: &'static str) -> Word {
+    Word {
+        text,
+        verb,
+        kind,
+        name,
+    }
+}
+
+/// Les sortes du menu, dans l'ordre.
+pub const WORDS: &[Word] = &[
+    words("Utilise", "utilise", RelationKind::Dependency, ""),
+    words("Flux vers", "a un flux vers", RelationKind::DataFlow, ""),
+    words(
+        "Sauvegarde vers",
+        "se sauvegarde vers",
+        RelationKind::DataFlow,
+        "Sauvegarde",
+    ),
+    words("Surveille", "surveille", RelationKind::Management, "Surveillance"),
+    words("Administre", "administre", RelationKind::Management, ""),
+    words(
+        "S'authentifie sur",
+        "s'authentifie sur",
+        RelationKind::Authentication,
+        "",
+    ),
+    words("Héberge", "héberge", RelationKind::Hosting, ""),
+];
+
+/// Celles de « Autres sortes ».
+pub const OTHERS: &[Word] = &[
+    words(
+        "Stocke ses données sur",
+        "stocke ses données sur",
+        RelationKind::Storage,
+        "",
+    ),
+    words(
+        "Monte un volume de",
+        "monte un volume de",
+        RelationKind::Volume,
+        "",
+    ),
+    words("Tunnel VPN avec", "a un tunnel VPN avec", RelationKind::Vpn, ""),
+    words("Grappe avec", "est en grappe avec", RelationKind::Cluster, ""),
+    words(
+        "Haute disponibilité avec",
+        "est en haute disponibilité avec",
+        RelationKind::HighAvailability,
+        "",
+    ),
+    words("Wi-Fi avec", "est en Wi-Fi avec", RelationKind::Wifi, ""),
+    words(
+        "Liaison d'opérateur avec",
+        "a une liaison d'opérateur avec",
+        RelationKind::Carrier,
+        "",
+    ),
+    words(
+        "Réseau de conteneurs avec",
+        "partage un réseau de conteneurs avec",
+        RelationKind::ContainerNetwork,
+        "",
+    ),
+];
+
+/// Ce qu'une relation de cette sorte et de ce nom est dans le menu : « Sauvegarde vers » pour un flux nommé « Sauvegarde ».
+pub fn word_of(kind: RelationKind, name: &str) -> Option<&'static Word> {
+    let name = one_line(name);
+    let all = || WORDS.iter().chain(OTHERS).filter(|own| own.kind == kind);
+    let named = all().find(|own| !own.name.is_empty() && own.name == name);
+    named.or_else(|| all().find(|own| own.name.is_empty()))
+}
+
+/// Une relation est en main. `start` : son premier équipement, s'il est désigné.
+pub fn held(word: &Word, start: Option<&str>) -> Notice {
+    let bold = |name: String, text: String| Notice {
+        name: Some(name),
+        ..plain(text)
+    };
+    match start {
+        None => bold(
+            format!("{} :", word.text),
+            " cliquez le premier équipement, puis le second. Échap pour renoncer.".to_owned(),
+        ),
+        Some(start) => bold(
+            named(start).to_owned(),
+            format!(
+                " {}… cliquez le second, ici ou sur une autre page. Échap pour renoncer.",
+                word.verb
+            ),
+        ),
+    }
+}
+
+/// « SRV-Web utilise SRV-Base : relation notée. »
+pub fn noted(own: &Related) -> Notice {
+    Notice {
+        name: Some(phrase(own)),
+        ..plain(" : relation notée.".to_owned())
+    }
+}
+
+/// « 3 relations entre SRV-Web et SRV-Base. »
+pub fn between(document: &Document, own: &Relation, number: usize) -> String {
+    let own = Related::of(document, own);
+    let [a, b] = own.devices.each_ref().map(|name| named(name));
+    format!("{} entre {a} et {b}.", counted(number))
+}
 
 /// « 1 relation », « 12 relations ».
 pub fn counted(number: usize) -> String {
@@ -16,9 +143,13 @@ pub fn counted(number: usize) -> String {
     }
 }
 
-/// « SRV-Web utilise SRV-Base ».
+/// « SRV-Web utilise SRV-Base », « SRV-Base se sauvegarde vers NAS-01 ».
 pub fn phrase(own: &Related) -> String {
-    sentence(own.kind, own.devices.each_ref().map(|name| named(name)))
+    let [a, b] = own.devices.each_ref().map(|name| named(name));
+    match word_of(own.kind, &own.name) {
+        Some(word) if !own.kind.is_mutual() => format!("{a} {} {b}", word.verb),
+        _ => sentence(own.kind, [a, b]),
+    }
 }
 
 /// Ce que dit une relation de ce document : « SRV-Web utilise SRV-Base ». `is_newer` : son fichier en dit une sorte que cette version ne
@@ -42,8 +173,10 @@ pub fn spoken(session: &Session, relation: &ObjectId) -> Option<String> {
     } else {
         "Relation : "
     };
+    // La phrase dit déjà le nom qu'écrit une sorte : « Sauvegarde ».
+    let word = word_of(own.kind, &own.name).filter(|_| !session.has_newer_kind(relation));
     let name = match one_line(&own.name) {
-        name if name.is_empty() => name,
+        name if name.is_empty() || word.is_some_and(|word| word.name == name) => String::new(),
         name => format!(", {name}"),
     };
     Some(format!(
@@ -134,7 +267,6 @@ fn quoted(own: &Related) -> String {
 
 /// Une page en a beaucoup : à dire une fois, quand on l'ouvre. `None` si toutes se montrent.
 pub fn many(session: &Session) -> Option<Notice> {
-    use crate::session::relations::{MANY, Relations};
     let all = session.sheet().relations().len();
     let is_told =
         all >= MANY && session.asked_relations().is_none() && session.relations() == Relations::Chosen;
@@ -142,6 +274,33 @@ pub fn many(session: &Session) -> Option<Notice> {
         name: Some(counted(all)),
         ..plain(" sur cette page : celles de l'équipement choisi se montrent.".to_owned())
     })
+}
+
+/// Le titre de leur réglage, dans « Affichage ».
+pub const SHOWN: &str = "Relations";
+
+/// Ses trois choix.
+pub const SHOWS: [(Relations, &str); 3] = [
+    (Relations::All, "Toutes"),
+    (Relations::Chosen, "Du choisi"),
+    (Relations::Hidden, "Aucune"),
+];
+
+/// Combien il y en a sur la page que l'on regarde.
+pub fn here(session: &Session) -> String {
+    match session.sheet().relations().len() {
+        0 => "Aucune sur cette page.".to_owned(),
+        number => format!("{} sur cette page.", count(number)),
+    }
+}
+
+/// Ce que dit le lecteur d'écran quand ce réglage change.
+pub fn says(how: Relations) -> &'static str {
+    match how {
+        Relations::All => "Toutes les relations se montrent.",
+        Relations::Chosen => "Les relations de l'équipement choisi se montrent.",
+        Relations::Hidden => "Aucune relation ne se montre.",
+    }
 }
 
 /// Ce qu'un dessin ne montre pas, dans « Exporter ». `None` s'il les montre toutes.

@@ -3,7 +3,8 @@
 
 use crate::session::{Refused, Session};
 use crate::tools::{Taken, seen};
-use kyf_edit::{Clip, Command, Unique};
+use kyf_edit::{Clip, Unique};
+use kyf_format::Kinds;
 use kyf_model::{Device, Position};
 use kyf_scene::{Point, Rect};
 use std::sync::Arc;
@@ -12,6 +13,8 @@ use std::sync::Arc;
 #[derive(Default)]
 pub struct Clipboard {
     clip: Option<Arc<Clip>>,
+    /// Les sortes de ses relations que cette version ne connaît pas.
+    kinds: Kinds,
     pasted: usize,
 }
 
@@ -25,6 +28,7 @@ impl Clipboard {
             return Ok(None);
         };
         self.pasted = 0;
+        self.kinds = session.kinds_of(&clip);
         Ok(Some(self.clip.insert(Arc::new(clip))))
     }
 
@@ -50,7 +54,7 @@ impl Clipboard {
         let wanted = clip.shift(center, self.pasted);
         let by = free_shift(clip, wanted, session);
         let clip = Arc::clone(clip);
-        let is_pasted = session.play(&Command::Paste { clip, by })?.is_some();
+        let is_pasted = session.paste(&clip, by, &self.kinds)?.is_some();
         if by != wanted {
             session.show_selection();
         }
@@ -70,8 +74,8 @@ pub(crate) fn duplicate(session: &mut Session) -> Result<Option<Unique>, Refused
     };
     let by = free_shift(&clip, clip.beside(session.sheet()), session);
     let left = clip.left();
-    let clip = Arc::new(clip);
-    let is_done = session.play(&Command::Paste { clip, by })?.is_some();
+    let kinds = session.kinds_of(&clip);
+    let is_done = session.paste(&Arc::new(clip), by, &kinds)?.is_some();
     if is_done {
         session.show_selection();
     }

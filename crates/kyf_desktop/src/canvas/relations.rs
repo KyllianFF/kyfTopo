@@ -2,9 +2,10 @@
 //!
 //! Le trait, les tirets et la flèche ont une taille d'écran : ils ne grossissent pas avec le zoom.
 
-use super::{Brush, kept};
+use super::{Brush, CABLE_OUTLINE, kept};
 use crate::theme::{self, Palette};
 use eframe::egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke, pos2, vec2};
+use kyf_app::focus::{Mark, Target};
 use kyf_app::session::Session;
 use kyf_app::session::relations::{Leading, Seen, Strength};
 use kyf_scene::exit::Exit;
@@ -18,30 +19,40 @@ const MOST: usize = 60_000;
 /// Autour de la fenêtre, ce qui se dessine encore.
 const AROUND: f64 = 4.0;
 
-/// Le trait d'une relation de cette force.
-fn ink(strength: Strength) -> Ink {
-    match strength {
-        Strength::Strong => Ink::STRONG,
-        Strength::Plain | Strength::Pale => Ink::PLAIN,
-    }
+/// Par quoi le plan désigne cet arc.
+fn target(own: &Seen<'_>) -> Option<Target> {
+    own.relation.relations.first().copied().map(Target::Relation)
 }
 
 impl Brush<'_> {
-    /// La part de sa couleur que garde cette relation. Au survol d'un équipement, celles des autres pâlissent avec le reste du plan.
-    fn relation_share(&self, own: &Seen<'_>, kept: f32) -> f32 {
-        let is_near = own
-            .relation
-            .ends
-            .iter()
-            .any(|end| self.focus.mark(*end).is_some());
+    /// Le trait d'une relation : plus épais si elle est choisie, survolée, ou à un équipement choisi.
+    fn relation_ink(&self, own: &Seen<'_>) -> Ink {
+        let is_kept = target(own).is_some_and(|target| self.focus.keeps(target));
+        match own.strength {
+            Strength::Strong | Strength::Chosen => Ink::STRONG,
+            Strength::Plain | Strength::Pale if is_kept => Ink::STRONG,
+            Strength::Plain | Strength::Pale => Ink::PLAIN,
+        }
+    }
+
+    /// La part de sa couleur que garde cette relation. Au survol d'un équipement ou d'une autre relation, elle pâlit avec le reste du plan.
+    /// `kept` : ce qu'elle en garde alors, puis ce qu'elle garde à côté d'un équipement choisi qui n'est pas le sien.
+    fn relation_share(&self, own: &Seen<'_>, (kept, beside): (f32, f32)) -> f32 {
+        let target = target(own);
+        let is_hovered = target.is_some_and(|target| self.focus.keeps(target));
+        // Les deux équipements d'une relation survolée ne gardent pas toutes les leurs.
+        let is_near = own.relation.ends.iter().any(|end| {
+            let mark = self.focus.mark(*end);
+            mark.is_some_and(|mark| mark != Mark::Neighbour)
+        });
         let share = if is_near || !self.focus.fades() {
             1.0
         } else {
-            1.0 - self.relief.paleness(None) * (1.0 - kept)
+            1.0 - self.relief.paleness(target) * (1.0 - kept)
         };
         match own.strength {
-            Strength::Pale => share.min(pale::RELATION as f32),
-            Strength::Plain | Strength::Strong => share,
+            Strength::Pale if !is_hovered => share.min(beside),
+            Strength::Plain | Strength::Strong | Strength::Chosen | Strength::Pale => share,
         }
     }
 
@@ -70,9 +81,21 @@ impl Brush<'_> {
         let dash = (DASH.0 * longer, DASH.1 * longer);
         let mut mesh =
             (count > MOST_SMOOTH as f64).then(|| Mesh::with_texture(eframe::egui::TextureId::default()));
+        // Le double contour de celles qui sont choisies, sous tous les arcs.
+        for (more, token) in CABLE_OUTLINE {
+            for (_, placed) in placed.iter().filter(|(own, _)| own.strength == Strength::Chosen) {
+                let corner = self.on_screen();
+                let line = Stroke::new(Ink::STRONG.line as f32 + more, self.color(token));
+                let points = placed.line().map(corner).collect();
+                self.shapes.push(Shape::line(points, line));
+            }
+        }
         for (own, placed) in &placed {
-            let ink = ink(own.strength);
-            let color = self.pale(self.color(ink.token), self.relation_share(own, kept::DRAWING));
+            let ink = self.relation_ink(own);
+            let color = self.pale(
+                self.color(ink.token),
+                self.relation_share(own, (kept::DRAWING, pale::RELATION as f32)),
+            );
             let line = Stroke::new(ink.line as f32, color);
             let (corner, shapes) = (self.on_screen(), &mut self.shapes);
             dashes(placed.line(), dash, &screen, |piece| match &mut mesh {
@@ -109,7 +132,7 @@ impl Brush<'_> {
             let Some(placed) = self.view.label(word) else {
                 continue;
             };
-            let share = self.relation_share(own, kept::NAME);
+            let share = self.relation_share(own, (kept::NAME, pale::name(self.colors) as f32));
             let back = self.screen.place(&self.view, &placed.place);
             let shift = back.min.to_vec2() - vec2(placed.place.min.x as f32, placed.place.min.y as f32);
             let back = self.screen.snap(back);
@@ -152,12 +175,21 @@ impl Brush<'_> {
 
 /// Une relation toute droite, pour la légende, aussi longue que le trait d'un support.
 pub fn sample(painter: &Painter, palette: &Palette, from: Pos2, is_mutual: bool) {
-    let at = |at: Pos2| Point::new(f64::from(at.x), f64::from(at.y));
-    let ends = [at(from), at(from + vec2(crate::cables::SAMPLE.1, 0.0))];
+    let ends = [from, from + vec2(crate::cables::SAMPLE.1, 0.0)];
+    straight(painter, palette, (ends, Ink::PLAIN), is_mutual);
+}
+
+/// Celle que l'on a en main.
+pub fn held(painter: &Painter, palette: &Palette, ends: [Pos2; 2], is_mutual: bool) {
+    straight(painter, palette, (ends, Ink::STRONG), is_mutual);
+}
+
+fn straight(painter: &Painter, palette: &Palette, (ends, ink): ([Pos2; 2], Ink), is_mutual: bool) {
+    let ends = ends.map(|at| Point::new(f64::from(at.x), f64::from(at.y)));
     let Some(placed) = Relation::sample(ends, is_mutual) else {
         return;
     };
-    let (ink, back) = (Ink::PLAIN, |at: Point| pos2(at.x as f32, at.y as f32));
+    let back = |at: Point| pos2(at.x as f32, at.y as f32);
     let color = theme::color(palette.scene, ink.token);
     let zone = placed.bounds().expand(AROUND);
     dashes(placed.line(), DASH, &zone, |piece| {

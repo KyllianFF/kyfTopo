@@ -41,12 +41,14 @@ pub struct Plan {
     pub(crate) ties: Ties,
     /// Ce que désigne l'identifiant de chaque câble.
     links: HashMap<ObjectId, Target>,
+    /// L'arc de chaque relation dessinée, par sa première.
+    relations: HashMap<ObjectId, usize>,
     /// Toutes les étiquettes, avec celles qui attendent. En révéler ne change rien pour la fois d'après, mais demande de
     /// quoi écrire : d'où le verrou.
     labels: Mutex<Labels>,
     /// Noms sans casse ni accents, dans l'ordre des équipements.
     pub(crate) names: Vec<String>,
-    /// Tout ce qui se choisit, dans l'ordre où on le lit : les équipements rangée par rangée, puis les câbles dessinés.
+    /// Tout ce qui se choisit, dans l'ordre où on le lit : les équipements rangée par rangée, puis les câbles et les relations dessinés.
     pub(crate) order: Vec<Target>,
     /// Ce que ce dessin laisse au suivant.
     pub(crate) memory: Arc<Hints>,
@@ -90,6 +92,13 @@ impl Plan {
                 links.extend(own.map(|link| (link.id.clone(), Target::Exit(rank))));
             }
         }
+        let related = document.relations();
+        let relations = drawing.scene.relations.iter().flat_map(|arc| {
+            let first = arc.relations.first().copied();
+            let all = arc.relations.iter();
+            all.filter_map(move |rank| Some((related.get(*rank)?.id.clone(), first?)))
+        });
+        let relations = relations.collect();
         let index = SpatialIndex::new(&drawing.scene);
         let names = document
             .devices()
@@ -105,6 +114,7 @@ impl Plan {
             index,
             ties,
             links,
+            relations,
             labels: Mutex::new(drawing.labels),
             names,
             order,
@@ -168,11 +178,12 @@ impl Plan {
     }
 
     /// Ce que désigne un identifiant dans ce plan. Un câble d'un agrégat y désigne tout l'agrégat ; un câble qui quitte la page, son
-    /// renvoi.
+    /// renvoi ; une relation que d'autres accompagnent, leur arc.
     pub fn target(&self, object: &str) -> Option<Target> {
         let rank = self.document.rank(&ObjectId::new(object));
         rank.map(Target::Device)
             .or_else(|| self.links.get(object).copied())
+            .or_else(|| self.relations.get(object).copied().map(Target::Relation))
     }
 
     pub(crate) fn labels(&self) -> MutexGuard<'_, Labels> {
@@ -201,13 +212,17 @@ impl Plan {
                 self.target(beyond.document.links().get(*first)?.id.as_str())
                     .filter(|target| matches!(target, Target::Exit(_)))
             }
+            Target::Relation(rank) => {
+                let own = before.document.relations().get(rank)?;
+                self.relations.get(&own.id).copied().map(Target::Relation)
+            }
         }
     }
 }
 
 /// Les équipements de haut en bas, rangée par rangée, et de gauche à droite dans chacune. Une rangée va jusqu'à la moitié d'un
 /// dessin sous son premier équipement : un petit écart à la main n'en fait pas deux. Chacun est suivi de ses renvois. Les câbles
-/// suivent, dans l'ordre de leurs bouts.
+/// suivent, dans l'ordre de leurs bouts, puis les relations, de même.
 fn reading_order(document: &Document, ties: &Ties) -> Vec<Target> {
     let devices = document.devices();
     let height = kyf_layout::side(DeviceSize::Normal) / 2.0;
@@ -238,12 +253,19 @@ fn reading_order(document: &Document, ties: &Ties) -> Vec<Target> {
         })
         .collect();
     cables.sort_unstable();
+    let relations = ties.drawn_relations().filter_map(|(first, [a, b])| {
+        let (a, b) = (*places.get(a)?, *places.get(b)?);
+        Some(((a.min(b), a.max(b)), first))
+    });
+    let mut relations: Vec<((usize, usize), usize)> = relations.collect();
+    relations.sort_unstable();
     let devices = order.into_iter().flat_map(|rank| {
         let exits = ties.exits_of(rank).iter().copied().map(Target::Exit);
         [Target::Device(rank)].into_iter().chain(exits)
     });
     devices
         .chain(cables.into_iter().map(|(_, cable)| Target::Cable(cable)))
+        .chain(relations.into_iter().map(|(_, first)| Target::Relation(first)))
         .collect()
 }
 

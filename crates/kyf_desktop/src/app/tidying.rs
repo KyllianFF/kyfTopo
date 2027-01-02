@@ -89,6 +89,8 @@ impl App {
             tool: self.tools.tool(),
             adds: false,
             links: false,
+            relates: false,
+            word: self.tools.word(),
             reviews: false,
             leaves_review: false,
             types: false,

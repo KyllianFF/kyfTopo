@@ -349,6 +349,8 @@ impl Shown {
             Target::Cable(rank) => is(&self.bundles, rank),
             Target::Cables(set) => ties.set(set).iter().any(|rank| is(&self.passing.cables, *rank)),
             Target::Exit(rank) => is(&self.passing.exits, rank),
+            // Elles ne se montrent pas tant que l'on en suit un.
+            Target::Relation(_) => true,
         }
     }
 }

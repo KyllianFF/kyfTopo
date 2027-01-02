@@ -48,7 +48,11 @@ impl Session {
     /// La même chose, sans s'arrêter sur les câbles si `devices` est vrai : celui que l'on tient va d'un équipement à l'autre.
     pub fn stops(&self, devices: bool) -> Spots {
         let order = &self.plan.order;
-        let stops = |target: &&Target| !devices || matches!(target, Target::Device(_));
+        let stops = |target: &&Target| match target {
+            Target::Device(_) => true,
+            Target::Relation(rank) => !devices && self.reaches(*rank),
+            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => !devices,
+        };
         let current = self.current.as_ref();
         let Some(place) = current.and_then(|id| self.place_in_order(id)) else {
             // Arrivé depuis peu : le plan ne le connaît pas, et ses voisins non plus.
@@ -65,7 +69,7 @@ impl Session {
                     Target::Device(_) => self
                         .place_of(*target)
                         .is_some_and(|place| screen.intersects(&place)),
-                    Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => false,
+                    Target::Cable(_) | Target::Cables(_) | Target::Exit(_) | Target::Relation(_) => false,
                 })
             });
             let first = order[entry.unwrap_or(0).min(order.len())..].iter();
@@ -103,6 +107,7 @@ impl Session {
                 Target::Device(rank) => shown.devices().get(*rank).map(|device| &device.id),
                 Target::Cable(rank) => shown.links().get(*rank).map(|link| &link.id),
                 Target::Exit(rank) => self.plan.leaving(*rank).next(),
+                Target::Relation(rank) => shown.relations().get(*rank).map(|own| &own.id),
                 Target::Cables(_) => None,
             };
             if let Some(rank) = stops.iter().position(|stop| Some(&stop.id) == id) {
@@ -232,7 +237,10 @@ impl Session {
     pub fn place(&self, id: &ObjectId) -> Option<Rect> {
         match self.sheet.device(id) {
             Some(device) => Some(self.place_of_device(device)),
-            None => self.place_of(self.target_of(id)?),
+            None => match self.target_of(id) {
+                Some(target) => self.place_of(target),
+                None => self.place_of_lead(id),
+            },
         }
     }
 
@@ -270,7 +278,7 @@ impl Session {
         let order = &self.plan.order;
         let device = |target: &Target| match target {
             Target::Device(_) => self.objects(*target).into_iter().next(),
-            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => None,
+            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) | Target::Relation(_) => None,
         };
         if forward {
             order[place + 1..].iter().find_map(device)
@@ -290,6 +298,9 @@ impl Session {
         }
         if let Some(Target::Exit(rank)) = self.target_of(id) {
             return self.spoken_exit(rank, chosen);
+        }
+        if self.relation(id).is_some() {
+            return self.spoken_relation(id, chosen);
         }
         let link = self.link(id)?;
         Some(texts::spoken_link(&self.document, link, chosen))
@@ -348,9 +359,15 @@ impl Session {
         let place = if let Some(device) = self.sheet.device(id) {
             self.place_of_device(device)
         } else {
-            let link = self.link(id)?;
+            let (a, b) = match self.relation(id) {
+                Some(own) => (&own.a, &own.b),
+                None => {
+                    let link = self.link(id)?;
+                    (&link.a.device, &link.b.device)
+                }
+            };
             let center = |id| Some(self.place_of_device(self.sheet.device(id)?).center());
-            let (a, b) = (center(&link.a.device)?, center(&link.b.device)?);
+            let (a, b) = (center(a)?, center(b)?);
             let middle = Point::new(f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y));
             Rect::square(middle, MIN_TARGET)
         };
@@ -396,6 +413,7 @@ impl Session {
                 place(&mut moving.into_iter()).or_else(|| place(&mut own.into_iter()))
             }
             Target::Exit(rank) => self.place_of_exit(rank),
+            Target::Relation(rank) => self.place_of_arc(rank),
             Target::Cables(_) => None,
         }
     }

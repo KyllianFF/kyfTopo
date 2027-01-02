@@ -324,7 +324,8 @@ impl Field {
     }
 
     /// Les renvois d'un équipement, dans l'ordre où ils sont donnés.
-    fn settle(&mut self, body: &Body, own: usize, all: &[Said]) -> Vec<Exit> {
+    /// `only` : tous de ce côté, au-dessus si vrai.
+    fn settle(&mut self, body: &Body, own: usize, all: &[Said], only: Option<bool>) -> Vec<Exit> {
         let ranks = |up: Option<bool>| {
             let all = all.iter().enumerate();
             all.filter(|(_, said)| up.is_none_or(|up| said.is_up == up))
@@ -338,6 +339,10 @@ impl Field {
             [(true, ranks(None)), (false, Vec::new())],
         ];
         let mut best: Option<(f64, Vec<(usize, Exit)>)> = None;
+        let ways = ways.into_iter().filter(|way| match only {
+            None => true,
+            Some(up) => way.iter().all(|(own, ranks)| *own == up || ranks.is_empty()),
+        });
         for way in ways {
             let (mut cost, mut found) = (0.0, Vec::new());
             for (up, ranks) in way.into_iter().filter(|(_, ranks)| !ranks.is_empty()) {
@@ -437,7 +442,7 @@ pub fn place(document: &Document, cables: &[Cable], texts: &Texts) -> Vec<Exit> 
     let mut field = Field::new(&bodies, cables);
     let mut placed = Vec::with_capacity(beyond.leads.len());
     for (own, said) in said(document, beyond, texts) {
-        let mut exits = field.settle(&bodies[own], own, &said);
+        let mut exits = field.settle(&bodies[own], own, &said, None);
         field.grow(&mut exits, own);
         placed.append(&mut exits);
     }
@@ -465,6 +470,7 @@ pub fn related(
     scene: &Scene,
     device: usize,
     all: &[Away<'_>],
+    only: Option<bool>,
 ) -> Vec<(Exit, Vec<usize>)> {
     let Some(own) = document.devices().get(device).filter(|_| !all.is_empty()) else {
         return Vec::new();
@@ -515,7 +521,7 @@ pub fn related(
     let Some(body) = bodies.get(device) else {
         return Vec::new();
     };
-    let mut exits = field.settle(body, device, &said);
+    let mut exits = field.settle(body, device, &said, only);
     field.grow(&mut exits, device);
     exits.into_iter().zip(groups).collect()
 }

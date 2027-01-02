@@ -18,6 +18,7 @@ mod told;
 
 use crate::files::{self, Folders, Saving, Unfinished, Version};
 use crate::session::Session;
+use crate::session::relations::Relations;
 use kyf_exchange::to_drawio::{Loss, Place, WriteError};
 use kyf_exchange::to_kyfrev;
 use kyf_format::{FormatError, Kept};
@@ -136,8 +137,11 @@ pub struct Wish {
     pub hidden: Hidden,
     /// Le fond d'une image. Les autres formats n'en tiennent pas compte.
     pub backdrop: Backdrop,
-    /// Le VLAN que suivent une image et un PDF : le reste y pâlit. Les autres formats restent entiers.
+    /// Le VLAN que suivent une image et un PDF : le reste y pâlit. Les autres formats restent entiers, mais un dessin n'a alors pas les
+    /// relations, comme l'écran.
     pub following: Option<VlanId>,
+    /// Ce qu'un dessin, une image ou un PDF montre des relations. `None` : comme l'écran.
+    pub relations: Option<Relations>,
     /// Comment un PDF s'imprime. Un dessin n'en lit que les pages, et les autres formats rien.
     pub sheets: Sheets,
     /// Vrai si les numéros de série et d'inventaire ne doivent pas sortir non plus, ceux des membres d'une pile compris.
@@ -153,6 +157,7 @@ impl Wish {
             hidden,
             backdrop: Backdrop::default(),
             following: None,
+            relations: None,
             sheets: Sheets::default(),
             hides_numbers: hidden.any(),
         }
@@ -180,6 +185,8 @@ pub enum Unmade {
     Write(WriteError),
     /// Dans un dessin de ce format : tant de pages n'y tiennent pas.
     TooLarge(Format, usize),
+    /// Ses relations, tant que cela, rendent ce dessin trop gros : sans elles, il s'écrit.
+    TooManyRelations(Format, usize),
     /// Dans notre format.
     Format(Arc<FormatError>),
     /// Pour kyfRev : une de ses limites est dépassée.
@@ -212,6 +219,8 @@ pub struct Made {
     pub names: usize,
     /// Ce qui change dans ce format, en phrases.
     pub changes: Vec<String>,
+    /// Combien de relations l'écran cache et que l'on peut montrer ici, en une phrase : voir [`Wish::relations`].
+    pub relations: Option<String>,
     /// Ce que ce format ne porte pas et que ce schéma a, en une phrase de plus.
     pub lacks: Option<Lacks>,
     /// Vrai si l'une d'elles demande que l'on s'y arrête.
@@ -305,7 +314,17 @@ fn redrawn(
 /// # Errors
 /// Voir [`Unmade`].
 pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> bool) -> Result<Made, Unmade> {
-    let saving = &subject.saving;
+    let own;
+    let saving = match wish.relations {
+        None => &subject.saving,
+        asked => {
+            own = Saving {
+                relations: asked,
+                ..subject.saving.clone()
+            };
+            &own
+        }
+    };
     let carried;
     let whole = if wish.format == Format::KyfRev {
         carried = Arc::new(back::carried(saving.document()).map_err(Unmade::Model)?);
@@ -364,6 +383,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let (mut readable, mut page) = (Readable::default(), saving.page);
     let has_numbers;
     let mut named_apart = 0;
+    let (mut unseen, offers) = (0, drawing::can_show(saving, &wish, whole));
     let (bytes, mut changes) = match wish.format {
         Format::Kyftopo | Format::KyfRev => {
             let fields = mask::addresses(original).filter(|text| !text.trim().is_empty());
@@ -390,11 +410,11 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                 (bytes, all)
             } else {
                 let bytes = if is_masked {
-                    masked(saving, &document)?
+                    masked(saving, &document, &mut mask)?
                 } else {
                     saving.copied().map_err(unmade)?
                 };
-                let has_more = saving.kept.is_locked() || saving.kept.has_unknown();
+                let has_more = saving.kept.is_locked() || has_more(&saving.kept, whole);
                 let has_images = original.notes().iter().any(|note| note.image.is_some());
                 (
                     bytes,
@@ -404,7 +424,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         }
         Format::DrawIo | Format::Visio => {
             // Tout est déjà masqué : ce qui écrit n'a plus rien à cacher, et rien à laisser passer.
-            let drawn = drawing::draw(saving, (whole, &entire), (wish.format, &wish.sheets.apart), stops)?;
+            let drawn = drawing::draw(saving, (whole, &entire), &wish, stops)?;
             page = drawn.page;
             // Seuls comptent les textes que ce dessin écrit : ni les ports qu'il tait, ni une adresse qu'il ne montre pas.
             mask.forget();
@@ -429,7 +449,10 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             has_numbers = report.shown.numbers > 0;
             let mut more = told::missing(&drawn.sources, report.shown.voices > 0);
             more.extend(crate::relations::left_out(&drawn.sources));
-            more.extend(crate::relations::unseen(drawn.unseen));
+            unseen = drawn.unseen;
+            if !offers {
+                more.extend(crate::relations::unseen(unseen));
+            }
             // Le document la dit non précisée : ce qui écrit ne peut pas la compter.
             let newer = drawn.count_aggregates(|group| !saving.kept.unknown_negotiation(group).is_empty());
             more.extend(texts::newer_negotiations(newer));
@@ -446,28 +469,32 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let drawn = picture::draw(all, (&wish, &apart), sight, (&mut mask, &mut probe), stops)?;
             session = Some(own);
             let told = drawn.told;
-            let unseen = told.unseen();
+            unseen = told.unseen();
             named_apart = told.apart;
             (addresses, names) = (told.addresses(), told.names());
             (has_numbers, places) = (told.has_numbers, told.places);
             (shot, warns) = (Some(drawn.shot), drawn.warns);
             closer = (told.has_ports, told.has_speeds);
             let mut all = drawn.changes;
-            all.extend(crate::relations::unseen(unseen));
+            if !offers {
+                all.extend(crate::relations::unseen(unseen));
+            }
             (drawn.bytes, all)
         }
         Format::Pdf => {
             mask.forget();
             let printed = sheets::print(saving, (whole, &document), &wish, (&mut mask, &mut probe), stops)?;
             let told = printed.told;
-            let unseen = told.unseen();
+            unseen = told.unseen();
             named_apart = told.apart;
             (addresses, names) = (told.addresses(), told.names());
             (has_numbers, places) = (told.has_numbers, told.places);
             (album, said) = (Some(Arc::new(printed.album)), Some(printed.stays));
             closer = (told.has_ports, told.has_speeds);
             let mut all = texts::lacking(told.waiting, told.cut);
-            all.extend(crate::relations::unseen(unseen));
+            if !offers {
+                all.extend(crate::relations::unseen(unseen));
+            }
             (printed.bytes, all)
         }
         Format::Csv => {
@@ -561,7 +588,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         let sheet = Arc::unwrap_or_clone(entire.on_page(page));
         Session::copied(sheet, &saving.drawing(page), saving)
     });
+    let relations = crate::relations::unseen(unseen).filter(|_| offers);
     Ok(Made {
+        relations,
         wish,
         session,
         bytes: bytes.into(),
@@ -591,10 +620,30 @@ fn unmade(error: FormatError) -> Unmade {
     Unmade::Format(Arc::new(error))
 }
 
+/// Vrai si ce fichier a de l'inconnu en plus des sortes de ses relations, qu'un fichier masqué garde.
+fn has_more(kept: &Kept, document: &Document) -> bool {
+    if !kept.has_unknown() {
+        return false;
+    }
+    let mut other = kept.clone();
+    for own in document.relations() {
+        other.forget(&kept.unknown_relation(&own.id));
+    }
+    other.has_unknown()
+}
+
 /// Un fichier de kyfTopo sans les valeurs masquées. Il part du schéma masqué seul : ni les octets du fichier d'avant, ni ce que cette
-/// version n'y connaît pas, n'y entrent.
-fn masked(saving: &Saving, document: &kyf_model::Document) -> Result<Vec<u8>, Unmade> {
+/// version n'y connaît pas, n'y entrent. Sauf la sorte d'une relation : sans elle, la relation en dirait une autre.
+fn masked(saving: &Saving, document: &kyf_model::Document, mask: &mut Mask) -> Result<Vec<u8>, Unmade> {
     let renamed = Renamed::new(document).map_err(Unmade::Model)?;
+    let ids = || document.relations().iter().map(|own| &own.id);
+    // Un mot que l'on ne connaît pas peut en cacher un que l'on masque : seul passe celui qui a l'air d'une sorte.
+    let is_kind =
+        |word: &str| word.len() <= 40 && word.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'-');
+    let kinds = saving.kept.kinds(ids());
+    let kinds = kinds.without(|word| is_kind(word) && mask.text(word) == word);
+    let mut kept = Kept::default();
+    kept.forget(&kinds.given(ids().zip(renamed.document.relations().iter().map(|own| &own.id))));
     let document = &renamed.document;
     let mut routes = kyf_format::Routes::new();
     for (page, id, route) in saving.drawn_routes().iter() {
@@ -602,7 +651,7 @@ fn masked(saving: &Saving, document: &kyf_model::Document) -> Result<Vec<u8>, Un
             routes.set(page, id.clone(), *route);
         }
     }
-    let bytes = kyf_format::write(document, &Kept::default(), &routes, None).map_err(unmade)?;
+    let bytes = kyf_format::write(document, &kept, &routes, None).map_err(unmade)?;
     if kyf_format::read(&bytes).map_err(unmade)?.document != *document.explicit() {
         return Err(unmade(FormatError::NotWritten));
     }

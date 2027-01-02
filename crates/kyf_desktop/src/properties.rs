@@ -4,6 +4,7 @@
 //! qu'il demande. Une saisie est liée à son schéma, à son équipement et à son champ : elle ne s'écrit nulle part ailleurs.
 
 mod addresses;
+pub mod all;
 mod bundles;
 mod cable;
 mod front;
@@ -12,6 +13,8 @@ pub mod panel;
 mod pieces;
 mod port_fields;
 mod ports;
+pub mod related;
+mod relation;
 mod union;
 pub mod vlans;
 mod voice;
@@ -46,17 +49,10 @@ pub enum Tab {
     Ports,
     Network,
     Inventory,
-    Configuration,
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [
-        Self::General,
-        Self::Ports,
-        Self::Network,
-        Self::Inventory,
-        Self::Configuration,
-    ];
+    const ALL: [Self; 4] = [Self::General, Self::Ports, Self::Network, Self::Inventory];
 
     fn name(self) -> &'static str {
         match self {
@@ -64,22 +60,16 @@ impl Tab {
             Self::Ports => "Ports",
             Self::Network => "Réseau",
             Self::Inventory => "Inventaire",
-            Self::Configuration => "Configuration",
         }
     }
 
-    /// Faux pour un onglet d'un lot à venir.
-    fn is_ready(self) -> bool {
-        !matches!(self, Self::Configuration)
-    }
-
-    /// Le suivant que l'on peut montrer, ou le précédent. Lui-même s'il n'y en a pas.
+    /// Le suivant, ou le précédent. Lui-même s'il n'y en a pas.
     fn beside(self, forward: bool) -> Self {
-        let ready = || Self::ALL.into_iter().filter(|tab| tab.is_ready());
+        let all = Self::ALL.into_iter();
         let found = if forward {
-            ready().skip_while(|tab| *tab != self).nth(1)
+            all.skip_while(|tab| *tab != self).nth(1)
         } else {
-            ready().take_while(|tab| *tab != self).last()
+            all.take_while(|tab| *tab != self).last()
         };
         found.unwrap_or(self)
     }
@@ -209,6 +199,13 @@ pub enum Ask {
     Deed(Deed),
     /// Ouvrir « VLAN du schéma ».
     Vlans,
+    /// Noter cette relation, ajoutée depuis l'équipement.
+    Relate(Command),
+    /// Ne choisir que cette relation. `by_key` : le clavier va à elle dans le tiroir.
+    Choose {
+        relation: ObjectId,
+        by_key: bool,
+    },
     /// Revenir à la revue.
     Review {
         by_key: bool,
@@ -235,18 +232,30 @@ enum Enter {
 struct Target {
     work: Work,
     devices: Vec<ObjectId>,
+    /// Ce qui n'est pas un équipement : des câbles, des relations.
     cables: usize,
     /// Les câbles, s'il n'y a qu'eux.
     links: Vec<ObjectId>,
+    /// Les relations, s'il n'y a qu'elles.
+    relations: Vec<ObjectId>,
 }
 
 impl Target {
-    /// L'équipement ou le câble, s'il est seul.
+    /// L'équipement, le câble ou la relation, s'il est seul.
     fn only(&self) -> Option<&ObjectId> {
-        match (&*self.devices, self.cables, &*self.links) {
+        match (&*self.devices, self.cables, self.lines()) {
             ([device], 0, _) => Some(device),
-            ([], _, [link]) => Some(link),
+            ([], _, [line]) => Some(line),
             _ => None,
+        }
+    }
+
+    /// Les câbles seuls, ou les relations seules.
+    fn lines(&self) -> &[ObjectId] {
+        if self.links.is_empty() {
+            &self.relations
+        } else {
+            &self.links
         }
     }
 
@@ -263,7 +272,7 @@ impl Target {
     fn seen(&self) -> &[ObjectId] {
         match self.only() {
             Some(only) => std::slice::from_ref(only),
-            None => &self.links,
+            None => self.lines(),
         }
     }
 }
@@ -318,6 +327,7 @@ pub struct Properties {
     ports: ports::Ports,
     inventory: inventory::Inventory,
     links: cable::Links,
+    related: related::Related,
     picture: Option<(String, Drawings)>,
     /// On y est venu d'un point de la revue, pour ce que l'on montre : « Revue » y revient.
     from_review: bool,
@@ -351,6 +361,7 @@ impl Properties {
         self.active.as_ref().is_some_and(|active| !active.is_intact())
             || self.ports.is_naming()
             || self.links.is_naming()
+            || self.related.is_typing()
     }
 
     /// Vrai si le clavier est dans un champ où rien n'est tapé : Ctrl+Z est alors pour le schéma.
@@ -359,6 +370,7 @@ impl Properties {
         active.is_some_and(|active| ctx.memory(|memory| memory.has_focus(active.id())))
             || self.ports.rests(ctx)
             || self.links.rests(ctx)
+            || self.related.rests(ctx)
     }
 
     /// Vrai si le dernier champ quitté avait changé, que cela se soit écrit ou non.
@@ -391,7 +403,7 @@ impl Properties {
     pub fn close(&mut self) {
         (self.is_open, self.is_refused, self.waits) = (false, true, false);
         (self.active, self.enters, self.from_review) = (None, None, false);
-        self.ports.form = None;
+        (self.ports.form, self.related.form) = (None, None);
         self.links.close();
     }
 
@@ -403,7 +415,9 @@ impl Properties {
 
     /// Abandonne le nom d'un VLAN que l'on déclare, ou d'un agrégat que l'on crée. Faux si rien n'y est tapé.
     pub fn give_up_form(&mut self) -> bool {
-        self.links.give_up() || self.ports.form.take_if(|form| form.is_named()).is_some()
+        self.links.give_up()
+            || self.give_up_relation()
+            || self.ports.form.take_if(|form| form.is_named()).is_some()
     }
 
     /// Abandonne ce qui est tapé pour les ports choisis. `is_left` : l'appui qui vient d'avoir lieu a quitté un champ. Faux s'il n'y a rien,
@@ -494,7 +508,7 @@ impl Properties {
             return true;
         }
         let Some(active) = self.active.take_if(|active| !active.is_intact()) else {
-            if self.fold_union() {
+            if self.fold_union() || self.fold_relation() {
                 return true;
             }
             let back = (self.tab == Tab::Ports).then(|| self.ports.escape()).flatten();
@@ -614,7 +628,7 @@ impl Properties {
         let is_short = self
             .target
             .as_ref()
-            .is_some_and(|target| target.cables > 0 && target.links.is_empty());
+            .is_some_and(|target| target.cables > 0 && target.lines().is_empty());
         let room = self.room_for(ui, bars, is_short.then_some(SHORT));
         // Étroite, la fenêtre serait à moitié couverte à chaque clic : sans rien de choisi, il se ferme.
         let is_idle = !hands.is_busy && !hands.carries && !self.is_aside;
@@ -638,7 +652,7 @@ impl Properties {
                 .is_none_or(|own| Some(own) == self.target.as_ref());
         if !is_shown || before != self.target {
             // Aller ailleurs abandonne la question : rien n'est encore créé.
-            self.links.form = None;
+            (self.links.form, self.related.form) = (None, None);
         }
         let is_gone = |work: Work, objects: &[ObjectId]| {
             let own = self.target.as_ref().filter(|_| is_shown);
@@ -899,23 +913,25 @@ fn target(work: Work, session: &Session) -> Option<Target> {
     let is_device = |id: &&ObjectId| session.document().rank(id).is_some();
     let devices: Vec<ObjectId> = all.iter().filter(is_device).cloned().collect();
     let cables = all.len() - devices.len();
-    let links = if devices.is_empty() {
-        session.only_cables()
+    let (links, relations) = if devices.is_empty() {
+        (session.only_cables(), session.only_relations())
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     (!all.is_empty()).then_some(Target {
         work,
         devices,
         cables,
         links,
+        relations,
     })
 }
 
-/// Ce qui ouvre le tiroir au clic : un équipement seul, ou des câbles.
+/// Ce qui ouvre le tiroir au clic : un équipement seul, des câbles ou des relations.
 fn clicked(session: &Session) -> Vec<ObjectId> {
     let device = session.selected().map(|device| vec![device.id.clone()]);
-    device.unwrap_or_else(|| session.only_cables())
+    let cables = || Some(session.only_cables()).filter(|all| !all.is_empty());
+    device.or_else(cables).unwrap_or_else(|| session.only_relations())
 }
 
 /// Combien de câbles comptent pour dégager le plan : avec plus, il n'y a pas de place où les voir tous.
@@ -927,6 +943,11 @@ fn surroundings(session: &Session, ids: &[ObjectId], corner: Pos2) -> Option<Rec
     for id in ids.iter().take(MOST_SEEN) {
         let own = if session.document().rank(id).is_some() {
             around(session, id, corner)?
+        } else if let Some(own) = session.relation(id) {
+            // Ses deux équipements, s'ils sont sur cette page : l'arc est entre eux, ou à peine à côté.
+            let ends = [&own.a, &own.b].into_iter();
+            let ends = ends.filter_map(|device| around(session, device, corner));
+            ends.reduce(|all, icon| all.union(icon))?
         } else {
             // Le câble, et l'icône de ce qu'il relie. Il attend d'être dessiné.
             session.ends(id)?;

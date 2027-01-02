@@ -62,6 +62,7 @@ impl Session {
                 // Choisir un équipement épaissit ses câbles : ceux où le VLAN ne passe pas restent pâles.
                 Target::Cable(rank) => focus.is_chosen_cable(rank),
                 Target::Exit(rank) => focus.is_chosen_exit(rank),
+                Target::Relation(_) => true,
                 Target::Cables(set) => {
                     let mut cables = self.plan.ties.set(set).iter();
                     cables.any(|rank| focus.is_chosen_cable(*rank))

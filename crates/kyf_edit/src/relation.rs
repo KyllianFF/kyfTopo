@@ -66,14 +66,12 @@ pub fn set(document: &Document, id: &ObjectId, setting: &RelationSetting) -> Res
     let mut after = before.clone();
     match setting {
         RelationSetting::Kind(kind) => after.kind = *kind,
-        RelationSetting::Status(status) => after.status = *status,
-        RelationSetting::Name(name) => {
-            let name = readable(name)?;
-            // Un vieux nom mal écrit ne change pas pour autant.
-            if name != one_line(&before.name) {
-                after.name = name;
-            }
+        RelationSetting::Word(kind, name) => {
+            after.kind = *kind;
+            rename(&mut after, name)?;
         }
+        RelationSetting::Status(status) => after.status = *status,
+        RelationSetting::Name(name) => rename(&mut after, name)?,
         RelationSetting::Turned => {
             std::mem::swap(&mut after.a, &mut after.b);
             // Ses points vont du premier au second.
@@ -97,6 +95,33 @@ pub fn set(document: &Document, id: &ObjectId, setting: &RelationSetting) -> Res
             ..Patch::default()
         },
     })
+}
+
+/// Pourquoi cette relation ne peut pas se noter. `None` : elle le peut.
+pub fn relation_refusal(
+    document: &Document,
+    [a, b]: [&ObjectId; 2],
+    kind: RelationKind,
+    name: &str,
+) -> Option<Refusal> {
+    let name = match readable(name) {
+        Ok(name) => name,
+        Err(refusal) => return Some(refusal),
+    };
+    let new = Relation {
+        name,
+        ..Relation::new(ObjectId::new(""), kind, a.clone(), b.clone())
+    };
+    allowed(document, &new).err()
+}
+
+/// Un vieux nom mal écrit ne change pas pour autant.
+fn rename(own: &mut Relation, name: &str) -> Result<(), Refusal> {
+    let name = readable(name)?;
+    if name != one_line(&own.name) {
+        own.name = name;
+    }
+    Ok(())
 }
 
 /// Le nom, tel qu'il se garde.

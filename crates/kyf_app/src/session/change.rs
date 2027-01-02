@@ -8,8 +8,8 @@ use super::pages::{Memories, Sheet, Turn, weight};
 use crate::focus::Target;
 use crate::plan::{Draft, Plan, Version};
 use crate::shortcuts::Action;
-use kyf_edit::{Command, Extra, PageCommand, Refusal, RelationSetting, Report, Transaction};
-use kyf_format::{Access, Forgotten, Kept};
+use kyf_edit::{Clip, Command, Extra, PageCommand, Refusal, RelationSetting, Report, Transaction};
+use kyf_format::{Access, Forgotten, Kept, Kinds};
 use kyf_layout::{Gesture, Hints, Lost};
 use kyf_model::{Change, Device, Document, Landing, ModelError, ObjectId, Patch, Position};
 use kyf_scene::{Point, Scene};
@@ -180,6 +180,37 @@ impl Session {
         Ok(changed.then_some(report))
     }
 
+    /// Colle cette copie, décalée d'autant, comme [`Session::play`]. `kinds` : les sortes de ses relations que cette version ne connaît pas ;
+    /// elles le restent.
+    ///
+    /// # Errors
+    /// Comme [`Session::play`].
+    pub(crate) fn paste(
+        &mut self,
+        clip: &Arc<Clip>,
+        by: Position,
+        kinds: &Kinds,
+    ) -> Result<Option<Report>, Refused> {
+        let before = self.document.relations().len();
+        let clip = Arc::clone(clip);
+        let paste = Command::Paste {
+            clip: Arc::clone(&clip),
+            by,
+        };
+        let done = self.play(&paste)?;
+        if done.is_some() && !kinds.is_empty() {
+            let new = self.document.relations().iter().skip(before);
+            let words = kinds.given(clip.relations().zip(new.map(|own| &own.id)));
+            Arc::make_mut(&mut self.kept).forget(&words);
+            self.history.revise(|done, _| {
+                if let Some(step) = done {
+                    step.words = words;
+                }
+            });
+        }
+        Ok(done)
+    }
+
     /// Joue une commande qui complète la précédente : si rien n'a changé depuis l'état `since`, les deux s'annulent ensemble. Seul un
     /// réglage du schéma se joint ainsi ; le reste, ou ce qui vient trop tard, est un pas à part. Rend la même chose que
     /// [`Session::play`].
@@ -307,6 +338,9 @@ impl Session {
         } else if let Some(linked) = &report.linked {
             self.move_keyboard(&linked.id);
             self.select_only([linked.id.clone()]);
+        } else if let (Command::Relate { b, .. }, Some(own)) = (command, &report.related) {
+            self.move_keyboard(b);
+            self.select_only([own.id.clone()]);
         }
         Ok((true, report))
     }
@@ -343,7 +377,7 @@ impl Session {
             Command::SetLacp { bundle, .. } => self.kept.unknown_negotiation(bundle),
             Command::SetRelation {
                 relation,
-                setting: RelationSetting::Kind(_),
+                setting: RelationSetting::Kind(_) | RelationSetting::Word(..),
             } => self.kept.unknown_relation(relation),
             _ => return false,
         };

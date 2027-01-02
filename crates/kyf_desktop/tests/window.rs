@@ -149,6 +149,12 @@ mod refusals;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/relating.rs"]
+mod relating;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/relations.rs"]
 mod relations;
 #[allow(

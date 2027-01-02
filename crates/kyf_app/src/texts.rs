@@ -597,7 +597,7 @@ pub fn elements(chosen: usize) -> String {
 }
 
 /// Un nombre, ses milliers séparés par une espace insécable.
-pub(crate) fn count(number: usize) -> String {
+pub fn count(number: usize) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (rank, digit) in digits.chars().enumerate() {

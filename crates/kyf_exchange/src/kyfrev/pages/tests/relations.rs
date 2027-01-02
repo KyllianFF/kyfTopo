@@ -132,3 +132,22 @@ fn le_format_1_a_ses_relations() {
     assert_eq!((document.links().len(), all(&import)), (1, 0));
     assert_eq!(import.pages[0].report.taken.relations, 2);
 }
+
+/// Un équipement peut porter le nom que l'on donnerait à un câble ou à une relation : le fichier s'ouvre quand même.
+#[test]
+fn un_equipement_peut_porter_l_identifiant_d_une_liaison() {
+    let import = read_all(
+        r#"{ "version": 1,
+            "equipements": [
+                { "id": "relation-0", "type": "routeur" }, { "id": "lien-1", "type": "routeur" }
+            ],
+            "liens": [
+                { "de": "relation-0", "vers": "lien-1", "style": "vpn" },
+                { "de": "relation-0", "vers": "lien-1" }
+            ] }"#,
+    )
+    .unwrap();
+    let document = &import.document;
+    assert_eq!((document.relations().len(), document.links().len()), (1, 1));
+    assert_eq!(document.relations()[0].a, ObjectId::new("relation-0"));
+}

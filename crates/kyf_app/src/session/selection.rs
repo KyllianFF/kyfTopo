@@ -99,7 +99,8 @@ impl Session {
         self.select_only(devices.map(|device| device.id.clone()).collect::<Vec<_>>());
     }
 
-    /// Les objets que désigne une cible : un équipement, un câble, ceux d'un agrégat, d'un renvoi ou ceux dont parle une étiquette.
+    /// Les objets que désigne une cible : un équipement, un câble, ceux d'un agrégat, d'un renvoi ou ceux dont parle une étiquette, les
+    /// relations d'un arc.
     pub fn objects(&self, target: Target) -> Vec<ObjectId> {
         let shown = self.plan.document();
         if let Target::Device(rank) = target {
@@ -108,6 +109,9 @@ impl Session {
         }
         if let Target::Exit(rank) = target {
             return self.existing(self.plan.leaving(rank).cloned());
+        }
+        if let Target::Relation(rank) = target {
+            return self.existing(self.arc_ids(rank));
         }
         let links = self.plan.ties.links_of(target).into_iter();
         self.existing(links.filter_map(|rank| Some(shown.links().get(rank)?.id.clone())))
@@ -131,6 +135,14 @@ impl Session {
                 None => _ = others.insert(id),
             }
         }
+        others.retain(|id| {
+            let arc = self.plan.target(id.as_str());
+            let arc = arc.filter(|target| matches!(target, Target::Relation(_)));
+            if let Some(Target::Relation(first)) = arc {
+                chosen.relations.insert(first);
+            }
+            arc.is_none()
+        });
         if !others.is_empty() {
             let links = shown.links().iter().enumerate();
             let links = links.filter(|(_, link)| others.contains(&link.id));
@@ -154,8 +166,8 @@ impl Session {
 }
 
 impl Session {
-    /// Ceux de ces objets qui touchent cette page, chacun une fois, dans l'ordre donné : ses équipements, et tout câble dont un bout au
-    /// moins y est.
+    /// Ceux de ces objets qui touchent cette page, chacun une fois, dans l'ordre donné : ses équipements, et tout câble ou
+    /// toute relation dont un bout au moins y est.
     pub(super) fn existing(&self, ids: impl IntoIterator<Item = ObjectId>) -> Vec<ObjectId> {
         let is_here = |id: &ObjectId| self.sheet.rank(id).is_some();
         let mut seen = HashSet::new();
@@ -165,6 +177,11 @@ impl Session {
             for link in self.document.links() {
                 if seen.contains(&link.id) && (is_here(&link.a.device) || is_here(&link.b.device)) {
                     seen.remove(&link.id);
+                }
+            }
+            for own in self.document.relations() {
+                if seen.contains(&own.id) && (is_here(&own.a) || is_here(&own.b)) {
+                    seen.remove(&own.id);
                 }
             }
             known.retain(|id| !seen.contains(id));

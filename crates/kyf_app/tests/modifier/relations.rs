@@ -1,11 +1,14 @@
 //! Les relations à l'écran : ce que l'on en voit, ce qui ressort, ce qu'un fichier en garde, et ce que l'on en dit.
 
 use crate::session::settle;
+use kyf_app::clipboard::Clipboard;
 use kyf_app::files::{self, Access};
 use kyf_app::relations as said;
 use kyf_app::session::relations::{MANY, Relations, Strength};
 use kyf_app::session::{Insets, Session};
+use kyf_app::shortcuts::Action;
 use kyf_app::texts;
+use kyf_app::tools::Tools;
 use kyf_edit::{Command, PageCommand, RelationSetting};
 use kyf_model::{
     Device, Document, Link, Medium, ObjectId, Page, Position, Relation, RelationKind, Status, VlanId,
@@ -440,4 +443,64 @@ fn tout_choisir_ne_ralentit_pas_le_zoom() {
     let took = start.elapsed() / 5;
     println!("un cran de zoom : {took:?}");
     assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+/// Le mot que le fichier écrit pour la sorte de chaque relation, trié.
+fn written(session: &Session) -> Vec<String> {
+    let bytes = session.saving().bytes(None).unwrap();
+    let again = files::open(&bytes).unwrap().session;
+    let all = again.document().relations().iter();
+    let mut all: Vec<String> = all.map(|own| own.id.as_str().to_owned()).collect();
+    all.retain(|own| again.has_newer_kind(&id(own)));
+    all.sort();
+    all
+}
+
+/// Le schéma d'essai, avec sa seule relation d'une sorte inconnue, ses deux équipements choisis.
+fn lone_newer() -> (Session, ObjectId) {
+    let mut session = files::open(ZONES).unwrap().session;
+    let all = session.document().relations().iter().map(|own| own.id.clone());
+    let newer = all.into_iter().find(|id| session.has_newer_kind(id)).unwrap();
+    only(&mut session, &newer);
+    let [own] = session.document().relations() else {
+        panic!("une seule")
+    };
+    let ends = [own.a.clone(), own.b.clone()];
+    let page = session.page_with(&newer).unwrap();
+    session.go_to_page(page);
+    settle(&mut session);
+    session.select_only(ends);
+    assert_eq!(session.selection().len(), 2);
+    (session, newer)
+}
+
+/// Dupliquer, ou coller dans un autre schéma, garde la sorte que cette version ne connaît pas : elle ne devient pas « utilise ».
+#[test]
+fn une_copie_garde_une_sorte_inconnue() {
+    let (mut session, newer) = lone_newer();
+    let first = session.saving().bytes(None).unwrap();
+    let (mut tools, mut clipboard) = (Tools::default(), Clipboard::default());
+    tools.act(Action::Duplicate, &mut session, &mut clipboard);
+    let copy = session.document().relations().last().unwrap().id.clone();
+    assert_ne!(copy, newer);
+    assert!(session.has_newer_kind(&copy), "elle est devenue « utilise »");
+    assert_eq!(written(&session).len(), 2);
+    assert!(session.undo().unwrap());
+    assert!(!session.has_newer_kind(&copy));
+    assert!(session.saving().bytes(None).unwrap() == first);
+    assert!(session.redo().unwrap());
+    assert!(session.has_newer_kind(&copy) && written(&session).len() == 2);
+
+    // D'un schéma à l'autre.
+    let (mut session, _) = lone_newer();
+    tools.act(Action::Copy, &mut session, &mut clipboard);
+    let mut other = three();
+    tools.act(Action::Paste, &mut other, &mut clipboard);
+    let copy = other.document().relations().last().unwrap().id.clone();
+    assert_eq!(other.document().relations().len(), 4);
+    assert!(
+        other.has_newer_kind(&copy),
+        "collée, elle est devenue « utilise »"
+    );
+    assert_eq!(written(&other), [copy.as_str()]);
 }

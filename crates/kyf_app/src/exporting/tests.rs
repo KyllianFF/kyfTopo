@@ -807,7 +807,8 @@ fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
                 [areas, notes, document.relations().len()]
             };
             assert_eq!(counts(&again.document), counts(session.document()));
-            assert!(!again.kept.has_unknown());
+            // Des sortes inconnues de relations, et rien d'autre.
+            assert!(again.kept.has_unknown() && !has_more(&again.kept, &again.document));
         }
     }
 }

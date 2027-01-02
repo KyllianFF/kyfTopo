@@ -322,6 +322,14 @@ impl Session {
         if let Some(device) = document.device(id) {
             return pages().find(|page| document.place_on(device, *page).is_some());
         }
+        if let Some(own) = self.relation(id) {
+            let ends = [&own.a, &own.b].map(|end| document.device(end));
+            let has = |page: &usize| {
+                let mut ends = ends.iter().flatten();
+                ends.all(|end| document.place_on(end, *page).is_some())
+            };
+            return pages().find(has).or_else(|| self.page_with(&own.a));
+        }
         let link = document.links().iter().find(|link| link.id == *id)?;
         let shown = pages().find(|page| document.shows(link, *page));
         shown.or_else(|| self.page_with(&link.a.device))

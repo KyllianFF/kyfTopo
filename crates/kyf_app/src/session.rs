@@ -11,6 +11,7 @@ mod follow;
 mod keyboard;
 mod onlooker;
 mod pages;
+mod relating;
 pub mod relations;
 mod selection;
 
@@ -386,6 +387,11 @@ impl Session {
         !self.kept.unknown_relation(relation).is_empty()
     }
 
+    /// Les sortes inconnues des relations de cette copie, prise de ce schéma.
+    pub(crate) fn kinds_of(&self, clip: &kyf_edit::Clip) -> kyf_format::Kinds {
+        self.kept.kinds(clip.relations())
+    }
+
     /// Vrai si son fichier a des réglages que cette version ne montre pas. Ses zones, ses notes, ses images et ses relations n'en sont pas.
     pub fn has_unshown(&self) -> bool {
         self.kept.has_unknown()
@@ -745,7 +751,7 @@ impl Session {
                 let device = match target {
                     Target::Device(device) => device,
                     Target::Exit(exit) => self.plan.ties.exit(exit)?.1,
-                    Target::Cable(_) | Target::Cables(_) => return None,
+                    Target::Cable(_) | Target::Cables(_) | Target::Relation(_) => return None,
                 };
                 let from = shown.devices().get(device)?;
                 let to = self.sheet.device(&from.id).filter(|to| live.touches(&to.id))?;
@@ -827,7 +833,7 @@ impl Session {
             });
             match self.icon_at(point, near)? {
                 Target::Device(rank) => Some(rank),
-                Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => None,
+                Target::Cable(_) | Target::Cables(_) | Target::Exit(_) | Target::Relation(_) => None,
             }
         })
     }
@@ -911,9 +917,11 @@ impl Session {
     }
 
     /// Ce qui se survole en un point de l'écran. Une étiquette passe avant un équipement, et lui avant un câble : aucune
-    /// n'est sur un équipement, sauf le nom de ce qui est choisi, faute de place.
+    /// n'est sur un équipement, sauf le nom de ce qui est choisi, faute de place. Le mot d'une relation passe avant un câble, son arc après.
     pub fn target_at(&self, point: Point) -> Option<Target> {
-        self.target_of_device(point).or_else(|| self.cable_at(point))
+        let over = self.target_of_device(point).or_else(|| self.word_at(point));
+        let cable = over.or_else(|| self.cable_at(point));
+        cable.or_else(|| self.arc_at(point))
     }
 
     /// Survole ce qui est sous un point de l'écran, ou rien.

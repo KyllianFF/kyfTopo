@@ -182,12 +182,12 @@ fn un_dessin_a_les_relations_de_l_ecran() {
                 1 => "1 relation ne se voit pas".to_owned(),
                 _ => format!("{unseen} relations ne se voient pas"),
             };
-            let said: Vec<_> = made
-                .changes
-                .iter()
-                .filter(|line| line.contains("relation"))
-                .collect();
+            let said = made.changes.iter().chain(&made.relations);
+            let said: Vec<_> = said.filter(|line| line.contains("relation")).collect();
             assert_eq!(said, [&unseen], "{what}");
+            // Cachées par l'écran, elles peuvent se montrer ici. Entre deux pages, non.
+            let is_offered = made.relations.is_some();
+            assert_eq!(is_offered, drawn == 0, "{what}");
             let lacks = made.lacks.as_ref().map_or("", |own| &*own.whole);
             assert!(!lacks.contains("relation"), "dit deux fois : {what}, {lacks}");
             assert_eq!(text_of(&made).contains("okapi"), drawn == 1, "{what}");
@@ -276,4 +276,113 @@ fn une_sorte_inconnue_ne_devient_pas_une_autre() {
             assert!(text_of(&made).contains("sorte inconnue"), "{format:?}");
         }
     }
+}
+
+/// Masqué, un fichier de kyfTopo garde le mot d'une sorte que cette version ne connaît pas : elle ne devient pas « utilise ». Un mot qui
+/// pourrait porter une valeur masquée laisse sa place à un autre, tout aussi inconnu.
+#[test]
+fn une_sorte_inconnue_reste_inconnue_une_fois_masquee() {
+    let zones = include_bytes!("../../../../../testdata/format/format-1-zones.kyftopo");
+    let session = open(zones).unwrap_or_else(|_| panic!("illisible")).session;
+    let count = |session: &Session| {
+        let all = session.document().relations().iter();
+        all.filter(|own| session.has_newer_kind(&own.id)).count()
+    };
+    assert_eq!(count(&session), 1);
+    for hidden in [NAMES, ADDRESSES, BOTH] {
+        let made = made_of(&session, wish(Format::Kyftopo, hidden));
+        let again = open(&made.bytes).unwrap_or_else(|_| panic!("illisible")).session;
+        assert_eq!(count(&again), 1, "{hidden:?}");
+    }
+}
+
+/// Suivre un VLAN cache les relations : aucun dessin ne les montre alors, et chacun les compte.
+#[test]
+fn suivre_un_vlan_cache_les_relations_partout() {
+    let base = document(vec![link("r1", ("a", "b"), "Okapi")]);
+    let session = Session::new(
+        base.with_vlans(vec![Vlan::new(id("v"), VlanId::new(20).unwrap(), "Compta")])
+            .unwrap(),
+    );
+    for format in DRAWINGS {
+        let mut wish = wish(format, NOTHING);
+        wish.following = VlanId::new(20);
+        let made = made_of(&session, wish);
+        assert_eq!(arcs(&made, format), 0, "{format:?}");
+        let said: Vec<_> = made.changes.iter().chain(&made.relations).collect();
+        assert!(
+            said.contains(&&"1 relation ne se voit pas".to_owned()),
+            "{format:?} : {said:?}"
+        );
+        // Une image suit le VLAN : elle n'en montre aucune tant qu'elle le suit.
+        let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
+        assert_eq!(made.relations.is_some(), is_drawing, "{format:?}");
+    }
+}
+
+/// Celles que l'écran cache se montrent dans ce fichier si on le demande, même en suivant un VLAN dans un dessin.
+#[test]
+fn celles_que_l_ecran_cache_se_montrent_si_on_le_demande() {
+    let all = (0..MANY).map(|rank| link(&format!("r{rank}"), ("a", "b"), &format!("n{rank}")));
+    let base = document(all.collect());
+    let vlans = vec![Vlan::new(id("v"), VlanId::new(20).unwrap(), "Compta")];
+    let session = Session::new(base.with_vlans(vlans).unwrap());
+    for format in DRAWINGS {
+        let hidden = made_of(&session, wish(format, NOTHING));
+        assert_eq!(hidden.relations.as_deref(), Some("21 relations ne se voient pas"));
+        let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
+        for following in [None, VlanId::new(20)]
+            .into_iter()
+            .take(1 + usize::from(is_drawing))
+        {
+            let asked = Wish {
+                relations: Some(Relations::All),
+                following,
+                ..wish(format, NOTHING)
+            };
+            let made = made_of(&session, asked);
+            assert_eq!(arcs(&made, format), 1, "{format:?}");
+            assert_eq!(made.relations, None, "{format:?}");
+            assert!(!made.changes.iter().any(|line| line.contains("se voi")));
+        }
+    }
+}
+
+/// Visio ne tient pas des milliers de relations : le refus le dit avant que l'on choisisse un fichier, et sans elles il s'écrit.
+#[test]
+fn trop_de_relations_pour_visio_se_disent() {
+    let devices = (0..400).map(|rank| {
+        let at = Position {
+            x: f64::from(rank % 20) * 160.0,
+            y: f64::from(rank / 20) * 150.0,
+        };
+        Device::new(id(&format!("d{rank}")), "serveur", format!("SRV-{rank}"), at)
+    });
+    let all = (0..8_000_usize).map(|rank| {
+        let (a, b) = (rank % 400, (rank + 1 + rank / 400) % 400);
+        link(&format!("r{rank}"), (&format!("d{a}"), &format!("d{b}")), "")
+    });
+    let document = Document::new("", devices.collect(), Vec::new()).unwrap();
+    let mut session = Session::new(document.with_relations(all.collect()).unwrap());
+    session.show_relations(Relations::All);
+    let subject = Subject {
+        saving: session.saving(),
+        name: "Plan".to_owned(),
+    };
+    let Err(why) = make(&subject, wish(Format::Visio, NOTHING)) else {
+        panic!("il tient")
+    };
+    assert_eq!(
+        texts::unmade(&why),
+        "8\u{202f}000 relations rendent ce dessin trop gros pour Visio. Exportez-le sans elles, ou choisissez un autre format."
+    );
+    let asked = Wish {
+        relations: Some(Relations::Hidden),
+        ..wish(Format::Visio, NOTHING)
+    };
+    let made = made_of(&session, asked);
+    assert_eq!(
+        made.relations.as_deref(),
+        Some("8\u{202f}000 relations ne se voient pas")
+    );
 }

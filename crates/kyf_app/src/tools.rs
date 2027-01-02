@@ -10,6 +10,7 @@ mod free;
 mod hand;
 mod magnet;
 mod place;
+mod relate;
 mod select;
 mod swap;
 
@@ -18,10 +19,13 @@ pub(crate) use free::Taken;
 pub use magnet::{GRID, MAGNET};
 pub(crate) use place::seen;
 pub use place::{Offer, landing, offer};
+pub use relate::Relating;
 pub use select::START;
 
 use crate::clipboard::{self, Clipboard};
 use crate::focus::Target;
+use crate::relations::{self, Word};
+use crate::session::relations::Leading;
 use crate::session::{Insets, Refused, Session, Way};
 use crate::shortcuts::{self, Action, Arrow, Chord, Key, Mods};
 use crate::texts::{self, Notice};
@@ -215,6 +219,13 @@ enum Hand {
     Menu(Point),
     /// Le cadre d'un renvoi, par l'un de ses câbles : s'y relâcher mène à l'autre page.
     Exit(ObjectId),
+    /// Le cadre d'un renvoi de relation, par le premier équipement où il mène.
+    Lead(ObjectId),
+    /// Une relation est en main, et l'appui est sur un équipement. Vrai si c'est lui qui la commence.
+    Relate {
+        pressed: Point,
+        begins: bool,
+    },
     /// La tuile en main se pose quand il se relâche.
     Place,
     /// Un câble est en main. Relâché sur place, le bouton vise un équipement ; plus loin, le plan a glissé.
@@ -251,6 +262,9 @@ pub struct Tools {
     cable: Option<Cable>,
     /// Le bout de câble dont un équipement montre les ports. Le câble, lui, n'est pas en main.
     swap: Option<Swap>,
+    /// La relation en main, et la dernière sorte que l'on a prise.
+    relating: Option<Relating>,
+    word: Option<&'static Word>,
     grips: Grips,
     /// Ce qui est choisi l'est pour se montrer : voir [`Self::show_only`].
     is_shown_only: bool,
@@ -280,6 +294,7 @@ impl Tools {
     pub fn reset(&mut self) {
         *self = Self {
             is_loose: self.is_loose,
+            word: self.word,
             ..Self::default()
         };
     }
@@ -333,6 +348,88 @@ impl Tools {
     /// Ce qu'il y a à faire du câble en main, en une phrase.
     pub fn cable_hint(&self, session: &Session) -> Option<Notice> {
         self.cable.as_ref().map(|cable| cable.hint(session))
+    }
+
+    /// La relation en main.
+    pub fn relating(&self) -> Option<&Relating> {
+        self.relating.as_ref()
+    }
+
+    /// La sorte que reprend la touche : la dernière choisie.
+    pub fn word(&self) -> &'static Word {
+        self.word.unwrap_or(&relations::WORDS[0])
+    }
+
+    /// Retire la relation de la main sans y renoncer : la page change, et son second équipement est peut-être sur l'autre.
+    pub fn lay_relation(&mut self) -> Option<Relating> {
+        self.relating.take()
+    }
+
+    /// La reprend, si l'on n'a rien pris d'autre.
+    pub fn lift_relation(&mut self, own: Option<Relating>) {
+        if self.is_empty() {
+            self.relating = own;
+        }
+    }
+
+    /// Ce qu'il y a à faire de la relation en main, en une phrase.
+    pub fn relation_hint(&self, session: &Session) -> Option<Notice> {
+        self.relating.as_ref().map(|own| own.hint(session))
+    }
+
+    /// Le trait de la relation en main : l'équipement d'où elle part, et où elle va.
+    pub fn relation_line(&self, session: &Session) -> Option<(ObjectId, Tip)> {
+        let at = self.is_over.then_some(self.at);
+        self.relating.as_ref()?.line(at, session)
+    }
+
+    /// Prend cette sorte de relation. Deux équipements choisis, elle se note tout de suite, le premier choisi d'abord, ou le second si
+    /// `is_turned`. Un seul, elle en part.
+    pub fn take_relation(&mut self, word: &'static Word, is_turned: bool, session: &mut Session) -> Effect {
+        self.cancel(session);
+        self.word = Some(word);
+        if let Err(refused) = session.can_change() {
+            return Effect::Failed(refused);
+        }
+        let chosen = session.selection().to_vec();
+        let chosen: Vec<&ObjectId> = chosen.iter().collect();
+        let are_devices = chosen.iter().all(|id| session.sheet().rank(id).is_some());
+        self.disarm(session);
+        self.tool = Tool::Select;
+        self.grips.hide();
+        match *chosen {
+            [a, b] if are_devices => {
+                let ends = if is_turned { [b, a] } else { [a, b] };
+                match relate::note(word, ends, session) {
+                    Ok(notice) => Effect::Say(notice),
+                    Err(refused) => Effect::Say(texts::refused(&refused)),
+                }
+            }
+            _ => {
+                let from = match *chosen {
+                    [from] if are_devices => Some(from.clone()),
+                    _ => None,
+                };
+                session.select(None);
+                self.relating = Some(Relating::new(word, from));
+                Effect::None
+            }
+        }
+    }
+
+    /// Un équipement est désigné pour la relation en main. Notée, elle n'y est plus ; refusée, elle y reste.
+    fn relate(&mut self, device: &ObjectId, session: &mut Session) -> Effect {
+        let Some(own) = &mut self.relating else {
+            return Effect::None;
+        };
+        match own.visit(device, session) {
+            Ok(None) => Effect::None,
+            Ok(Some(notice)) => {
+                self.relating = None;
+                Effect::Say(notice)
+            }
+            Err(refused) => Effect::Say(texts::refused(&refused)),
+        }
     }
 
     /// Le trait du câble en main : l'équipement d'où il part, et où il va.
@@ -392,7 +489,8 @@ impl Tools {
         let at = self.is_over.then_some(self.at);
         let ends = self.cable.as_ref().map(|cable| cable.ends(at, session));
         let swap = self.swap.as_ref().map(|swap| vec![swap.asks().0.clone()]);
-        session.set_plugged(ends.or(swap))
+        let related = self.relating.as_ref().map(|own| own.ends(at, session));
+        session.set_plugged(ends.or(swap).or(related))
     }
 
     /// Prend un câble en main, à la place de ce qui y était. Sans support, il se fera d'après les ports. Plus rien n'est choisi.
@@ -502,8 +600,7 @@ impl Tools {
 
     /// Remet les poignées d'accord avec ce qui est survolé et choisi. À appeler à la fin de chaque image.
     pub fn look(&mut self, session: &Session) {
-        let has_hands = self.placing.is_some() || self.cable.is_some() || self.swap.is_some();
-        let is_free = self.hand.is_none() && !has_hands;
+        let is_free = self.hand.is_none() && self.is_empty();
         if is_free && !self.is_hand() && self.run.is_none() && session.changes() {
             let at = self.is_over.then_some(self.at);
             self.grips.look(at, session, self.is_shown_only);
@@ -529,13 +626,23 @@ impl Tools {
         self.is_over = false;
     }
 
-    /// Repose la tuile ou le câble en main, ou ferme le menu qui change un port. Faux s'il n'y avait rien.
+    /// Vrai si rien n'est en main : ni tuile, ni câble, ni relation, ni port qui change.
+    fn is_empty(&self) -> bool {
+        let has_line = self.cable.is_some() || self.relating.is_some();
+        self.placing.is_none() && !has_line && self.swap.is_none()
+    }
+
+    /// Repose la tuile, le câble ou la relation en main, ou ferme le menu qui change un port. Faux s'il n'y avait rien.
     pub fn disarm(&mut self, session: &mut Session) -> bool {
-        if matches!(self.hand, Some((_, Hand::Place | Hand::Pull(..)))) {
+        if matches!(
+            self.hand,
+            Some((_, Hand::Place | Hand::Pull(..) | Hand::Relate { .. }))
+        ) {
             self.hand = None;
         }
         let had_cable = self.drop_cable(session) || self.swap.take().is_some();
-        self.placing.take().is_some() || had_cable
+        let had_line = self.relating.take().is_some() || had_cable;
+        self.placing.take().is_some() || had_line
     }
 
     /// Repose le câble en main. Faux s'il n'y en avait pas.
@@ -578,19 +685,26 @@ impl Tools {
             Some((_, Hand::Pan(_) | Hand::Aim { pan: Some(_), .. })) => Cursor::Closed,
             Some((_, Hand::Select(hold))) if hold.moves() => Cursor::Move,
             None if self.is_hand() => Cursor::Open,
-            Some((_, Hand::Pull(..) | Hand::Aim { .. })) => Cursor::Plug,
-            None if self.cable.is_some() || self.grips.at(self.at, session).is_some() => Cursor::Plug,
-            Some((_, Hand::Exit(_))) => Cursor::Point,
-            None if self.exit(session).is_some() => Cursor::Point,
+            Some((_, Hand::Pull(..) | Hand::Aim { .. } | Hand::Relate { .. })) => Cursor::Plug,
+            None if self.cable.is_some() || self.relating.is_some() => Cursor::Plug,
+            None if self.grips.at(self.at, session).is_some() => Cursor::Plug,
+            Some((_, Hand::Exit(_) | Hand::Lead(_))) => Cursor::Point,
+            None if self.exit(session).is_some() || self.lead(session).is_some() => Cursor::Point,
             _ => Cursor::Arrow,
         }
     }
 
     /// Le renvoi qu'un clic suivrait là où est le pointeur.
     pub fn exit(&self, session: &Session) -> Option<usize> {
-        let is_free = self.placing.is_none() && self.cable.is_none() && self.swap.is_none();
-        let is_free = is_free && self.is_over && !self.is_hand();
+        let is_free = self.is_empty() && self.is_over && !self.is_hand();
         session.exit_at(self.at).filter(|_| is_free)
+    }
+
+    /// Le renvoi d'une relation qu'un clic suivrait, de même : le premier équipement où il mène.
+    pub fn lead<'a>(&self, session: &'a Session) -> Option<&'a ObjectId> {
+        let is_free = self.is_empty() && self.is_over && !self.is_hand();
+        let own = session.leading_at(self.at).filter(|_| is_free)?;
+        own.others.first().map(|(id, _)| id)
     }
 
     /// Le cadre de sélection, dans l'unité du plan.
@@ -724,14 +838,19 @@ impl Tools {
                     pan: None,
                 }
             }
+            Button::Primary if self.relating.is_some() => self.aim(at, session),
             Button::Primary if !mods.adds() && self.grips.at(at, session).is_some() => self.grab(at, session),
+            Button::Primary if !mods.adds() && session.leading_at(at).is_some() => {
+                let own = session.leading_at(at).and_then(|own| own.others.first());
+                own.map_or(Hand::Nothing, |(id, _)| Hand::Lead(id.clone()))
+            }
             Button::Primary if !mods.adds() && session.exit_at(at).is_some() => {
                 let exit = session.exit_at(at).map(Target::Exit);
                 let links = exit.map(|exit| session.objects(exit)).unwrap_or_default();
                 links.into_iter().next().map_or(Hand::Nothing, Hand::Exit)
             }
             Button::Primary => select::press(at, mods, session).map_or(Hand::Nothing, Hand::Select),
-            Button::Secondary if self.cable.is_some() => Hand::Nothing,
+            Button::Secondary if self.cable.is_some() || self.relating.is_some() => Hand::Nothing,
             Button::Secondary => {
                 if select::pick(at, session) {
                     Hand::Menu(at)
@@ -742,6 +861,25 @@ impl Tools {
         };
         self.hand = Some((button, hand));
         self.follow(session)
+    }
+
+    /// Un appui, une relation en main : le premier équipement se prend tout de suite, pour pouvoir glisser jusqu'au second.
+    fn aim(&mut self, at: Point, session: &mut Session) -> Hand {
+        let under = session.device_at(at).map(|device| device.id.clone());
+        let begins = self
+            .relating
+            .as_ref()
+            .is_some_and(|own| own.start(session).is_none());
+        let Some(under) = under else {
+            return Hand::Aim {
+                pressed: at,
+                pan: None,
+            };
+        };
+        if begins {
+            self.relate(&under, session);
+        }
+        Hand::Relate { pressed: at, begins }
     }
 
     /// Prend la poignée qui est là : un câble neuf part de l'équipement, ou le bout d'un câble se détache.
@@ -802,7 +940,16 @@ impl Tools {
             Some((_, Hand::Pull(pressed, has_moved))) => *has_moved |= is_far(pressed),
             Some((_, Hand::Pan(pan))) => pan.follow(self.at, session),
             Some((_, Hand::Select(hold))) => hold.follow(self.at, mods, session)?,
-            Some((_, Hand::Menu(_) | Hand::Exit(_) | Hand::Place | Hand::Nothing)) | None => {}
+            Some((
+                _,
+                Hand::Menu(_)
+                | Hand::Exit(_)
+                | Hand::Lead(_)
+                | Hand::Relate { .. }
+                | Hand::Place
+                | Hand::Nothing,
+            ))
+            | None => {}
         }
         if let Some(placing) = &mut self.placing {
             placing.follow(self.is_over.then_some(self.at), mods, session);
@@ -826,6 +973,28 @@ impl Tools {
                     return Ok(Effect::Go(way));
                 }
             }
+            Some((_, Hand::Lead(id))) => {
+                let under = session.leading_at(self.at).filter(|_| self.is_over);
+                let under = under.filter(|own| own.others.iter().any(|(other, _)| *other == id));
+                if let Some(way) = under.and_then(Leading::way) {
+                    self.has_placed[0] = true;
+                    return Ok(Effect::Go(way));
+                }
+            }
+            Some((_, Hand::Relate { pressed, begins })) => {
+                let away = (self.at.x - pressed.x).hypot(self.at.y - pressed.y);
+                let device = session.device_at(self.at).filter(|_| self.is_over);
+                let device = device.map(|device| device.id.clone());
+                // Un clic sur le premier l'a seulement désigné : il faut en tirer, ou cliquer le second.
+                let device = device.filter(|_| !begins || away > START);
+                let own = self.relating.as_ref().and_then(|own| own.start(session));
+                let is_back = begins && own == device.as_ref();
+                if let Some(device) = device.filter(|_| !is_back) {
+                    // Un clic de trop n'ouvre pas le nom du second.
+                    self.has_placed[0] = true;
+                    return Ok(self.relate(&device, session));
+                }
+            }
             Some((_, Hand::Place)) => {
                 if let Some(placing) = self.placing.take() {
                     self.has_placed[0] |= placing.pose(session)?;
@@ -843,12 +1012,7 @@ impl Tools {
 
     /// Un double clic sur un équipement ouvre son nom.
     fn open_name(&self, at: Point, session: &Session) -> Effect {
-        if self.hand.is_some()
-            || self.placing.is_some()
-            || self.cable.is_some()
-            || self.has_placed[1]
-            || self.is_hand()
-            || self.mods.adds()
+        if self.hand.is_some() || !self.is_empty() || self.has_placed[1] || self.is_hand() || self.mods.adds()
         {
             return Effect::None;
         }
@@ -991,9 +1155,10 @@ impl Tools {
         Ok(Effect::None)
     }
 
-    /// Entrée ou Espace, sur l'objet qui a le clavier : le choisit, suit un renvoi, ou y branche le câble en main.
+    /// Entrée ou Espace, sur l'objet qui a le clavier : le choisit, suit un renvoi, y branche le câble en main, ou en fait un bout de la
+    /// relation en main.
     fn choose(&mut self, also: bool, session: &mut Session) -> Effect {
-        if self.cable.is_none() {
+        if self.cable.is_none() && self.relating.is_none() {
             let way = session.current().and_then(|id| session.way(id));
             if let Some(way) = way.filter(|_| !also) {
                 return Effect::Go(way);
@@ -1005,7 +1170,11 @@ impl Tools {
             .current()
             .filter(|id| session.document().rank(id).is_some());
         let device = device.cloned();
-        device.map_or(Effect::None, |device| self.ask(&device, session))
+        match device {
+            Some(device) if self.relating.is_some() => self.relate(&device, session),
+            Some(device) => self.ask(&device, session),
+            None => Effect::None,
+        }
     }
 
     /// Termine ce que font les flèches, avant toute autre action.
@@ -1066,6 +1235,15 @@ impl Tools {
         }
         if !matches!(action, Action::Copy | Action::PreviousPage | Action::NextPage) {
             self.swap = None;
+        }
+        let keeps = [
+            Action::Choose,
+            Action::Copy,
+            Action::PreviousPage,
+            Action::NextPage,
+        ];
+        if !keeps.contains(&action) {
+            self.relating = None;
         }
         match action {
             Action::Connect | Action::Choose | Action::Copy => {}
@@ -1134,6 +1312,7 @@ impl Tools {
                     return Ok(self.ask(&from, session));
                 }
             }
+            Action::Relate => return Ok(self.take_relation(self.word(), false, session)),
             Action::Choose => return Ok(self.choose(mods.adds(), session)),
             Action::OpenMenu => {
                 if let Some(at) = menu_place(session) {

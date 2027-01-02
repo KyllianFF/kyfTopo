@@ -4,7 +4,7 @@ use super::*;
 use kyf_app::model::{Device, Document, Link, Medium, Page, Position, Relation, RelationKind, Status};
 use kyf_app::session::relations::Relations;
 
-fn id(text: &str) -> ObjectId {
+pub(crate) fn id(text: &str) -> ObjectId {
     ObjectId::new(text)
 }
 
@@ -37,7 +37,7 @@ fn network() -> (Vec<Device>, Vec<Link>) {
     (devices.collect(), links.collect())
 }
 
-fn with(all: &[(&str, &str, RelationKind, &str, Status)]) -> Document {
+pub(crate) fn with(all: &[(&str, &str, RelationKind, &str, Status)]) -> Document {
     let (devices, links) = network();
     let all = all
         .iter()
@@ -54,7 +54,7 @@ fn with(all: &[(&str, &str, RelationKind, &str, Status)]) -> Document {
 use RelationKind::{Authentication, DataFlow, Dependency, Management, Storage, Vpn};
 
 /// Une relation ; un aller et un retour ; trois entre les deux mêmes ; et une réciproque.
-fn mixed() -> Document {
+pub(crate) fn mixed() -> Document {
     with(&[
         ("SRV-Web", "SRV-Base", Dependency, "SQL", Status::Active),
         ("SRV-Annuaire", "SRV-Base", DataFlow, "", Status::Active),
@@ -79,9 +79,68 @@ fn mixed() -> Document {
     ])
 }
 
-fn put(window: &mut Window, document: Document) {
+/// Le montre, sans rien toucher.
+pub(crate) fn put_at(window: &mut Window, document: Document) {
     *window.state_mut().session_mut() = Session::new(document);
     settle(window);
+}
+
+/// Soixante-quatre relations entre ces équipements et dix-huit autres.
+pub(crate) fn many() -> Document {
+    let devices = (0..24).map(|rank| {
+        let at = [f64::from(rank % 6) * 210.0, f64::from(rank / 6) * 210.0];
+        let kind = ["serveur", "nas", "switch", "pare-feu"][rank as usize % 4];
+        device(kind, &format!("SRV-{:02}", rank + 1), at, rank as usize)
+    });
+    let links = (1..24).map(|rank| {
+        let (a, b) = (format!("SRV-{rank:02}"), format!("SRV-{:02}", rank + 1));
+        Link::new(id(&format!("l{rank}")), id(&a), id(&b), Medium::Copper)
+    });
+    let all = (0..64_usize).map(|rank| {
+        let a = rank * 5 % 24;
+        let b = (a + 1 + rank * 3 % 11) % 24;
+        let (a, b) = (format!("SRV-{:02}", a + 1), format!("SRV-{:02}", b + 1));
+        let kinds = [Dependency, DataFlow, Management, Storage, Vpn];
+        Relation {
+            name: ["", "", "SQL", "Sauvegarde"][rank % 4].to_owned(),
+            ..Relation::new(id(&format!("r{rank}")), kinds[rank % 5], id(&a), id(&b))
+        }
+    });
+    let document = Document::new("", devices.collect(), links.collect()).unwrap();
+    document.with_relations(all.collect()).unwrap()
+}
+
+/// SRV-Web est au siège ; ce dont il a besoin, à l'autre page.
+pub(crate) fn pages() -> Document {
+    let (mut devices, links) = network();
+    let pages = ["Siège", "Site de secours"].map(|name| Page {
+        id: id(name),
+        name: name.to_owned(),
+    });
+    for device in &mut devices {
+        device.page = Some(pages[0].id.clone());
+    }
+    for (rank, name) in ["SRV-Comptes", "SRV-Paie"].into_iter().enumerate() {
+        let at = [rank as f64 * 300.0, 0.0];
+        let other = device("serveur", name, at, 50 + rank);
+        devices.push(Device {
+            page: Some(pages[1].id.clone()),
+            ..other
+        });
+    }
+    let document = Document::paged("", pages.to_vec(), devices, links).unwrap();
+    let all = [
+        ("SRV-Web", "SRV-Comptes"),
+        ("SRV-Paie", "SRV-Web"),
+        ("SRV-Web", "SRV-Base"),
+    ];
+    let all = all.iter().enumerate();
+    let all = all.map(|(rank, (a, b))| Relation::new(id(&format!("r{rank}")), Dependency, id(a), id(b)));
+    document.with_relations(all.collect()).unwrap()
+}
+
+pub(crate) fn put(window: &mut Window, document: Document) {
+    put_at(window, document);
     window.get_by_label("Tout voir").click();
     settle(window);
 }
@@ -102,7 +161,7 @@ fn lines(window: &Window, width: f32) -> (usize, f32) {
 }
 
 /// Les textes du plan.
-fn words(window: &Window) -> Vec<String> {
+pub(crate) fn words(window: &Window) -> Vec<String> {
     let texts = window.output().shapes.iter().filter_map(|own| match &own.shape {
         Shape::Text(text) => Some(text.galley.text().to_owned()),
         _ => None,
@@ -229,60 +288,6 @@ mod images {
     use super::*;
     use std::path::PathBuf;
     use std::sync::PoisonError;
-
-    /// Soixante-quatre relations entre ces équipements et dix-huit autres.
-    fn many() -> Document {
-        let devices = (0..24).map(|rank| {
-            let at = [f64::from(rank % 6) * 210.0, f64::from(rank / 6) * 210.0];
-            let kind = ["serveur", "nas", "switch", "pare-feu"][rank as usize % 4];
-            device(kind, &format!("SRV-{:02}", rank + 1), at, rank as usize)
-        });
-        let links = (1..24).map(|rank| {
-            let (a, b) = (format!("SRV-{rank:02}"), format!("SRV-{:02}", rank + 1));
-            Link::new(id(&format!("l{rank}")), id(&a), id(&b), Medium::Copper)
-        });
-        let all = (0..64_usize).map(|rank| {
-            let a = rank * 5 % 24;
-            let b = (a + 1 + rank * 3 % 11) % 24;
-            let (a, b) = (format!("SRV-{:02}", a + 1), format!("SRV-{:02}", b + 1));
-            let kinds = [Dependency, DataFlow, Management, Storage, Vpn];
-            Relation {
-                name: ["", "", "SQL", "Sauvegarde"][rank % 4].to_owned(),
-                ..Relation::new(id(&format!("r{rank}")), kinds[rank % 5], id(&a), id(&b))
-            }
-        });
-        let document = Document::new("", devices.collect(), links.collect()).unwrap();
-        document.with_relations(all.collect()).unwrap()
-    }
-
-    /// SRV-Web est au siège ; ce dont il a besoin, à l'autre page.
-    fn pages() -> Document {
-        let (mut devices, links) = network();
-        let pages = ["Siège", "Site de secours"].map(|name| Page {
-            id: id(name),
-            name: name.to_owned(),
-        });
-        for device in &mut devices {
-            device.page = Some(pages[0].id.clone());
-        }
-        for (rank, name) in ["SRV-Comptes", "SRV-Paie"].into_iter().enumerate() {
-            let at = [rank as f64 * 300.0, 0.0];
-            let other = device("serveur", name, at, 50 + rank);
-            devices.push(Device {
-                page: Some(pages[1].id.clone()),
-                ..other
-            });
-        }
-        let document = Document::paged("", pages.to_vec(), devices, links).unwrap();
-        let all = [
-            ("SRV-Web", "SRV-Comptes"),
-            ("SRV-Paie", "SRV-Web"),
-            ("SRV-Web", "SRV-Base"),
-        ];
-        let all = all.iter().enumerate();
-        let all = all.map(|(rank, (a, b))| Relation::new(id(&format!("r{rank}")), Dependency, id(a), id(b)));
-        document.with_relations(all.collect()).unwrap()
-    }
 
     #[test]
     #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]

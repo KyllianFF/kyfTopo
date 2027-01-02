@@ -38,8 +38,6 @@ pub const CANCEL: &str = "Annuler";
 pub const REVEAL: &str = "Ouvrir le dossier";
 /// Devant les fonds d'une image.
 pub const BACKDROP: &str = "Fond";
-/// Ce qu'une image portera plus tard.
-pub const LATER: [&str; 2] = ["Cartouche", "Légende"];
 /// Pendant qu'une grande image se dessine.
 pub const PREPARING: &str = "Préparation…";
 /// Pendant l'écriture.
@@ -641,6 +639,7 @@ fn listed(all: &[impl AsRef<str>], has_and: bool) -> String {
 pub fn unmade(why: &Unmade) -> String {
     let code = match why {
         Unmade::TooLarge(format, pages) => return too_large(*format, *pages),
+        Unmade::TooManyRelations(format, number) => return too_many(*format, *number),
         Unmade::Write(error) => error.code(),
         Unmade::KyfRev(why) => return super::back::refused(why),
         Unmade::Format(error) => error.code(),
@@ -654,13 +653,31 @@ pub fn unmade(why: &Unmade) -> String {
     format!("Ce schéma ne peut pas s'exporter dans ce format ({code}). Il n'a pas changé.")
 }
 
-/// Un dessin trop gros : pourquoi, et quoi faire. `pages` : combien il en aurait.
-fn too_large(format: Format, pages: usize) -> String {
-    let name = if format == Format::Visio {
+/// Le bouton qui refait un dessin sans ses relations, puis celui qui montre celles que l'écran cache.
+pub const WITHOUT_RELATIONS: &str = "Exporter sans elles";
+/// Voir [`WITHOUT_RELATIONS`].
+pub const WITH_RELATIONS: &str = "Les montrer";
+
+/// Un dessin que ses relations rendent trop gros : pourquoi, et quoi faire.
+fn too_many(format: Format, number: usize) -> String {
+    format!(
+        "{} rendent ce dessin trop gros pour {}. Exportez-le sans elles, ou choisissez un autre format.",
+        crate::relations::counted(number),
+        program(format)
+    )
+}
+
+fn program(format: Format) -> &'static str {
+    if format == Format::Visio {
         "Visio"
     } else {
         "draw.io"
-    };
+    }
+}
+
+/// Un dessin trop gros : pourquoi, et quoi faire. `pages` : combien il en aurait.
+fn too_large(format: Format, pages: usize) -> String {
+    let name = program(format);
     if pages > 1 {
         return format!(
             "Ces {} pages sont trop grosses pour un seul fichier {name}. Décochez-en une partie, exportez, puis exportez les autres dans un \

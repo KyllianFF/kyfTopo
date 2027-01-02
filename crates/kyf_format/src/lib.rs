@@ -17,7 +17,7 @@ mod words;
 mod write;
 
 pub use error::{Excess, FormatError, Newer};
-pub use forgotten::Forgotten;
+pub use forgotten::{Forgotten, Kinds};
 pub use images::{Image, MAX_IMAGE, MAX_PIXELS, NoImage, measure};
 pub use kept::Kept;
 pub use routes::{Route, RouteShape, Routes};

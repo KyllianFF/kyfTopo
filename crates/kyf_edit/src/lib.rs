@@ -43,7 +43,7 @@ pub use ports::{
     PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, port_of, ports,
     reconnect_ports,
 };
-pub use relation::Related;
+pub use relation::{Related, relation_refusal};
 pub use shift::reach;
 
 use kyf_model::{
@@ -330,6 +330,8 @@ pub enum Command {
 pub enum RelationSetting {
     /// Ce qui lie les deux équipements.
     Kind(RelationKind),
+    /// Ce qui les lie, et son nom : « Sauvegarde vers » est un flux nommé « Sauvegarde ».
+    Word(RelationKind, String),
     /// Son nom, qui peut être vide. Il est mis sur une ligne, sans signe invisible.
     Name(String),
     /// Si elle est en service.

@@ -199,6 +199,8 @@ pub enum Action {
     AddFirewall,
     /// Prendre un câble en main ; si un équipement est choisi, il en part.
     Connect,
+    /// Prendre en main la dernière sorte de relation ; deux équipements choisis, elle se note aussitôt.
+    Relate,
     /// Copier les équipements choisis et leurs câbles.
     Copy,
     /// Coller la copie.
@@ -272,6 +274,7 @@ impl Action {
                 | Self::AddSwitch
                 | Self::AddFirewall
                 | Self::Connect
+                | Self::Relate
                 | Self::Paste
                 | Self::Duplicate
                 | Self::Rename
@@ -447,6 +450,13 @@ pub const ALL: &[Shortcut] = &[
         chords: &[sign('c')],
         name: "Connecter",
         tip: "Connecter : prendre un câble en main, puis cliquer les deux équipements et choisir leurs ports (C, quand rien n'est choisi)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Relate,
+        chords: &[sign('r')],
+        name: "Relation",
+        tip: "Relation : dire ce qui lie deux équipements, sans câble (R reprend la dernière sorte)",
         repeats: false,
     },
     Shortcut {

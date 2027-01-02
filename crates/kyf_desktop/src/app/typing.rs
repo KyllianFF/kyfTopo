@@ -22,7 +22,7 @@ impl App {
     pub(super) fn place_drawer(&mut self, ui: &Ui, whole: &Bars) -> Option<Typed> {
         let hands = Hands {
             is_busy: self.tools.is_busy(),
-            carries: self.tools.placing().is_some() || self.tools.cable().is_some() || self.catalog.is_open(),
+            carries: self.tools.placing().is_some() || self.has_line() || self.catalog.is_open(),
         };
         let before = self.side_room();
         let (work, session) = (self.open.shown(), self.open.session());
@@ -32,8 +32,10 @@ impl App {
         let lost = self
             .vlans
             .settle(ui.ctx(), properties::room(ui, whole), seen, hands.carries);
+        self.all_relations
+            .settle(properties::room(ui, whole), seen, hands.carries);
         self.properties
-            .step_aside(self.review.is_open() || self.vlans.is_open());
+            .step_aside(self.review.is_open() || self.vlans.is_open() || self.all_relations.is_open());
         let typed = self.properties.settle(ui, whole, (work, session), hands);
         let changes = session.changes();
         // En fermant kyfTopo, plus rien ne se dit : la sortie n'attend pas. Et un schéma qui vient de changer efface les messages à l'image
@@ -62,9 +64,10 @@ impl App {
         typed
     }
 
-    /// La place de ce qui est ouvert à côté du plan : la revue, les VLAN du schéma, ou les propriétés.
+    /// La place de ce qui est ouvert à côté du plan : la revue, les VLAN ou les relations du schéma, ou les propriétés.
     pub(super) fn side_room(&self) -> Option<Room> {
         let own = self.review.room().or(self.vlans.room());
+        let own = own.or(self.all_relations.room());
         own.or(self.properties.room())
     }
 
@@ -103,6 +106,7 @@ impl App {
         if self.properties.give_up_form()
             || self.properties.give_up_shared(self.gives_up)
             || self.vlans.give_up()
+            || self.relation_bar.give_up()
         {
             return true;
         }
@@ -114,7 +118,7 @@ impl App {
 
     /// Un clic sur un équipement ouvre le tiroir, sauf si la revue a sa place.
     pub(super) fn follow(&mut self, ui: &Ui, whole: &Bars, before: Version) {
-        if self.review.is_open() || self.vlans.is_open() {
+        if self.review.is_open() || self.vlans.is_open() || self.all_relations.is_open() {
             return;
         }
         let is_writing = self.rename.is_open() || self.insert.is_open() || self.meter.running();
@@ -122,7 +126,7 @@ impl App {
             pressed: self.canvas.pressed,
             holds: self.tools.tool() != Tool::Select
                 || self.tools.placing().is_some()
-                || self.tools.cable().is_some()
+                || self.has_line()
                 || is_writing,
             moves: self.session().dragged().is_some() || self.tools.frame().is_some(),
             is_busy: self.tools.is_busy(),
@@ -144,6 +148,8 @@ impl App {
         } else if let Some(id) = self.session().only_cables().first().cloned() {
             // Perdu de vue, le câble revient aussi. En voir une partie suffit.
             self.session_mut().go_to(Some(&id), bars.insets());
+        } else if let Some(id) = self.session().only_relations().first().cloned() {
+            self.session_mut().go_to(Some(&id), bars.insets());
         }
         self.catalog.close();
         self.insert.close();
@@ -156,6 +162,7 @@ impl App {
         });
         self.review.close();
         self.leave_vlans(ui.ctx());
+        self.all_relations.close();
         self.properties.open(!by_mouse);
         ui.ctx().request_repaint();
     }
@@ -238,6 +245,8 @@ impl App {
                 Ask::Erase => self.erase(ui.ctx()),
                 Ask::Deed(deed) => self.do_deed(ui, deed, bars),
                 Ask::Vlans => self.open_vlans(ui),
+                Ask::Relate(command) => self.relate(&command, ui.ctx()),
+                Ask::Choose { relation, by_key } => self.choose_relation(ui, relation, by_key, bars),
                 Ask::Review { by_key } => self.back_to_review(ui, by_key),
                 Ask::Go(id) => {
                     self.keep_field(ui.ctx());
@@ -322,6 +331,7 @@ impl App {
             let _ = self.session_mut().play(&Command::Rename { device, name });
         }
         self.keep_page_name(ctx);
+        self.keep_relation_name(ctx);
         self.keep_field(ctx);
         self.keep_vlans(ctx, false);
     }
@@ -338,8 +348,9 @@ impl App {
     pub(super) fn write(&mut self, typed: Typed, stays: bool, ctx: &Context) -> bool {
         ctx.request_repaint();
         let session = self.session();
-        let is_known =
-            session.document().device(&typed.device).is_some() || session.link(&typed.device).is_some();
+        let is_known = session.document().device(&typed.device).is_some()
+            || session.link(&typed.device).is_some()
+            || session.relation(&typed.device).is_some();
         let is_there = self.open.shown() == Some(typed.work) && is_known;
         if !is_there {
             self.lose(details::not_kept(&typed.text), typed);
@@ -449,6 +460,10 @@ impl App {
                     .device(&typed.device)
                     .map(|device| details::text_of(device, *text)),
                 details::Field::Details(text, devices) => details::common(document, devices, *text),
+                details::Field::RelationName => self
+                    .session()
+                    .relation(&typed.device)
+                    .map(|own| one_line(&own.name)),
                 details::Field::PortName(_) => self.port_of(&typed).map(|port| port.name),
                 details::Field::PortSpeed(_) => self.port_of(&typed).map(|port| port.speed),
                 details::Field::PortUntagged(_) => self.port_of(&typed).map(|port| port.untagged),

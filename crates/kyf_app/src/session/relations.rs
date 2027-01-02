@@ -2,13 +2,13 @@
 //!
 //! Le plan les trace toutes ; ici se choisit ce que l'on en voit. Ce choix vaut pour l'onglet et ne s'enregistre pas.
 
-use super::Session;
+use super::{Insets, Session, Way};
 use crate::plan::Version;
 use kyf_layout::{Away, relations};
 use kyf_model::ObjectId;
 use kyf_scene::exit::Exit;
 use kyf_scene::relation::Relation;
-use kyf_scene::{Point, Rect, Scene, Shape};
+use kyf_scene::{Point, Rect, Scene, Shape, View};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -45,6 +45,8 @@ pub enum Strength {
     Strong,
     /// Un équipement est choisi, et ce n'est pas le sien.
     Pale,
+    /// Elle est choisie elle-même, ou l'une de celles que l'arc réunit.
+    Chosen,
 }
 
 /// Une relation à dessiner.
@@ -65,6 +67,18 @@ pub struct Leading {
     pub others: Vec<(ObjectId, usize)>,
 }
 
+impl Leading {
+    /// Où il mène : la page du premier, et ceux qui y sont.
+    pub fn way(&self) -> Option<Way> {
+        let (_, page) = *self.others.first()?;
+        let there = self.others.iter().filter(|(_, other)| *other == page);
+        Some(Way {
+            page,
+            objects: there.map(|(id, _)| id.clone()).collect(),
+        })
+    }
+}
+
 /// Ce qu'il y a à en montrer en ce moment.
 #[derive(Default)]
 pub(super) struct Shown {
@@ -76,7 +90,14 @@ pub(super) struct Shown {
     covered: HashSet<usize>,
     /// Celles que le plan montre encore et que le document n'a plus.
     gone: HashSet<usize>,
+    /// Les renvois, tels qu'ils se voient.
     leading: Vec<Leading>,
+    /// Les mêmes là où le plan les pose d'abord, puis tous au-dessus, puis tous au-dessous.
+    natural: Vec<Leading>,
+    sides: Option<[Vec<Leading>; 2]>,
+    /// Ce que les barres prennent de la fenêtre, et la vue pour laquelle les renvois y tiennent.
+    bars: Insets,
+    framed: Option<(View, Insets, Point)>,
     /// Si l'on en voit à sens unique, puis de réciproques.
     kinds: [bool; 2],
     /// Celles dont la sorte est inconnue, pour une copie qui n'a plus son fichier.
@@ -146,15 +167,22 @@ impl Session {
     }
 
     /// Vrai si cet arc tient à un équipement choisi.
-    fn is_strong(&self, own: &Relation) -> bool {
-        own.ends.iter().any(|end| self.chosen.devices.contains(end))
+    pub(super) fn is_strong(&self, own: &Relation) -> bool {
+        let is_near = own.ends.iter().any(|end| self.chosen.devices.contains(end));
+        is_near && self.relations() != Relations::Hidden
+    }
+
+    /// Vrai si cet arc est choisi. Il se voit alors toujours : on l'a demandé lui-même.
+    pub(super) fn is_picked(&self, own: &Relation) -> bool {
+        let first = own.relations.first();
+        first.is_some_and(|first| self.chosen.relations.contains(first))
     }
 
     /// Les relations à dessiner, dans leur ordre : celles que l'écran peut toucher.
     pub fn seen_relations(&self) -> Vec<Seen<'_>> {
         let all = &self.plan.scene().relations;
         let mode = self.relations();
-        if all.is_empty() || self.plan.following().is_some() || mode == Relations::Hidden {
+        if all.is_empty() || self.plan.following().is_some() {
             return Vec::new();
         }
         let screen = Rect::from_points(Point::default(), self.size).expand(AROUND);
@@ -162,7 +190,8 @@ impl Session {
         let shifts = self.shifts();
         let seen = |own, strength| self.seen_as(own, strength, &shifts, &screen);
         let plain = if mode == Relations::All { &**all } else { &[] };
-        let rest = plain.iter().filter(|own| !has_choice || !self.is_strong(own));
+        let rest = plain.iter();
+        let rest = rest.filter(|own| !self.is_picked(own) && (!has_choice || !self.is_strong(own)));
         let strength = if has_choice {
             Strength::Pale
         } else {
@@ -184,7 +213,14 @@ impl Session {
             seen(own, strength)
         });
         let strong = self.related.strong.iter();
-        let strong = strong.filter_map(|own| seen(Cow::Borrowed(own), Strength::Strong));
+        let strong = strong.filter_map(|own| {
+            let strength = if self.is_picked(own) {
+                Strength::Chosen
+            } else {
+                Strength::Strong
+            };
+            seen(Cow::Borrowed(own), strength)
+        });
         // Celles du choix par-dessus les autres.
         rest.chain(strong).collect()
     }
@@ -200,12 +236,14 @@ impl Session {
         if self.related.gone.contains(own.relations.first()?) {
             return None;
         }
-        let relation = match own.ends.map(|end| shifts.get(&end).copied()) {
-            [None, None] => own,
-            by => Cow::Owned(own.moved(by.map(Option::unwrap_or_default))),
-        };
+        let relation = shifted(own, shifts);
         let place = self.view.rect_to_screen(&relation.bounds());
         place.intersects(screen).then_some(Seen { relation, strength })
+    }
+
+    /// Cet arc du plan, là où il est maintenant.
+    pub(super) fn arc_now<'a>(&self, own: &'a Relation) -> Cow<'a, Relation> {
+        shifted(Cow::Borrowed(own), &self.shifts())
     }
 
     /// Les renvois des relations de l'équipement choisi vers d'autres pages. Rien tant que rien n'est choisi, ni pendant qu'il bouge.
@@ -264,7 +302,7 @@ impl Session {
         let all = &plan.scene().relations;
         self.related = own;
         self.lead();
-        if all.is_empty() || plan.following().is_some() || self.relations() == Relations::Hidden {
+        if all.is_empty() || plan.following().is_some() {
             return;
         }
         if self.seen != plan.version() {
@@ -289,17 +327,21 @@ impl Session {
             });
             self.related.covered = covered.filter_map(|own| own.relations.first().copied()).collect();
         }
-        if self.chosen.devices.is_empty() {
+        if self.chosen.devices.is_empty() && self.chosen.relations.is_empty() {
             return;
         }
-        let mut strong: Vec<Relation> = all.iter().filter(|own| self.is_strong(own)).cloned().collect();
+        let strong = all
+            .iter()
+            .filter(|own| self.is_strong(own) || self.is_picked(own));
+        let mut strong: Vec<Relation> = strong.cloned().collect();
         let around = strong
             .iter()
             .map(Relation::bounds)
             .reduce(|all, one| all.union(&one));
         let Some(around) = around else { return };
         if is_all {
-            let others = all.iter().filter(words).filter(|own| !self.is_strong(own));
+            let others = all.iter().filter(words);
+            let others = others.filter(|own| !self.is_strong(own) && !self.is_picked(own));
             let others = others.filter_map(zone);
             taken.extend(others.filter(|zone| zone.intersects(&around)));
         }
@@ -327,7 +369,9 @@ impl Session {
         let is_all = self.relations() == Relations::All;
         let newer = self.newer_kinds();
         let document = self.plan.document().relations();
-        let seen = all.iter().filter(|own| is_all || self.is_strong(own));
+        let seen = all
+            .iter()
+            .filter(|own| is_all || self.is_strong(own) || self.is_picked(own));
         let seen = seen.filter(|own| {
             own.relations
                 .first()
@@ -357,20 +401,31 @@ impl Session {
         let chosen = self
             .chosen
             .device()
+            .or_else(|| self.near_end())
             .filter(|_| !is_hidden && self.document.page_count() > 1);
         let device =
             chosen.and_then(|rank| Some((rank, self.plan.document().devices().get(rank)?.id.clone())));
         let Some((rank, id)) = device else {
-            (self.related.led, self.related.leading) = (None, Vec::new());
+            self.related.led = None;
+            self.related.leading.clear();
+            self.related.natural.clear();
+            self.related.sides = None;
             return;
         };
         let key = (id, self.version, self.plan.version());
-        if self.related.led.as_ref() == Some(&key) {
-            return;
+        if self.related.led.as_ref() != Some(&key) {
+            self.related.natural = self.led(rank, &key.0, None);
+            self.related.sides = None;
+            self.related.led = Some(key);
         }
+        self.frame_leads();
+    }
+
+    /// Les renvois de cet équipement, `only` du même côté.
+    fn led(&self, rank: usize, id: &ObjectId, only: Option<bool>) -> Vec<Leading> {
         let mut known = HashSet::new();
         let others = self.document.relations().iter().filter_map(|own| {
-            let other = match (own.a == key.0, own.b == key.0) {
+            let other = match (own.a == *id, own.b == *id) {
                 (true, false) => &own.b,
                 (false, true) => &own.a,
                 _ => return None,
@@ -391,7 +446,7 @@ impl Session {
         });
         let away: Vec<Away<'_>> = away.collect();
         let leading = if away.len() == others.len() {
-            kyf_layout::related(self.plan.document(), self.plan.scene(), rank, &away)
+            kyf_layout::related(self.plan.document(), self.plan.scene(), rank, &away, only)
         } else {
             Vec::new()
         };
@@ -402,8 +457,83 @@ impl Session {
                 .filter_map(|rank| others.get(rank).cloned())
                 .collect(),
         });
-        self.related.leading = leading.collect();
-        self.related.led = Some(key);
+        leading.collect()
+    }
+
+    /// Ce que les barres laissent du plan a changé, ou la vue : les renvois y restent. À appeler avant de dessiner.
+    pub fn keep_leads(&mut self, bars: Insets) {
+        self.related.bars = bars;
+        if self.related.natural.is_empty() || self.related.framed == Some((self.view, bars, self.size)) {
+            return;
+        }
+        let before = std::mem::take(&mut self.related.leading);
+        self.frame_leads();
+        if self.related.leading != before {
+            // Les mots leur laissent la place.
+            self.relate();
+        }
+    }
+
+    /// Choisit de quel côté ils tiennent entre les barres, puis les décale s'ils dépassent à gauche ou à droite.
+    fn frame_leads(&mut self) {
+        let bars = self.related.bars;
+        self.related.framed = Some((self.view, bars, self.size));
+        let natural = self.related.natural.clone();
+        let Some((id, ..)) = self.related.led.clone() else {
+            return;
+        };
+        let free = self.between(bars);
+        let is_seen = self.place(&id).is_some_and(|place| free.contains(place.center()));
+        if !is_seen {
+            self.related.leading = natural;
+            return;
+        }
+        let over = |all: &[Leading]| {
+            let frames = all.iter().filter_map(|own| self.view.exit(&own.exit, true).frame);
+            frames
+                .filter(|frame| frame.min.y < free.min.y || frame.max.y > free.max.y)
+                .count()
+        };
+        let mut best = (over(&natural), natural);
+        if best.0 > 0 {
+            let sides = self.related.sides.take().unwrap_or_else(|| {
+                let rank = self.plan.document().rank(&id);
+                [true, false].map(|up| rank.map_or_else(Vec::new, |rank| self.led(rank, &id, Some(up))))
+            });
+            for side in &sides {
+                let out = over(side);
+                if out < best.0 && side.len() == best.1.len() {
+                    best = (out, side.clone());
+                }
+            }
+            self.related.sides = Some(sides);
+        }
+        let mut leading = best.1;
+        for up in [true, false] {
+            // Ceux d'un même côté se décalent ensemble : ils ne se recouvrent pas.
+            let frames = leading.iter().filter(|own| own.exit.up == up);
+            let frames = frames.filter_map(|own| self.view.exit(&own.exit, true).frame);
+            let Some(all) = frames.reduce(|all, one| all.union(&one)) else {
+                continue;
+            };
+            let by = (free.max.x - all.max.x).min(0.0);
+            let by = by + (free.min.x - all.min.x - by).max(0.0);
+            if by == 0.0 {
+                continue;
+            }
+            for own in leading.iter_mut().filter(|own| own.exit.up == up) {
+                own.exit.aside = own.exit.aside.map(|at| at + by);
+            }
+        }
+        self.related.leading = leading;
+    }
+}
+
+/// Cet arc, ses équipements décalés d'autant.
+fn shifted<'a>(own: Cow<'a, Relation>, shifts: &HashMap<usize, Point>) -> Cow<'a, Relation> {
+    match own.ends.map(|end| shifts.get(&end).copied()) {
+        [None, None] => own,
+        by => Cow::Owned(own.moved(by.map(Option::unwrap_or_default))),
     }
 }
 

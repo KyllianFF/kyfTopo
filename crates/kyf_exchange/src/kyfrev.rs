@@ -887,6 +887,23 @@ impl Holder {
     }
 }
 
+/// Les identifiants des équipements : une liaison n'en a pas dans ce format, et la sienne ne doit être à aucun d'eux.
+struct Free(HashSet<ObjectId>);
+
+impl Free {
+    /// « lien-3 », ou « lien-3- » si un équipement s'appelle ainsi.
+    fn of(&self, start: &str, rank: usize) -> ObjectId {
+        let mut text = format!("{start}-{rank}");
+        loop {
+            let id = ObjectId::new(&*text);
+            if !self.0.contains(&id) {
+                return id;
+            }
+            text.push('-');
+        }
+    }
+}
+
 /// Les équipements, les câbles et les relations d'un schéma sans pages.
 type Flat = (Vec<Device>, Vec<Link>, Vec<Relation>);
 
@@ -933,6 +950,7 @@ fn read_format_1(raw: &mut Raw, left: &mut Left, report: &mut Report) -> Result<
 
     let mut links = Vec::with_capacity(raw.liens.items.len());
     let mut relations = Vec::new();
+    let ids = Free(places.keys().cloned().collect());
     // kyfRev compte aussi les liaisons qui deviennent des relations.
     let mut number = 0;
     for (rank, link) in raw.liens.items.iter_mut().enumerate() {
@@ -963,7 +981,7 @@ fn read_format_1(raw: &mut Raw, left: &mut Left, report: &mut Report) -> Result<
             relations.push(Relation {
                 name: losses.line(&name.unwrap_or_default(), MAX_RELATION_NAME),
                 status: losses.status(std::mem::take(&mut link.statut)),
-                ..Relation::new(ObjectId::new(format!("relation-{rank}")), kind, a, b)
+                ..Relation::new(ids.of("relation", rank), kind, a, b)
             });
             report.add_losses(losses);
             continue;
@@ -1029,7 +1047,7 @@ fn read_format_1(raw: &mut Raw, left: &mut Left, report: &mut Report) -> Result<
         report.add(Omission::ShortenedRoutes, usize::from(altered));
         let made = Link {
             waypoints: waypoint.into_iter().collect(),
-            ..Link::new(ObjectId::new(format!("lien-{rank}")), ends.0, ends.1, medium)
+            ..Link::new(ids.of("lien", rank), ends.0, ends.1, medium)
         };
         links.push(left.noted_link(made, std::mem::take(link), report));
     }

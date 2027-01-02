@@ -144,6 +144,11 @@ impl Clip {
         &self.devices
     }
 
+    /// Les relations copiées, sous leur identifiant d'origine. Une fois collées, elles arrivent toutes, dans cet ordre, après celles du schéma.
+    pub fn relations(&self) -> impl Iterator<Item = &ObjectId> {
+        self.relations.iter().map(|own| &own.id)
+    }
+
     /// Le plus petit et le plus grand décalage qui la laissent dans le plan, sur chaque axe.
     pub fn range(&self) -> (Position, Position) {
         let far = |x| self.carried().reach(Position { x, y: x });

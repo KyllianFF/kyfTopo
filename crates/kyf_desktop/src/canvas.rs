@@ -240,7 +240,8 @@ impl Canvas {
         }
         let moving = self.zooming(ui, session.view().zoom);
         let busy = moving || around.locked || tools.is_busy() || tools.placing().is_some();
-        self.hover(&response, rect, session, busy, tools.cable().is_some());
+        let has_line = tools.cable().is_some() || tools.relating().is_some();
+        self.hover(&response, rect, session, busy, has_line);
         // Sur la pastille d'un équipement, c'est lui qui ressort, pas le câble qui passe dessous.
         if let Some(Grip::Device(id)) = tools.grip(session)
             && let Some(place) = session.place(id)
@@ -552,7 +553,7 @@ impl Canvas {
         tools: &Tools,
         around: Around,
     ) -> (Option<Rect>, bool) {
-        let spots = session.stops(tools.cable().is_some());
+        let spots = session.stops(tools.cable().is_some() || tools.relating().is_some());
         let is_read = ui.ctx().accesskit_node_builder(plan, |_| ()).is_some();
         let spots: Vec<_> = if is_read {
             session.in_sight(spots)
@@ -1928,6 +1929,7 @@ fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, (current, top): 
         ring(tag.place);
     }
     plug::cable(&painter, rect, session, tools, &palette);
+    plug::relation(&painter, rect, session, tools, &palette);
     if let Some(tag) = &tag {
         tag.show(ui, &painter, &palette);
     }

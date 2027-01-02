@@ -34,6 +34,7 @@ mod preferences;
 pub mod presenting;
 mod properties;
 mod recovery;
+pub mod relations;
 pub mod relief;
 mod rename;
 pub mod review;

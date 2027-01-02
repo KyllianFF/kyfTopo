@@ -12,6 +12,7 @@ use kyf_app::arrange::devices;
 use kyf_app::details::{self, READ_ONLY};
 use kyf_app::model::ObjectId;
 use kyf_app::page_texts;
+use kyf_app::relations;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::texts;
@@ -169,7 +170,7 @@ impl Menu {
     }
 }
 
-/// Les lignes des câbles seuls : les réunir s'il y en a plusieurs, puis leurs propriétés.
+/// Les lignes des câbles et des relations seuls : réunir les câbles s'il y en a plusieurs, puis leurs propriétés.
 fn cables(
     ui: &mut Ui,
     palette: &Palette,
@@ -178,7 +179,8 @@ fn cables(
     width: f32,
 ) -> Option<Choice> {
     let mut asked = None;
-    if target.len() > 1 {
+    let is_cable = target.iter().all(|id| session.link(id).is_some());
+    if target.len() > 1 && is_cable {
         let refusal = details::unite_cables(session.document(), target).err();
         let line = Line::new(Role::MenuItem, details::UNITE, width);
         let line = match &refusal {
@@ -212,9 +214,13 @@ fn title(session: &Session, target: &[ObjectId]) -> String {
     match target {
         [id] => match session.document().device(id) {
             Some(device) => device.name.clone(),
-            None => session.name(id).unwrap_or_default(),
+            None => match session.relation(id) {
+                Some(own) => relations::line(session.document(), own, session.has_newer_kind(id)),
+                None => session.name(id).unwrap_or_default(),
+            },
         },
-        all if devices(session, all) == 0 => details::several(0, all.len()),
+        all if all.iter().all(|id| session.link(id).is_some()) => details::several(0, all.len()),
+        all if all.iter().all(|id| session.relation(id).is_some()) => relations::counted(all.len()),
         all => texts::elements(all.len()),
     }
 }

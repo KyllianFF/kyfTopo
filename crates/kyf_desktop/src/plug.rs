@@ -3,6 +3,7 @@
 //! Tout est à l'encre : le magenta reste à ce qui est choisi, et au clavier.
 
 use crate::cables;
+use crate::canvas::relations;
 use crate::rename::place_on;
 use crate::theme::{self, Palette, RADIUS_TOUCH, SMALL, strong};
 use crate::widgets::Glyph;
@@ -192,6 +193,33 @@ pub fn cable(painter: &Painter, rect: Rect, session: &Session, tools: &Tools, pa
     for end in [Some(start), stop.map(|_| end)].into_iter().flatten() {
         painter.circle(end, radius, plan, Stroke::new(width, palette.ink));
     }
+}
+
+/// Le trait de la relation en main : des tirets courts, et sa flèche, de son premier équipement à ce que vise le pointeur.
+pub fn relation(painter: &Painter, rect: Rect, session: &Session, tools: &Tools, palette: &Palette) {
+    let Some((from, tip)) = tools.relation_line(session) else {
+        return;
+    };
+    let Some(from) = places(session, &from, rect.min) else {
+        return;
+    };
+    let (end, stop) = match &tip {
+        Tip::At(point) => (rect.min + vec2(point.x as f32, point.y as f32), None),
+        Tip::On(there) => match places(session, there, rect.min) {
+            Some(there) => (there.0.center(), Some(there)),
+            None => return,
+        },
+    };
+    let start = leave(from.0, from.1, end);
+    let end = stop.map_or(end, |(icon, text)| reach(icon, text, start));
+    if from.0.expand(AWAY).contains(end) {
+        return;
+    }
+    let word = tools.relating().map(|own| own.word());
+    let is_mutual = word.is_some_and(|word| word.kind.is_mutual());
+    let plan = theme::color(palette.scene, Token::Plan);
+    painter.line_segment([start, end], Stroke::new(2.0 + 2.0 * EDGE, plan));
+    relations::held(painter, palette, [start, end], is_mutual);
 }
 
 /// En contraste élevé, quatre coins épais autour de l'icône de chaque équipement que l'on branche. Ils restent hors de son texte.

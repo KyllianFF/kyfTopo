@@ -447,10 +447,11 @@ impl App {
         let typed = hands.typed.map(|typed| typed + QUIET[usize::from(is_field)]);
         let clicked = hands.clicked.map(|clicked| clicked + DOUBLE);
         let holds = self.tools.placing().is_some()
-            || self.tools.cable().is_some()
+            || self.has_line()
             || self.tools.swaps().is_some()
             || self.rename.is_open()
             || self.properties.is_typing()
+            || self.relation_bar.is_typing()
             || self.insert.is_open()
             || egui::Popup::is_any_open(ctx);
         let long = hands.moved.map_or(since, |moved| moved.max(since)) + LONG;
@@ -662,7 +663,7 @@ impl App {
         let is_fresh = |work: &Work| Some(*work) == shown;
         self.fitted = !self.files.fresh.iter().any(is_fresh);
         self.files.fresh.retain(|work| !is_fresh(work));
-        let has_hands = self.tools.cable().is_some() || self.tools.placing().is_some();
+        let has_hands = self.has_line() || self.tools.placing().is_some();
         if self.tools.is_busy() || has_hands || self.tools.swaps().is_some() {
             self.tools.reset();
         }

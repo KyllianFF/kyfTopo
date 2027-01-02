@@ -8,7 +8,7 @@ use kyf_model::{ImageName, ObjectId};
 use std::collections::{BTreeMap, HashMap};
 
 /// Ce qu'une version ne connaît pas d'un fichier, rangé par identifiant à part du document : une commande n'en sait rien, un
-/// objet rendu par « Annuler » le retrouve, et une copie ne le reçoit pas.
+/// objet rendu par « Annuler » le retrouve, et une copie ne le reçoit pas, sauf la sorte d'une relation : voir [`crate::Kinds`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     pub(crate) manifest: Extra,
