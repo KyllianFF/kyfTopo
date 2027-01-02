@@ -727,6 +727,38 @@ fn l_adressage_qui_attend_un_menu_ne_reprend_pas_le_clavier_au_plan() {
     assert!(is_shown(&window, PANEL));
 }
 
+/// F6 mène à l'en-tête ou au pied pendant le calcul : la liste qui arrive n'y prend pas le clavier.
+#[test]
+fn l_adressage_qui_arrive_laisse_le_clavier_ou_f6_l_a_mene() {
+    let mut reached = [0; 2];
+    for (held, count) in [(Modifiers::NONE, 3), (Modifiers::NONE, 4), (Modifiers::SHIFT, 1)] {
+        let mut window = sized([1280.0, 800.0], planche());
+        let gate = hold_back(&mut window);
+        addresses(&mut window).focus();
+        window.run();
+        key(&mut window, Key::Enter);
+        window.run_steps(5);
+        for _ in 0..count {
+            window.key_press_modifiers(held, Key::F6);
+            window.run_steps(3);
+        }
+        let name = focused(&window).unwrap_or_default();
+        let bars = ["Menu de kyfTopo", "Page 1"].map(|bar| name.starts_with(bar));
+        assert!(bars.contains(&true), "{held:?} {count} : {name}");
+        let_through(&gate);
+        wait(&mut window);
+        assert_eq!(
+            focused(&window).as_deref(),
+            Some(name.as_str()),
+            "{held:?} {count}"
+        );
+        for (count, is_here) in reached.iter_mut().zip(bars) {
+            *count += usize::from(is_here);
+        }
+    }
+    assert!(reached.iter().all(|count| *count > 0), "{reached:?}");
+}
+
 const GIVE: &str = "La donner à PC-201";
 
 /// Le premier calcul peut être long : l'onglet s'ouvre sans rien proposer, et la proposition arrive avec lui.

@@ -1749,6 +1749,43 @@ fn l_etat_du_fichier_ne_deplace_rien_sous_la_souris() {
     assert!(moves[0] == 0 && moves[1] > 0, "{moves:?}");
 }
 
+/// Au doigt, il n'y a plus de souris sur la barre une fois levé : « Annuler » reste sous le second appui, et « + » n'y vient pas.
+#[test]
+fn un_second_appui_du_doigt_retrouve_annuler() {
+    let mut moves = 0;
+    for width in [790.0, 810.0, 1230.0] {
+        let mut bench = Bench::with(builder(Theme::Light, [width, 800.0], 1.0), Sample::Siege);
+        let path = bench.file("A.kyftopo", Sample::Siege.document());
+        bench.open(&[&path]);
+        bench.stuck.store(true, Ordering::Relaxed);
+        settle(&mut bench.window);
+        let undo = |window: &Window| window.get_by_label("Annuler").rect();
+        let before = undo(&bench.window);
+        bench.window.hover_at(before.center());
+        bench.window.run();
+        bench.change();
+        bench.change();
+        bench.until("l'échec", |window| matches!(state(window), State::Trouble(_)));
+        let count = bench.window.state().tabs().all().len();
+        for tap in 0..2 {
+            for event in [
+                button(PointerButton::Primary, before.center(), true),
+                button(PointerButton::Primary, before.center(), false),
+                Event::PointerGone,
+            ] {
+                bench.window.event(event);
+                bench.window.step();
+            }
+            bench.window.run_steps(5);
+            assert_eq!(undo(&bench.window), before, "{width} {tap}");
+            assert_eq!(bench.window.state().tabs().all().len(), count, "{width} {tap}");
+        }
+        bench.window.run_steps(60);
+        moves += usize::from(undo(&bench.window) != before);
+    }
+    assert!(moves > 0, "le mot d'alerte ne prend pas de place");
+}
+
 /// Critère 30.
 #[test]
 fn en_lecture_seule_rien_ne_change_et_chaque_geste_repond() {

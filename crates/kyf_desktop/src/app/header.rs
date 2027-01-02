@@ -174,7 +174,11 @@ impl App {
         self.keep_typing(ctx);
         let rank = all.iter().position(|region| *region == here).unwrap_or(0);
         let step = if forward { 1 } else { count - 1 };
-        match all[(rank + step) % count] {
+        let next = all[(rank + step) % count];
+        if next != Region::Panel {
+            self.stay_out();
+        }
+        match next {
             Region::Header => self.files.title_bar.enters = Some(Enter::Menu),
             Region::Plan => {
                 match self.session().stops(self.has_line()).current {
