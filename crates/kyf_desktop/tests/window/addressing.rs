@@ -2,7 +2,6 @@
 
 use super::add::message;
 use super::display::press;
-use super::follow::show as show_views;
 use super::modify::{at, click, focused, names_chosen};
 use super::ports::{click_on, id, key};
 use super::properties::{alt_enter, calm, is_open as has_drawer, retype, show, tab, undo};
@@ -16,6 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 const PANEL: &str = "Adressage";
+/// Ce qui l'ouvre.
+const ADDRESSES: &str = "Adresses";
 const CLOSE: &str = texts::CLOSE;
 const BACK: &str = texts::BACK;
 const TABLE: &str = "Plages de l'adressage";
@@ -168,7 +169,7 @@ fn sized(size: [f32; 2], document: Document) -> Window {
 
 /// Attend que le panneau, ou l'onglet Réseau, montre bien ce document.
 #[track_caller]
-fn wait(window: &mut Window) {
+pub(crate) fn wait(window: &mut Window) {
     window.run_steps(25);
     let start = Instant::now();
     while !window.state().addressing().is_settled(window.state().session()) {
@@ -182,11 +183,19 @@ fn wait(window: &mut Window) {
     settle(window);
 }
 
-/// L'ouvre par le menu des vues, au clavier.
+/// « Adresses », dans l'en-tête ou dans le menu de kyfTopo.
+#[track_caller]
+fn addresses(window: &mut Window) -> egui_kittest::Node<'_> {
+    let name = in_header(window, ADDRESSES, ADDRESSES);
+    let all = window.query_all_by_label(name);
+    let mut all = all.filter(|node| matches!(node.accesskit_node().role(), Role::Button | Role::MenuItem));
+    all.next().unwrap()
+}
+
+/// L'ouvre par l'en-tête, au clavier.
 #[track_caller]
 fn enter(window: &mut Window) {
-    show_views(window);
-    window.get_by_role_and_label(Role::MenuItem, texts::OPEN).focus();
+    addresses(window).focus();
     window.run();
     key(window, Key::Enter);
     wait(window);
@@ -266,7 +275,7 @@ fn search(window: &mut Window, text: &str) {
 }
 
 #[test]
-fn le_menu_des_vues_l_ouvre_et_le_tableau_dit_la_planche() {
+fn l_en_tete_l_ouvre_et_le_tableau_dit_la_planche() {
     for size in [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]] {
         let mut window = sized(size, planche());
         let before = Arc::clone(window.state().session().shared());
@@ -337,6 +346,32 @@ fn un_clic_ouvre_la_plage_puis_va_a_l_equipement() {
     assert_eq!(names_chosen(&window), ["Tel-201"]);
     assert!(is_shown(&window, PANEL));
     assert!(!has_drawer(&window));
+}
+
+/// Un équipement que cache un voisinage : y aller remontre toute la page.
+#[test]
+fn aller_a_un_equipement_cache_remontre_la_page() {
+    let mut window = sized([1280.0, 800.0], planche());
+    let floor = super::ports::id(&window, "SW-Etage1");
+    window.state_mut().session_mut().select(Some(floor));
+    super::typed(&window, "n");
+    settle(&mut window);
+    assert!(window.state().session().neighbours().is_some());
+    enter(&mut window);
+    assert!(window.state().session().neighbours().is_some());
+    for text in ["Téléphonie", "Tel-201"] {
+        let mut rows = window.query_all_by_role(Role::ListBoxOption);
+        let row = rows.find(|row| {
+            let label = row.accesskit_node().label().unwrap_or_default();
+            label.contains(text)
+        });
+        let place = row.unwrap().rect().center();
+        drop(rows);
+        click(&mut window, place, Modifiers::NONE);
+        settle(&mut window);
+    }
+    assert_eq!(names_chosen(&window), ["Tel-201"]);
+    assert!(window.state().session().neighbours().is_none());
 }
 
 /// Étroit : « ← » revient au tableau, la croix ferme, et « Toute la hauteur » se reprend.
@@ -578,10 +613,16 @@ fn let_through(gate: &(Mutex<bool>, Condvar)) {
     gate.1.notify_all();
 }
 
-/// Ouvre le menu des vues, et met le clavier sur « Adressage… ».
+/// Une fenêtre où « Adresses » est dans le menu de kyfTopo, et « Revue » encore dans l'en-tête.
+const FOLDED: [f32; 2] = [520.0, 700.0];
+
+/// Ouvre le menu de kyfTopo, et met le clavier sur « Adresses ».
 fn point_at_it(window: &mut Window) {
-    show_views(window);
-    window.get_by_role_and_label(Role::MenuItem, texts::OPEN).focus();
+    window
+        .get_by_role_and_label(Role::Button, "Menu de kyfTopo")
+        .click();
+    window.run_steps(3);
+    window.get_by_role_and_label(Role::MenuItem, ADDRESSES).focus();
     window.run_steps(3);
 }
 
@@ -596,14 +637,14 @@ fn la_revue_qui_arrive_laisse_le_clavier_au_menu() {
         }
         kyf_app::review::review(document)
     }
-    let mut window = sized([1280.0, 800.0], planche());
+    let mut window = sized(FOLDED, planche());
     window.state_mut().review_with(late);
     press(&mut window, "Revue");
     window.run_steps(5);
     point_at_it(&mut window);
     IS_FREE.store(true, Ordering::SeqCst);
     super::review::wait(&mut window);
-    assert_eq!(focused(&window).as_deref(), Some(texts::OPEN));
+    assert_eq!(focused(&window).as_deref(), Some(ADDRESSES));
     key(&mut window, Key::Enter);
     wait(&mut window);
     assert!(is_shown(&window, PANEL) && !is_shown(&window, "Revue"));
@@ -612,7 +653,7 @@ fn la_revue_qui_arrive_laisse_le_clavier_au_menu() {
 /// Lui non plus ne le prend pas à un menu. Fermé, le menu le lui laisse.
 #[test]
 fn l_adressage_qui_arrive_laisse_le_clavier_au_menu() {
-    let mut window = sized([1280.0, 800.0], planche());
+    let mut window = sized(FOLDED, planche());
     let gate = hold_back(&mut window);
     point_at_it(&mut window);
     key(&mut window, Key::Enter);
@@ -620,7 +661,7 @@ fn l_adressage_qui_arrive_laisse_le_clavier_au_menu() {
     point_at_it(&mut window);
     let_through(&gate);
     wait(&mut window);
-    assert_eq!(focused(&window).as_deref(), Some(texts::OPEN));
+    assert_eq!(focused(&window).as_deref(), Some(ADDRESSES));
     key(&mut window, Key::Escape);
     settle(&mut window);
     assert!(is_shown(&window, PANEL));
@@ -631,6 +672,93 @@ fn l_adressage_qui_arrive_laisse_le_clavier_au_menu() {
     );
 }
 
+/// Ouvre « Relation » pendant que la liste se calcule, et met le clavier sur « Utilise ».
+fn point_at_uses(window: &mut Window) {
+    window.get_by_role_and_label(Role::Button, "Relation").click();
+    window.run_steps(3);
+    window.get_by_role_and_label(Role::MenuItem, "Utilise").focus();
+    window.run_steps(3);
+}
+
+/// « Utilise », pris au clavier, mène au plan : la liste qui attendait la fin du menu n'y prend plus rien.
+#[track_caller]
+fn uses(window: &mut Window) {
+    assert_eq!(focused(window).as_deref(), Some("Utilise"));
+    key(window, Key::Enter);
+    settle(window);
+    // Le premier équipement du plan.
+    assert_eq!(focused(window).as_deref(), Some("Internet, Internet"));
+    assert!(window.state().tools().relating().is_some());
+}
+
+#[test]
+fn la_revue_qui_attend_un_menu_ne_reprend_pas_le_clavier_au_plan() {
+    static IS_FREE: AtomicBool = AtomicBool::new(false);
+    fn late(document: &Arc<Document>) -> kyf_app::review::Review {
+        let start = Instant::now();
+        while !IS_FREE.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        kyf_app::review::review(document)
+    }
+    let mut window = sized([1280.0, 800.0], planche());
+    window.state_mut().review_with(late);
+    press(&mut window, "Revue");
+    window.run_steps(5);
+    point_at_uses(&mut window);
+    IS_FREE.store(true, Ordering::SeqCst);
+    super::review::wait(&mut window);
+    uses(&mut window);
+    assert!(is_shown(&window, "Revue"));
+}
+
+#[test]
+fn l_adressage_qui_attend_un_menu_ne_reprend_pas_le_clavier_au_plan() {
+    let mut window = sized([1280.0, 800.0], planche());
+    let gate = hold_back(&mut window);
+    addresses(&mut window).focus();
+    window.run();
+    key(&mut window, Key::Enter);
+    window.run_steps(5);
+    point_at_uses(&mut window);
+    let_through(&gate);
+    wait(&mut window);
+    uses(&mut window);
+    assert!(is_shown(&window, PANEL));
+}
+
+/// F6 mène à l'en-tête ou au pied pendant le calcul : la liste qui arrive n'y prend pas le clavier.
+#[test]
+fn l_adressage_qui_arrive_laisse_le_clavier_ou_f6_l_a_mene() {
+    let mut reached = [0; 2];
+    for (held, count) in [(Modifiers::NONE, 3), (Modifiers::NONE, 4), (Modifiers::SHIFT, 1)] {
+        let mut window = sized([1280.0, 800.0], planche());
+        let gate = hold_back(&mut window);
+        addresses(&mut window).focus();
+        window.run();
+        key(&mut window, Key::Enter);
+        window.run_steps(5);
+        for _ in 0..count {
+            window.key_press_modifiers(held, Key::F6);
+            window.run_steps(3);
+        }
+        let name = focused(&window).unwrap_or_default();
+        let bars = ["Menu de kyfTopo", "Page 1"].map(|bar| name.starts_with(bar));
+        assert!(bars.contains(&true), "{held:?} {count} : {name}");
+        let_through(&gate);
+        wait(&mut window);
+        assert_eq!(
+            focused(&window).as_deref(),
+            Some(name.as_str()),
+            "{held:?} {count}"
+        );
+        for (count, is_here) in reached.iter_mut().zip(bars) {
+            *count += usize::from(is_here);
+        }
+    }
+    assert!(reached.iter().all(|count| *count > 0), "{reached:?}");
+}
+
 const GIVE: &str = "La donner à PC-201";
 
 /// Le premier calcul peut être long : l'onglet s'ouvre sans rien proposer, et la proposition arrive avec lui.
@@ -638,7 +766,7 @@ const GIVE: &str = "La donner à PC-201";
 fn le_reseau_s_ouvre_avant_le_premier_calcul() {
     let mut window = two_ports_closed();
     let gate = hold_back(&mut window);
-    tab(&mut window, "Réseau");
+    super::properties::tab_at_once(&mut window, "Réseau");
     for _ in 0..120 {
         window.step();
         assert!(window.query_by_label(GIVE).is_none());
@@ -937,6 +1065,49 @@ fn le_lien_du_reseau_l_ouvre_et_rend_le_clavier() {
     assert_eq!(focused(&window).as_deref(), Some(texts::OPEN));
 }
 
+/// Depuis Réseau, il s'ouvre sur la plage de l'adresse de gestion, sa ligne choisie et sous les yeux. Sans adresse : la première plage.
+#[test]
+fn depuis_reseau_il_s_ouvre_sur_l_adresse_de_gestion() {
+    for (size, name, address) in [
+        ([470.0, 540.0], "FW-2", Some("10.0.99.3")),
+        ([1280.0, 800.0], "FW-2", Some("10.0.99.3")),
+        ([1280.0, 800.0], "SW-Serveurs", Some("10.0.99.")),
+        ([3440.0, 1440.0], "FW-2", Some("10.0.99.3")),
+        ([1280.0, 800.0], "Internet", None),
+    ] {
+        let mut window = super::properties::sized(size, Sample::Siege);
+        let own = super::ports::id(&window, name);
+        window.state_mut().session_mut().select(Some(own));
+        super::properties::alt_enter(&mut window);
+        tab(&mut window, "Réseau");
+        window.get_by_label(texts::OPEN).focus();
+        window.run();
+        key(&mut window, Key::Enter);
+        wait(&mut window);
+        let panel = area(&window, PANEL);
+        let all = window.query_all_by_role(Role::ListBoxOption);
+        let all = all.filter(|row| row.accesskit_node().is_selected() == Some(true));
+        let all: Vec<_> = all
+            .map(|row| (row.accesskit_node().label().unwrap_or_default(), row.rect()))
+            .collect();
+        let Some(address) = address else {
+            assert_eq!(all.len(), 1, "{all:?}");
+            assert!(lines(&window, TABLE)[0] == all[0].0, "{all:?}");
+            continue;
+        };
+        if size[0] > 1000.0 {
+            assert!(all[0].0.contains("10.0.99.0/24"), "{size:?} {all:?}");
+        }
+        let (text, place) = all.last().unwrap();
+        assert!(text.contains(address) && text.contains(name), "{size:?} {text}");
+        assert!(
+            panel.contains_rect(*place) && place.height() > 20.0,
+            "{size:?} {place:?}"
+        );
+        assert_eq!(names_chosen(&window), [name]);
+    }
+}
+
 /// En lecture seule, tout se lit et rien ne se donne.
 #[test]
 fn en_lecture_seule_rien_ne_se_donne() {
@@ -958,7 +1129,8 @@ fn en_lecture_seule_rien_ne_se_donne() {
 #[test]
 fn presenter_et_la_revue_le_ferment() {
     let mut window = opened([1280.0, 800.0]);
-    press(&mut window, "Revue");
+    let review = review_name(&window, Role::Button).unwrap();
+    press(&mut window, &review);
     settle(&mut window);
     assert!(!is_shown(&window, PANEL) && is_shown(&window, "Revue"));
     enter(&mut window);
@@ -1223,8 +1395,7 @@ fn mesurer_les_images() {
     };
     println!("{:<24} {:>7} {:>7} {:>7}", "ms", "médiane", "95 %", "pire");
     report("sans panneau", (0..120).map(|_| image(&mut window)).collect());
-    show_views(&mut window);
-    window.get_by_role_and_label(Role::MenuItem, texts::OPEN).focus();
+    addresses(&mut window).focus();
     window.run();
     window.key_press(Key::Enter);
     let mut opening = Vec::new();
@@ -1287,6 +1458,7 @@ fn mesurer_les_images() {
 
 #[cfg(windows)]
 mod images {
+    use super::super::follow::show as show_views;
     use super::super::ports::click_on;
     use super::super::review::put;
     use super::*;
@@ -1326,7 +1498,7 @@ mod images {
             found.is_some()
         };
         if !tap(window, "Exporter") {
-            tap(window, "Autres commandes");
+            tap(window, "Menu de kyfTopo");
             tap(window, "Exporter");
         }
         if !tap(window, "Tableau (.csv)") {
@@ -1379,8 +1551,7 @@ mod images {
                 search(window, "srv");
             }),
             ("6-menu", |window| {
-                show_views(window);
-                let place = window.get_by_role_and_label(Role::MenuItem, texts::OPEN).rect();
+                let place = addresses(window).rect();
                 window.hover_at(place.center());
             }),
             ("7-reseau", |window| {
@@ -1469,7 +1640,7 @@ mod images {
             }),
             ("u5-ensemble-autres", |window| {
                 put(window, together());
-                super::super::relating::open_more(window);
+                super::super::relating::open(window);
             }),
             ("u7-ensemble-vues", |window| {
                 put(window, together());

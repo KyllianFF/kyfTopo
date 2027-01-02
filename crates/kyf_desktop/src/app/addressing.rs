@@ -7,8 +7,9 @@ use crate::review::Travel;
 use crate::theme::Palette;
 use eframe::egui::{Context, Id, Ui};
 use kyf_app::Command;
+use kyf_app::addresses::read;
 use kyf_app::addressing::{Addressing, Offer, Standing, texts};
-use kyf_app::model::ObjectId;
+use kyf_app::model::{ObjectId, one_line};
 use std::sync::Arc;
 
 impl App {
@@ -22,7 +23,16 @@ impl App {
         self.addressing.set_compute(compute);
     }
 
-    /// « Adressage… », du menu des vues ou de l'onglet « Réseau ». Le tiroir garde son état : il revient avec sa place.
+    /// « Adresses », dans l'en-tête : l'ouvre, ou le ferme.
+    pub(super) fn turn_addressing(&mut self, ui: &Ui) {
+        if self.addressing.is_open() {
+            self.close_addressing(ui, false);
+        } else {
+            self.open_addressing(ui);
+        }
+    }
+
+    /// « Adresses » de l'en-tête, et « Adressage… » de l'onglet « Réseau ». Le tiroir garde son état : il revient avec sa place.
     pub(super) fn open_addressing(&mut self, ui: &Ui) {
         self.keep_typing(ui.ctx());
         self.catalog.close();
@@ -35,6 +45,18 @@ impl App {
         let by_mouse = ui.input(|input| input.pointer.any_released());
         self.addressing.open(!by_mouse);
         ui.ctx().request_repaint();
+    }
+
+    /// « Adressage… », de l'onglet « Réseau » : sur la plage de l'adresse de gestion, sa ligne choisie. Sans adresse lisible, sur la première.
+    pub(super) fn open_addressing_here(&mut self, ui: &Ui) {
+        self.open_addressing(ui);
+        let found = self.session().selected().and_then(|own| {
+            let written = read(&one_line(own.address.as_deref()?)).ok()?;
+            Some((own.id.clone(), written.address))
+        });
+        if let Some((device, address)) = found {
+            self.addressing.seek(device, address);
+        }
     }
 
     /// Le ferme. `by_key` : le clavier va au plan.
@@ -104,6 +126,7 @@ impl App {
             self.turn_page(page, ui.ctx());
         }
         let session = self.open.session_mut();
+        session.uncover(&all);
         session.select_only(all.iter().cloned());
         self.pointed = session.selection().to_vec();
         let to = session.view_of(&all, bars.insets());

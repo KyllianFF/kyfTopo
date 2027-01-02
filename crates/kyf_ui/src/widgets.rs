@@ -22,9 +22,10 @@ pub const SMALL_HEIGHT: f32 = 28.0;
 pub const ISLAND_PAD: f32 = 5.0;
 /// Entre deux boutons d'un îlot.
 pub const GAP: f32 = 1.0;
-/// Côté d'un petit dessin, et du chevron d'une liste.
-const GLYPH: f32 = 16.0;
-const CHEVRON: f32 = 14.0;
+/// Côté d'un petit dessin.
+pub const GLYPH: f32 = 16.0;
+/// Côté du chevron d'une liste.
+pub const CHEVRON: f32 = 14.0;
 /// Une flèche dans le nom d'une touche.
 const ARROW: f32 = 12.0;
 /// Entre le dessin, le texte et le chevron d'un bouton.
@@ -165,6 +166,16 @@ pub enum Glyph {
     Alert,
     /// Tout est revenu comme avant.
     Reset,
+    /// La liste des schémas.
+    House,
+    /// Donner le schéma à un autre programme.
+    Out,
+    /// Montrer le plan seul.
+    Play,
+    /// Un trait courbe entre deux bouts : une relation.
+    Curve,
+    /// La lettre T : écrire sur le plan.
+    Letter,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -560,6 +571,30 @@ impl Glyph {
                 line(&[(16.5, 15.5), (24.0, 15.5)]);
                 trace(&mut arc(0.0, 0.0, 1.0, 0.0, 360.0).map(|(x, y)| (12.0 + 4.5 * x, 12.0 + 9.0 * y)));
             }
+            Self::House => {
+                let edge = [(4.0, 10.5), (12.0, 3.5), (20.0, 10.5), (20.0, 20.5), (4.0, 20.5)];
+                painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
+                line(&[(9.5, 20.5), (9.5, 14.0), (14.5, 14.0), (14.5, 20.5)]);
+            }
+            Self::Out => {
+                line(&[(12.0, 15.0), (12.0, 3.0)]);
+                line(&[(7.0, 8.0), (12.0, 3.0), (17.0, 8.0)]);
+                line(&[(4.0, 15.5), (4.0, 20.5), (20.0, 20.5), (20.0, 15.5)]);
+            }
+            Self::Play => {
+                let points = [(6.5, 4.0), (19.0, 12.0), (6.5, 20.0)];
+                painter.add(Shape::closed_line(points.map(at).to_vec(), stroke));
+            }
+            Self::Curve => {
+                ring(5.0, 18.5, 2.5);
+                ring(19.0, 5.5, 2.5);
+                trace(&mut arc(16.5, 16.5, 11.0, 184.0, 264.0));
+            }
+            Self::Letter => {
+                line(&[(5.5, 8.0), (5.5, 5.0), (18.5, 5.0), (18.5, 8.0)]);
+                line(&[(12.0, 5.0), (12.0, 19.5)]);
+                line(&[(9.0, 19.5), (15.0, 19.5)]);
+            }
             Self::Angle => {
                 ring(5.0, 18.5, 2.5);
                 ring(19.0, 5.5, 2.5);
@@ -603,6 +638,9 @@ pub fn faint(palette: &Palette) -> (Color32, Color32) {
     (faint(FAINT.0), faint(FAINT.1))
 }
 
+/// Le bord gauche d'un contenu mis au début : le dessin tombe sous celui d'un champ de recherche.
+const AT_START: f32 = 8.0;
+
 /// Un bouton.
 #[derive(Clone, Debug)]
 pub struct Button<'a> {
@@ -629,6 +667,12 @@ pub struct Button<'a> {
     most: f32,
     indent: f32,
     soft: bool,
+    size: f32,
+    badge: Option<&'a str>,
+    is_old: bool,
+    lit: bool,
+    at_start: bool,
+    why: Option<&'a str>,
 }
 
 impl<'a> Button<'a> {
@@ -658,6 +702,12 @@ impl<'a> Button<'a> {
             most: f32::INFINITY,
             indent: 0.0,
             soft: false,
+            size: TEXT,
+            badge: None,
+            is_old: false,
+            lit: false,
+            at_start: false,
+            why: None,
         }
     }
 
@@ -759,6 +809,7 @@ impl<'a> Button<'a> {
         self.width = Some(self.needs(ui));
         self.enabled = false;
         self.held = None;
+        self.why = Some(why);
         self.tip(why)
     }
 
@@ -792,6 +843,12 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Met son contenu à gauche, là où un champ de recherche met le sien.
+    pub fn at_start(mut self) -> Self {
+        self.at_start = true;
+        self
+    }
+
     /// Écrit son texte en gras.
     pub fn strong(mut self) -> Self {
         self.strong = true;
@@ -816,15 +873,39 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Écrit son texte à cette taille.
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Un nombre, en clair sur un carré d'encre, après son texte.
+    pub fn badge(mut self, badge: Option<&'a str>) -> Self {
+        self.badge = badge;
+        self
+    }
+
+    /// Ce nombre n'est plus sûr : il reste à sa place, en gris, sans son carré plein.
+    pub fn old_badge(mut self, is_old: bool) -> Self {
+        self.is_old = is_old;
+        self
+    }
+
+    /// Ce qu'il ouvre est ouvert : il a l'aspect d'un outil retenu, sans se lire comme tel.
+    pub fn lit(mut self, lit: bool) -> Self {
+        self.lit = lit;
+        self
+    }
+
     fn pad(&self) -> f32 {
         if self.tight { 6.0 } else { 10.0 }
     }
 
     fn lettering(&self, ui: &Ui) -> Option<Arc<Galley>> {
         let font = if self.strong || self.look == Look::Primary && self.enabled {
-            strong(TEXT)
+            strong(self.size)
         } else {
-            regular(TEXT)
+            regular(self.size)
         };
         let lay = |text: &str| {
             let mut job = LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
@@ -854,12 +935,22 @@ impl<'a> Button<'a> {
         self.key.map(lay)
     }
 
+    fn badge_lettering(&self, ui: &Ui) -> Option<Arc<Galley>> {
+        let lay = |text: &str| {
+            let text = text.to_owned();
+            ui.painter()
+                .layout_no_wrap(text, strong(SMALL), Color32::PLACEHOLDER)
+        };
+        self.badge.map(lay)
+    }
+
     /// La largeur de ce que le bouton contient, sans ses marges.
-    fn content(&self, text: Option<f32>, note: Option<f32>) -> f32 {
+    fn content(&self, text: Option<f32>, note: Option<f32>, badge: Option<f32>) -> f32 {
         let parts = [
             self.glyph.map(|_| GLYPH),
             text,
             note,
+            badge.map(badge_width),
             self.opens_list.then_some(CHEVRON),
         ];
         let count = parts.iter().flatten().count().max(1) as f32;
@@ -881,8 +972,9 @@ impl<'a> Button<'a> {
         self.width.unwrap_or_else(|| {
             let text = self.lettering(ui).map(|galley| galley.size().x);
             let note = self.noted(ui).map(|galley| galley.size().x);
+            let badge = self.badge_lettering(ui).map(|galley| galley.size().x);
             let key = self.key_lettering(ui);
-            (self.content(text, note) + self.key_room(key.as_ref()) + 2.0 * self.pad())
+            (self.content(text, note, badge) + self.key_room(key.as_ref()) + 2.0 * self.pad())
                 .ceil()
                 .max(self.height)
         })
@@ -905,9 +997,14 @@ impl<'a> Button<'a> {
             ui.ctx()
                 .accesskit_node_builder(response.id, |node| node.set_expanded(is_open));
         }
+        if let Some(why) = self.why.filter(|_| !self.enabled) {
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_description(why.to_owned()));
+        }
 
         let is_contrast = palette.scene == Scene::Contrast;
-        let lit = self.enabled && (response.hovered() || self.held == Some(true));
+        let is_held = self.held == Some(true) || self.lit;
+        let lit = self.enabled && (response.hovered() || is_held);
         // En contraste élevé, le survol est plein et blanc comme le bouton principal : celui d'un bouton cerné épaissit son tour.
         let is_ringed = is_contrast && lit && self.look == Look::Framed && self.held.is_none();
         let lit = lit && !is_ringed;
@@ -947,18 +1044,22 @@ impl<'a> Button<'a> {
             ];
             painter.extend(Shape::dashed_line(&corners, Stroke::new(1.0, drawn), 3.0, 3.0));
         }
-        if self.held == Some(true) {
+        if is_held {
             let mark = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
             painter.rect_filled(mark, 0, palette.ink);
         }
         let galley = self.lettering(ui);
         let (note, key) = (self.noted(ui), self.key_lettering(ui));
-        let [text, noted] = [&galley, &note].map(|galley| galley.as_ref().map(|galley| galley.size().x));
-        let content = self.content(text, noted) + self.key_room(key.as_ref());
+        let badge = self.badge_lettering(ui);
+        let [text, noted, counted] =
+            [&galley, &note, &badge].map(|galley| galley.as_ref().map(|galley| galley.size().x));
+        let content = self.content(text, noted, counted) + self.key_room(key.as_ref());
         // Le chevron d'un bouton élargi va au bord, son texte reste à gauche.
         let spread = self.opens_list && self.width.is_some();
         let mut left = if spread {
             rect.left() + self.pad()
+        } else if self.at_start {
+            rect.left() + AT_START
         } else {
             rect.center().x - content / 2.0
         };
@@ -977,6 +1078,28 @@ impl<'a> Button<'a> {
             };
             painter.galley(pos2(left, top), galley, ink);
             left = next;
+        }
+        if let Some(badge) = badge {
+            let size = vec2(badge_width(badge.size().x), BADGE);
+            let place = Rect::from_min_size(pos2(left, rect.center().y - BADGE / 2.0), size);
+            // Sur un fond blanc de contraste élevé, le carré prend l'encre de ce fond.
+            let (ground, sign) = if !self.enabled {
+                (drawn, palette.surface)
+            } else if is_contrast && lit {
+                (ink, fill)
+            } else {
+                (palette.ink, palette.on_ink)
+            };
+            let at = place.center() - badge.size() / 2.0;
+            if self.is_old && self.enabled {
+                let grey = if is_contrast && lit { ink } else { palette.second };
+                painter.rect_stroke(place, corner, Stroke::new(1.0, grey), StrokeKind::Inside);
+                painter.galley(at, badge, grey);
+            } else {
+                painter.rect_filled(place, corner, ground);
+                painter.galley(at, badge, sign);
+            }
+            left = place.right() + INNER_GAP;
         }
         if let Some(key) = key {
             let middle = rect.center().y - key.size().y / 2.0;
@@ -1012,6 +1135,14 @@ impl<'a> Button<'a> {
     }
 }
 
+/// Hauteur du carré d'un nombre, et sa largeur au moins.
+const BADGE: f32 = 18.0;
+
+/// La largeur du carré d'un nombre de cette largeur.
+fn badge_width(text: f32) -> f32 {
+    (text + 8.0).ceil().max(BADGE)
+}
+
 /// La bulle d'un bouton : au survol, et quand le clavier s'arrête dessus.
 pub fn tip(ui: &Ui, response: Response, text: &str) -> Response {
     // Entrée ouvre un menu dans cette même image : egui n'admet pas la bulle avec lui.
@@ -1027,6 +1158,9 @@ pub fn tip(ui: &Ui, response: Response, text: &str) -> Response {
         response.on_hover_text(text)
     }
 }
+
+/// Ce que prend au bord la barre de [`scroll_aside`].
+const ASIDE: f32 = 7.0;
 
 /// Une ligne de menu ou de liste.
 pub struct Line<'a> {
@@ -1046,6 +1180,7 @@ pub struct Line<'a> {
     stays: bool,
     leads: bool,
     lit: bool,
+    aside: f32,
 }
 
 impl<'a> Line<'a> {
@@ -1068,7 +1203,14 @@ impl<'a> Line<'a> {
             stays: false,
             leads: false,
             lit: false,
+            aside: 0.0,
         }
+    }
+
+    /// Son texte finit avant la barre de [`scroll_aside`], qui se pose sur elle.
+    pub fn aside(mut self) -> Self {
+        self.aside = ASIDE;
+        self
     }
 
     /// Choisie, elle ne ferme pas son menu.
@@ -1199,10 +1341,11 @@ impl<'a> Line<'a> {
             painter.rect_filled(mark, 0, palette.ink);
         }
         let font = if self.on { strong(TEXT) } else { regular(TEXT) };
-        let mut end = rect.right() - 8.0;
+        let right = rect.right() - self.aside;
+        let mut end = right - 8.0;
         if let Some(key) = self.key.or(self.note) {
             let color = if lit || !self.enabled { ink } else { palette.second };
-            let mut place = pos2(rect.right() - 10.0, rect.center().y);
+            let mut place = pos2(right - 10.0, rect.center().y);
             // La police n'a pas de flèches : elles se dessinent.
             let (mut key, mut arrow) = (key, None);
             for (sign, glyph) in [("↑", Glyph::Up), ("↓", Glyph::ArrowDown)] {
@@ -1722,7 +1865,7 @@ pub fn island<R>(
         .accessible_name(name)
         .role(Role::Group)
         .anchor(anchor, offset)
-        // La barre du bas change de largeur : egui la pousserait d'après l'ancienne.
+        // La barre des outils change de largeur : egui la pousserait d'après l'ancienne.
         .constrain(anchor != Align2::LEFT_BOTTOM)
         .fade_in(false)
         .show(ui.ctx(), |ui| {
@@ -1754,6 +1897,26 @@ pub fn scroll_style(ui: &mut Ui, palette: &Palette, width: f32) {
     visuals.inactive.fg_stroke.color = palette.border;
 }
 
+/// La même, posée dans la marge de droite, à 1 px du bord : ce qui défile garde toute sa largeur, qu'elle y soit ou non. La marge fait au
+/// moins 8 px.
+pub fn scroll_aside(ui: &mut Ui, palette: &Palette) {
+    scroll_style(ui, palette, 6.0);
+    let scroll = &mut ui.spacing_mut().scroll;
+    // Chez egui, une barre flottante ne prend pas de place. Celle-ci ne s'élargit ni ne s'efface pour autant.
+    (scroll.floating, scroll.floating_allocated_width) = (true, 0.0);
+    (scroll.floating_width, scroll.bar_outer_margin) = (scroll.bar_width, 1.0);
+    for opacity in [
+        &mut scroll.dormant_background_opacity,
+        &mut scroll.active_background_opacity,
+        &mut scroll.interact_background_opacity,
+        &mut scroll.dormant_handle_opacity,
+        &mut scroll.active_handle_opacity,
+        &mut scroll.interact_handle_opacity,
+    ] {
+        *opacity = 1.0;
+    }
+}
+
 /// En contraste élevé, cerne la barre de ce panneau : son fond a la couleur de celui du panneau. À poser après lui.
 pub fn scroll_edge<R>(ui: &Ui, palette: &Palette, shown: &egui::scroll_area::ScrollAreaOutput<R>) {
     let inner = shown.inner_rect;
@@ -1761,7 +1924,11 @@ pub fn scroll_edge<R>(ui: &Ui, palette: &Palette, shown: &egui::scroll_area::Scr
         return;
     }
     let scroll = &ui.spacing().scroll;
-    let left = inner.right() + scroll.bar_inner_margin;
+    let left = if scroll.floating {
+        inner.right() - scroll.bar_outer_margin - scroll.bar_width
+    } else {
+        inner.right() + scroll.bar_inner_margin
+    };
     let bar = Rect::from_x_y_ranges(left..=left + scroll.bar_width, inner.y_range());
     let line = Stroke::new(1.0, palette.border);
     ui.painter()

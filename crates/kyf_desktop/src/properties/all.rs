@@ -4,7 +4,7 @@
 //! Il peut y en avoir vingt mille : seules les lignes qui se voient se dessinent et vont au lecteur d'écran, avec celle où s'arrête le
 //! clavier.
 
-use super::panel::{BODY_PAD, ROWS, See};
+use super::panel::{ROWS, See, body_pad};
 use super::pieces::{Note, Tone};
 use super::ports::{arrows, option, part};
 use super::vlans::panel::seen_rows;
@@ -13,7 +13,7 @@ use crate::drawer::Room;
 use crate::theme::{Palette, RADIUS_PANEL, SMALL, TEXT, regular, strong};
 use crate::widgets::{
     Button, Field, Glyph, Line, Look, MOST_SEARCHED, SMALL_HEIGHT, bound, bound_to, clip_node, enter_field,
-    focus_ring, scroll_edge, scroll_style, written,
+    focus_ring, scroll_aside, scroll_edge, written,
 };
 use eframe::egui::{
     self, Color32, Id, Key, Modifiers, Order, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder,
@@ -167,7 +167,7 @@ impl AllRelations {
             ui.painter().rect_filled(rect, radius, see.palette.surface);
             let head = rect.with_max_y(rect.top() + HEAD);
             self.head(ui, see.palette, head, &mut ask);
-            let top = rect.with_min_y(head.bottom()).shrink2(BODY_PAD);
+            let top = rect.with_min_y(head.bottom()).shrink2(body_pad(ui));
             let mut child = part(ui, top, "Compte des relations du schéma");
             child.spacing_mut().item_spacing = Vec2::ZERO;
             self.top(&mut child, see, &list, &mut ask);
@@ -190,7 +190,7 @@ impl AllRelations {
         let name = ui
             .painter()
             .layout_no_wrap(listing::ALL.to_owned(), strong(16.0), palette.ink);
-        let at = pos2(rect.left() + BODY_PAD.x, middle - name.size().y / 2.0);
+        let at = pos2(rect.left() + body_pad(ui).x, middle - name.size().y / 2.0);
         let whole = Rect::from_min_size(at, name.size());
         ui.painter().galley(at, name, palette.ink);
         let node = ui.interact(whole, ui.scope_id().with("titre"), Sense::hover());
@@ -315,17 +315,18 @@ impl AllRelations {
     fn body(&mut self, ui: &mut Ui, see: &See<'_>, rect: Rect, list: &Listing, ask: &mut Option<Ask>) {
         let mut child = part(ui, rect.shrink2(vec2(1.0, 1.0)), "Corps des relations du schéma");
         bound_to(&child, rect);
-        scroll_style(&mut child, see.palette, 6.0);
+        scroll_aside(&mut child, see.palette);
         let mut scroll = ScrollArea::vertical().auto_shrink([false, false]);
         if std::mem::take(&mut self.resets) {
             scroll = scroll.vertical_scroll_offset(0.0);
         }
         let out = scroll.show(&mut child, |ui| {
+            let pad = body_pad(ui);
             let margin = egui::Margin {
-                left: BODY_PAD.x as i8 - 1,
-                right: BODY_PAD.x as i8 - 1,
+                left: pad.x as i8 - 1,
+                right: pad.x as i8 - 1,
                 top: 4,
-                bottom: BODY_PAD.y as i8,
+                bottom: pad.y as i8,
             };
             egui::Frame::new().inner_margin(margin).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;

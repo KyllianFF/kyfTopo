@@ -3,26 +3,28 @@
 //! Seuls les ports qui ont une adresse ont une rangée. Celle d'un port qui n'en a pas ne dure que tant qu'elle a le clavier : quittée
 //! vide, elle s'en va sans laisser de pas à annuler.
 
-use super::panel::{Row, See};
+use super::panel::{ROWS, Row, See};
 use super::pieces::{Note, Tone};
 use super::{Ask, Enter, Entry, Properties, entry_id};
 use crate::bar::menu_frame;
 use crate::theme::{Palette, TEXT, regular, strong, written as letters};
 use crate::widgets::{
     Button, Field, Glyph, Line, Look, MOST_SEARCHED, SMALL_HEIGHT, announce, bound_to, clip_node,
-    enter_field, scroll_edge, scroll_style, written,
+    enter_field, scroll_aside, scroll_edge, written,
 };
 use eframe::egui::{
-    Color32, FontId, Id, Key, Modifiers, Popup, PopupCloseBehavior, Rect, ScrollArea, Sense, Stroke, Ui,
-    UiBuilder, Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
+    Color32, FontId, Id, Key, Modifiers, Popup, PopupCloseBehavior, Rect, ScrollArea, Sense, Ui, UiBuilder,
+    Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use kyf_app::addresses::AddressBook;
+use kyf_app::addressing::Addressing;
 use kyf_app::details::{self, BarePort, DeviceDetails};
 use kyf_app::files::Work;
-use kyf_app::model::{ObjectId, one_line};
+use kyf_app::model::{Document, ObjectId, one_line};
 use kyf_app::plan::Version;
 use kyf_scene::font::Face;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Dans une rangée : le nom du port, au moins, puis entre lui et son champ, et le côté de la croix.
 const NAME: f32 = 96.0;
@@ -30,13 +32,12 @@ const AFTER_NAME: f32 = 8.0;
 /// Le champ d'une adresse, au moins : la colonne des noms ne s'élargit qu'avec ce qu'il laisse.
 const ADDRESS: f32 = 178.0;
 const CROSS: f32 = 28.0;
-/// De part et d'autre du filet, sous le titre du groupe, puis entre deux rangées.
-const AROUND_RULE: f32 = 11.0;
+/// Sous le titre du groupe, puis entre deux rangées.
 const UNDER_TITLE: f32 = 7.0;
 const BETWEEN: f32 = 6.0;
-/// Une ligne de la liste, et combien s'en voient au plus ; la demie dit qu'il y a une suite.
+/// Une ligne de la liste, et combien s'en voient au plus.
 const LINE: f32 = 30.0;
-const MOST_LINES: f32 = 6.5;
+const MOST_LINES: f32 = 12.0;
 /// La liste s'ouvre vers le bas dès que tant de lignes y tiennent.
 const FEW_LINES: f32 = 4.0;
 /// Entre le bouton et la liste, entre elle et le bord de la fenêtre, puis la bordure et la marge de son cadre, des deux côtés.
@@ -58,6 +59,10 @@ pub(super) struct Network {
     laid: Option<Laid>,
     doubts: Option<Doubts>,
     list: Option<List>,
+    /// Ce qui se lit sous l'adresse de gestion, et pour quel texte.
+    mask: Option<((Work, ObjectId, String), Option<Note>)>,
+    /// Le dernier adressage lu de ce schéma.
+    last: Option<(Work, Arc<Addressing>)>,
 }
 
 impl Network {
@@ -108,10 +113,12 @@ impl Properties {
         asks: &mut Vec<Ask>,
     ) {
         self.doubt(see, device, own);
+        self.number(see, device);
         // Comme les noms : un signe caché du fichier y retournerait le texte.
         let address = one_line(own.address.unwrap_or_default());
         let (ports, under) = self.lay(ui, see, (device, own));
         let mut notes = self.doubts_of(&Entry::Address);
+        notes.splice(0..0, self.mask(see, device, &address));
         notes.extend(own.address_note.clone().map(|note| Note::new(Tone::Plain, note)));
         let row = Row {
             device,
@@ -127,15 +134,25 @@ impl Properties {
         };
         let top = ui.cursor().top();
         self.entry(ui, see, row, notes, asks);
+        // Un signe vient de s'y taper : le masque le suit à l'image d'après, sans attendre un geste.
+        let now = self.typed_in(&Entry::Address).unwrap_or(&address);
+        if self
+            .network
+            .mask
+            .as_ref()
+            .is_some_and(|((.., typed), _)| typed != now)
+        {
+            ui.ctx().request_repaint();
+        }
         self.addressing_link(ui, see.palette, top, asks);
         self.spare(ui, see, (device, None), asks);
+        ui.add_space(ROWS);
+        self.reach(ui, see, device, asks);
+        if let Some(own) = see.session.document().device(device) {
+            self.vlans_of_ports(ui, see, own, asks);
+        }
 
-        ui.add_space(AROUND_RULE);
-        let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        let line = Stroke::new(1.0, see.palette.rule);
-        let across = rule.expand2(vec2(super::panel::BODY_PAD.x, 0.0));
-        ui.painter().hline(across.x_range(), rule.center().y, line);
-        ui.add_space(AROUND_RULE - 2.0);
+        super::cable::section(ui, see.palette);
         title(ui, see.palette, details::PORT_ADDRESSES);
         ui.add_space(UNDER_TITLE);
 
@@ -175,6 +192,35 @@ impl Properties {
         } else {
             self.network.list = None;
         }
+    }
+
+    /// Le masque de l'adresse de gestion et sa plage, tels qu'on les tape. La plage reste celle d'avant tant que l'adressage se relit : un
+    /// équipement déplacé garde son adresse, et un autre a la sienne depuis longtemps.
+    fn mask(&mut self, see: &See<'_>, device: &ObjectId, address: &str) -> Option<Note> {
+        let typed = self.typed_in(&Entry::Address).unwrap_or(address).to_owned();
+        let key = (see.work, device.clone(), typed);
+        self.network.last.take_if(|(work, _)| *work != see.work);
+        if let Some(known) = self.spares.addressing() {
+            self.network.last = Some((see.work, Arc::clone(known)));
+        }
+        let last = self.network.last.as_ref().map(|(_, known)| &**known);
+        let known = last.filter(|known| {
+            let (before, now) = (known.document(), see.session.document());
+            let address = |document: &Document| Some(document.device(device)?.address.clone());
+            !self.spares.is_late() || address(before) == address(now) && before.vlans() == now.vlans()
+        });
+        if known.is_none()
+            && let Some((_, note)) = self.network.mask.as_ref().filter(|(own, _)| *own == key)
+        {
+            return note.clone();
+        }
+        let note = details::mask_note(&key.2, known).map(|parts| Note {
+            tone: Tone::Digits,
+            parts,
+            to: None,
+        });
+        self.network.mask = Some((key, note.clone()));
+        note
     }
 
     /// Les rangées à poser, et la phrase sous elles.
@@ -229,7 +275,7 @@ impl Properties {
     /// Les phrases à montrer sous ce champ : celles de l'image d'avant tant qu'un bouton est enfoncé.
     pub(super) fn steady(&mut self, ui: &Ui, field: &Entry, notes: Vec<Note>) -> Vec<Note> {
         let kept = match field {
-            Entry::Name => None,
+            Entry::Name | Entry::Title => None,
             Entry::Detail(_) | Entry::Details(..) => Some(&mut self.inventory.notes),
             Entry::Address | Entry::PortAddress(_) => {
                 let laid = self.network.laid.as_mut();
@@ -248,7 +294,7 @@ impl Properties {
     }
 
     /// Relit ce qui étonne dans chaque adresse, si le schéma a changé.
-    fn doubt(&mut self, see: &See<'_>, device: &ObjectId, own: &DeviceDetails<'_>) {
+    pub(super) fn doubt(&mut self, see: &See<'_>, device: &ObjectId, own: &DeviceDetails<'_>) {
         let key = (see.work, device.clone(), see.session.version());
         if self
             .network
@@ -290,7 +336,7 @@ impl Properties {
         self.network.doubts = Some(Doubts { key, all });
     }
 
-    fn doubts_of(&self, field: &Entry) -> Vec<Note> {
+    pub(super) fn doubts_of(&self, field: &Entry) -> Vec<Note> {
         let all = self.network.doubts.as_ref();
         all.and_then(|doubts| doubts.all.get(field).cloned())
             .unwrap_or_default()
@@ -540,7 +586,7 @@ impl List {
             .accessibility_label(details::PORT_ADDRESSES);
         let mut child = ui.new_child(builder);
         bound_to(&child, whole);
-        scroll_style(&mut child, palette, 6.0);
+        scroll_aside(&mut child, palette);
         if found.is_empty() {
             let at = whole.min + vec2(10.0, 0.0);
             let color = palette.second;
@@ -558,7 +604,7 @@ impl List {
             for (rank, port) in found.iter().enumerate() {
                 let is_on = rank == self.chosen;
                 let line = Line::new(Role::ListBoxOption, &port.name, ui.available_width());
-                let line = line.note(&port.state).on(is_on).show(ui, palette);
+                let line = line.note(&port.state).on(is_on).aside().show(ui, palette);
                 if is_on {
                     // Le clavier reste dans le champ : c'est lui qui désigne la ligne retenue.
                     ui.ctx().accesskit_node_builder(id, |node| {

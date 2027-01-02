@@ -13,6 +13,7 @@ use crate::drawer::Room;
 use crate::input;
 use crate::theme::Palette;
 use check::Checker;
+pub use check::Points;
 use eframe::egui::{Context, Event, Id, Key, Modifiers, Rect, Ui};
 use kyf_app::files::Work;
 use kyf_app::model::{Document, ObjectId};
@@ -20,6 +21,7 @@ use kyf_app::review::{self as engine, texts};
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action, Chord};
 use marks::Marks;
+pub(crate) use marks::{Board, Hides, on_window};
 use panel::List;
 use std::sync::Arc;
 pub use travel::Travel;
@@ -117,6 +119,12 @@ impl Review {
         !self.is_open || self.checker.is_settled(session)
     }
 
+    /// Combien de points a le schéma que l'on regarde, ouverte ou fermée : le nombre de son bouton. `None` : pas encore su.
+    /// Voir [`texts::badge`], [`texts::tip`] et [`texts::button`].
+    pub fn points(&self) -> Option<Points> {
+        self.checker.points()
+    }
+
     /// Combien de calculs ont été lancés. Pour les essais.
     pub fn runs(&self) -> usize {
         self.checker.runs
@@ -175,7 +183,6 @@ impl Review {
     }
 
     fn forget(&mut self) {
-        self.checker.forget();
         self.spot = Spot::default();
         (self.enters, self.reveals, self.told) = (false, false, None);
         self.said.clear();
@@ -195,7 +202,7 @@ impl Review {
             self.arrows.clear();
         }
         let Some((work, session)) = seen else { return };
-        if self.checker.turn(ctx, work, session, self.is_open) {
+        if self.checker.turn(ctx, work, session, self.is_open) && self.is_open {
             self.arrive();
         }
     }
@@ -319,7 +326,12 @@ impl Review {
             } => modifiers.alt && !modifiers.command,
             _ => false,
         };
-        if ctx.input(|input| input.events.iter().any(asks)) {
+        let has = ctx.input_mut(|input| {
+            let before = input.events.len();
+            input.events.retain(|event| !asks(event));
+            input.events.len() < before
+        });
+        if has {
             return Some(Ask::Properties);
         }
         let (in_list, on_arrow) = (focused == panel::list_id(), self.arrows.contains(&focused));

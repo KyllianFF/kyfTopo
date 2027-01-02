@@ -3,7 +3,7 @@
 pub(crate) mod glide;
 mod spot;
 
-use crate::bar::{BETWEEN, EDGE};
+use crate::bar::{BETWEEN, EDGE, FOOTER};
 use crate::cables;
 use crate::catalog::is_repeated;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
@@ -244,11 +244,7 @@ impl Ports {
 
     /// Vrai si le filtre peut remettre ce que Ctrl+Z vient d'y défaire.
     pub fn redoes(&self, ctx: &egui::Context) -> bool {
-        let state = TextEditState::load(ctx, filter_id());
-        state.is_some_and(|state| {
-            let cursor = state.cursor.char_range().unwrap_or_default();
-            state.undoer().has_redo(&(cursor, self.text.clone()))
-        })
+        crate::properties::panel::can_redo(ctx, filter_id(), &self.text)
     }
 
     /// Le clavier vient, ou revient : au filtre si l'on vient d'y taper, sinon là où il était dans les ports.
@@ -363,7 +359,7 @@ impl Ports {
             width: WIDTH.min(near.free.width()),
             heights: (height(ROWS.1), height(ROWS.0)),
             is_narrow: is_low(near.all.width()),
-            low: (near.all.bottom() - EDGE, height(ROWS.2), near.message),
+            low: (near.all.bottom() - FOOTER - EDGE, height(ROWS.2), near.message),
         };
         let spot = spot::find(&scene, slides);
         let rest = from + spot.slide;

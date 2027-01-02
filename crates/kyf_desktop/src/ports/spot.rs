@@ -302,7 +302,7 @@ impl Scene {
         let (free, ring) = (self.free, self.ring());
         if self.is_low() {
             let (end, ring) = (self.at_bottom().0, self.kept());
-            // Trop haut pour ce qui reste, il passe sous les barres du haut, jamais sous le menu.
+            // Trop haut pour ce qui reste, il passe sous l'en-tête, jamais sous le menu.
             let down = fit((ring.top(), ring.bottom()), (free.top(), end), true);
             return vec2(self.across(ring, 0.0), down);
         }
@@ -592,7 +592,7 @@ mod tests {
         let message = find(&scene, true);
         let gap = message.menu.top() - scene.ring().translate(message.slide).bottom();
         assert!((gap - GAP - 46.0).abs() < 1.0, "{gap}");
-        // Plus près, l'équipement ne tient plus au-dessus : il passe sous les barres du haut, jamais sous le menu.
+        // Plus près, l'équipement ne tient plus au-dessus : il passe sous l'en-tête, jamais sous le menu.
         scene.icon = Rect::from_center_size(scene.icon.center(), Vec2::splat(208.0));
         let spot = find(&scene, true);
         assert!(!spot.menu.intersects(scene.icon.translate(spot.slide)));

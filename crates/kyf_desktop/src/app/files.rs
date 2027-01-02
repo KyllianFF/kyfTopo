@@ -4,7 +4,7 @@
 use super::{App, Sample, drawings, drop_objects};
 use crate::asking::{self, Answer, Refused};
 use crate::banner::{self, Banner};
-use crate::bar::{Bars, EDGE, FileState};
+use crate::bar::{self, Bars, EDGE, FileState};
 use crate::calls::Calls;
 use crate::dialogs::{Dialogs, Wanted};
 use crate::exporting;
@@ -128,7 +128,7 @@ pub(super) struct Files {
     before_import: Option<Option<egui::Id>>,
     /// Ce qui le reprend à l'image suivante.
     keyboard_back: Option<egui::Id>,
-    /// Si ce n'est plus là, il va à « ··· ».
+    /// Si ce n'est plus là, il va au menu de kyfTopo.
     or_more: bool,
     /// Celui qui se voit à la dernière image.
     shown: Option<Work>,
@@ -1035,7 +1035,7 @@ impl App {
         self.ask_windows(Purpose::Folder, ctx);
     }
 
-    /// Rend le clavier à ce qui l'avait, dès que cela se dessine de nouveau. `or_more` : si ce n'est plus là, il va à « ··· ».
+    /// Rend le clavier à ce qui l'avait, dès que cela se dessine de nouveau. `or_more` : si ce n'est plus là, il va au menu de kyfTopo.
     pub(super) fn give_back_keyboard(&mut self, id: egui::Id, or_more: bool) {
         (self.files.keyboard_back, self.files.or_more) = (Some(id), or_more);
     }
@@ -1234,7 +1234,7 @@ impl App {
         }
     }
 
-    /// Où en est le fichier du schéma que l'on regarde, pour « ··· ».
+    /// Où en est le fichier du schéma que l'on regarde, pour le menu de kyfTopo.
     pub(super) fn file_state(&self, ctx: &Context) -> FileState {
         let now = self.open.now(ctx);
         let Some(tab) = self.open.tabs.shown() else {
@@ -1248,20 +1248,25 @@ impl App {
         }
     }
 
-    /// La barre de titre, et le titre que Windows montre ailleurs. `has_loupe` : un schéma se voit, et l'on peut y chercher. `menu` : les
-    /// lignes de « ··· ».
+    /// L'en-tête, et le titre que Windows montre ailleurs. `has_plan` : un schéma se voit, avec ses boutons. `menu` : les lignes du menu
+    /// de kyfTopo. Rend ce que demandent les boutons du schéma.
     pub(super) fn show_title(
         &mut self,
         ui: &Ui,
         palette: &Palette,
-        has_loupe: bool,
-        menu: Option<&mut dyn FnMut(&mut Ui)>,
-    ) {
-        if !has_loupe || self.asks() {
+        has_plan: bool,
+        menu: Option<title::Lines<'_>>,
+    ) -> Vec<bar::Ask> {
+        let is_still = has_plan && self.tidying.holds(self.session()).is_some();
+        if !has_plan || is_still || self.asks() {
             self.search.close();
         }
         let now = self.open.now(ui.ctx());
         self.files.looks = self.looks(now);
+        let shown = self.open.tabs.shown();
+        let saved = shown.map(|tab| self.open.dated(|clock| file_texts::short(tab, now, clock)));
+        let saved = saved.unwrap_or_default();
+        let (points, types) = (self.review.points(), self.is_typing());
         let open = &self.open;
         let bubble = |tab: &Tab| {
             let line = open.dated(|clock| file_texts::line(tab, now, clock));
@@ -1275,18 +1280,29 @@ impl App {
                 bubble: &bubble,
                 is_active: self.files.is_active,
             },
-            finds: has_loupe.then(|| self.search.is_open()),
+            plan: has_plan.then(|| title::Plan {
+                session: open.session(),
+                search: &mut self.search,
+                saved: &saved,
+                types,
+                addresses: self.addressing.is_open(),
+                reviews: self.review.is_open(),
+                points,
+                is_still,
+            }),
             has_gear: self.home.is_open() && !self.preferences.is_open(),
             menu,
         };
         let asks = self.files.title_bar.show(ui, see, self.asking.is_open());
+        let mut asked = Vec::new();
         for ask in asks {
             match ask {
                 title::Ask::Home => self.go_home(ui.ctx()),
                 title::Ask::Find if self.search.close() => ui.ctx().request_repaint(),
-                title::Ask::Find => self.find(ui.ctx(), ""),
+                title::Ask::Find | title::Ask::Search => self.find(ui.ctx(), ""),
                 title::Ask::Settings => self.turn_settings(ui.ctx()),
                 title::Ask::Tab(ask) => self.act_on_tabs(vec![ask], ui.ctx()),
+                title::Ask::Bar(ask) => asked.push(ask),
             }
         }
         if ui.input(|input| !input.raw.hovered_files.is_empty()) {
@@ -1308,6 +1324,7 @@ impl App {
             ui.ctx().send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.files.title = title;
         }
+        asked
     }
 
     /// La question ou le refus à l'écran, et ce qu'on y répond.
@@ -1327,7 +1344,7 @@ impl App {
             && !asking.is_open()
         {
             if std::mem::take(&mut self.files.or_more) && ctx.read_response(before).is_none() {
-                self.files.title_bar.enters_more = true;
+                self.files.title_bar.enters = Some(title::Enter::Menu);
                 ctx.request_repaint();
             } else {
                 ctx.memory_mut(|memory| memory.request_focus(before));

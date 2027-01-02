@@ -403,7 +403,8 @@ fn tab_parcourt_tout_le_plan_puis_en_sort() {
         window.run();
         seen.push(focused(&window).unwrap());
     }
-    assert_eq!(seen.last().unwrap(), "Accueil");
+    // Les outils viennent juste après le plan, puis le pied et l'en-tête.
+    assert_eq!(seen.last().unwrap(), "Sélection");
     assert!(window.state().session().current().is_none());
     seen.sort();
     seen.dedup();
@@ -414,7 +415,7 @@ fn tab_parcourt_tout_le_plan_puis_en_sort() {
     assert!(window.state().session().current().is_some());
     // Aucun nœud de trop : trois au plus pour le plan.
     let nodes = window.root().children_recursive().count();
-    assert!(nodes < 80, "{nodes}");
+    assert!(nodes < 95, "{nodes}");
 }
 
 fn document_names(window: &Window) -> usize {
@@ -425,8 +426,15 @@ fn document_names(window: &Window) -> usize {
 fn tous_les_boutons_des_barres_servent() {
     let mut window = build(builder(Theme::Light, [1440.0, 900.0], 1.0), Sample::Siege);
     for name in [
-        "Page Page 1, 1 sur 1, liste",
-        "Exporter…",
+        "Menu de kyfTopo",
+        "Mes schémas",
+        "Adresses",
+        "Revue",
+        "Exporter",
+        "Présenter",
+        "Nouvelle page",
+        "Vue\u{a0}: Physique",
+        "Légende",
         "Sélection",
         "Ajouter",
         "Connecter",
@@ -486,7 +494,7 @@ fn le_message_tient_a_toutes_les_tailles() {
             }
             // Annuler et Rétablir ne se replient jamais.
             for name in ["Annuler", "Rétablir"] {
-                let file = area(&window, STEPS);
+                let file = area(&window, TITLE_BAR);
                 let mut nodes = window.query_all_by_label(name);
                 assert!(
                     nodes.any(|node| file.contains_rect(node.rect())),
@@ -510,33 +518,38 @@ fn le_message_tient_a_toutes_les_tailles() {
     }
 }
 
-/// Ce qui ne tient pas dans une barre est sous « ··· » : rien ne se perd.
+/// Ce qui ne tient pas dans une barre est dans un de ses menus : rien ne se perd.
 #[test]
 fn ce_que_la_barre_ne_montre_pas_est_dans_son_menu() {
     let mut window = build(builder(Theme::Light, [470.0, 540.0], 1.0), Sample::Siege);
-    window.get_by_label("Autres commandes").click();
+    window.get_by_label("Menu de kyfTopo").click();
     window.run();
-    for (name, is_soon) in [
-        ("Vue physique", false),
-        ("Revue", false),
-        ("Présenter", false),
-        ("Exporter…", false),
-    ] {
+    for (name, is_soon) in [("Adresses", false), ("Présenter", false), ("Exporter…", false)] {
         let line = window.get_by_role_and_label(Role::MenuItem, name);
         assert_eq!(line.accesskit_node().is_disabled(), is_soon, "{name}");
     }
     window.get_by_label("Passer au thème foncé").click();
     window.run();
     assert_eq!(window.ctx.theme(), Theme::Dark);
-    window.get_by_label("Autres commandes du plan").click();
-    window.run();
-    for name in ["Relation", "Réorganiser", "Affichage"] {
-        window.get_by_role_and_label(Role::MenuItem, name);
+    for name in ["Relation", "Zone", "Texte", "Réorganiser", "Affichage"] {
+        window.get_by_role_and_label(Role::Button, name);
     }
-    let zoom = window.state().session().view().zoom;
-    window.get_by_role_and_label(Role::MenuItem, "Zoom avant").click();
+    // Le pourcentage ouvre les trois pas du zoom.
+    for (name, grows) in [("Zoom avant", true), ("Zoom arrière", false)] {
+        assert!(window.query_by_role_and_label(Role::Button, name).is_none());
+        let zoom = window.state().session().view().zoom;
+        let percent = format!("{:.0}\u{a0}%", zoom * 100.0);
+        window.get_by_label_contains(&percent).click();
+        window.run();
+        window.get_by_role_and_label(Role::MenuItem, name).click();
+        window.run();
+        let now = window.state().session().view().zoom;
+        assert!(now != zoom && (now > zoom) == grows, "{name} : {zoom} puis {now}");
+    }
+    // La légende est dans « Affichage ».
+    window.get_by_role_and_label(Role::Button, "Affichage").click();
     window.run();
-    assert!(window.state().session().view().zoom > zoom);
+    window.get_by_role_and_label(Role::MenuItemCheckBox, "Légende");
 }
 
 #[test]
@@ -735,7 +748,7 @@ mod images {
                 theme::set_contrast(&window.ctx, true);
                 let core = at(window, "SW-Core");
                 click(window, core, Modifiers::NONE);
-                window.get_by_label("Autres commandes").click();
+                window.get_by_label("Menu de kyfTopo").click();
             }),
             ("12-de-loin", |window| {
                 window

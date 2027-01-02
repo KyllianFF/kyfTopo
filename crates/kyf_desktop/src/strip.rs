@@ -18,12 +18,12 @@ use kyf_app::tabs::{Tab, Tabs};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Un onglet s'arrête un pixel plus haut que la barre, sauf celui que l'on regarde : il s'ouvre sur le plan.
-pub use kyf_ui::title::HEIGHT;
-/// Largeur d'un onglet : au moins, au plus.
-const WIDTH: (f32, f32) = (112.0, 220.0);
-/// Un nom d'une lettre garde de quoi cliquer à côté de la croix.
-const CLICKS: f32 = 84.0;
+/// Hauteur de l'en-tête. Un onglet s'arrête un pixel plus haut, sauf celui que l'on regarde : il s'ouvre sur le plan.
+pub const HEIGHT: f32 = 40.0;
+/// Largeur d'un onglet : au moins tant que l'en-tête peut encore se plier, puis au plus.
+pub const WIDTH: (f32, f32) = (120.0, 220.0);
+/// Un nom d'une lettre garde de quoi cliquer à côté de la croix. C'est aussi le moins, une fois l'en-tête plié.
+pub const CLICKS: f32 = 84.0;
 /// Marge à gauche du nom, puis place de la croix.
 const PAD: f32 = 12.0;
 const CROSS: f32 = 28.0;
@@ -94,19 +94,24 @@ fn id(work: Work) -> Id {
     Id::unique(("Onglet", work))
 }
 
+/// La croix de cet onglet.
+fn cross(tab: Id) -> Id {
+    tab.with("fermer")
+}
+
 fn menu_id() -> Id {
     Id::unique("Menu d'un onglet")
 }
 
 /// Ceux qui se voient, par leur rang, et leur largeur. `natural` : la place que chacun voudrait. Celui que l'on regarde en est
-/// toujours. Les autres rétrécissent d'abord ; ensuite les derniers s'en vont, dans une liste dont le bouton prend `others`.
-pub fn arrange(natural: &[f32], shown: usize, room: f32, others: f32, alone: bool) -> Vec<(usize, f32)> {
-    let least: f32 = natural.iter().map(|width| width.min(WIDTH.0)).sum();
-    if natural.len() < 2 || least <= room && !alone {
+/// toujours. Les autres rétrécissent d'abord, jusqu'à `least` ; ensuite les derniers s'en vont, dans une liste dont le bouton prend
+/// `others`.
+pub fn arrange(natural: &[f32], shown: usize, room: f32, others: f32, least: f32) -> Vec<(usize, f32)> {
+    if natural.len() < 2 || needed(natural, least) <= room {
         return fit((0..natural.len()).collect(), natural, room);
     }
     let room = room - others;
-    let count = if alone { 1 } else { (room / WIDTH.0) as usize };
+    let count = (room / WIDTH.0) as usize;
     let mut ranks: Vec<usize> = (0..natural.len()).take(count.max(1)).collect();
     if !ranks.contains(&shown)
         && let Some(last) = ranks.last_mut()
@@ -114,6 +119,11 @@ pub fn arrange(natural: &[f32], shown: usize, room: f32, others: f32, alone: boo
         *last = shown;
     }
     fit(ranks, natural, room)
+}
+
+/// La place que prennent ces onglets, serrés jusqu'à cette largeur.
+pub fn needed(natural: &[f32], least: f32) -> f32 {
+    natural.iter().map(|width| width.min(least)).sum()
 }
 
 /// Donne à chacun sa place, ou la même à tous ceux qui en voudraient plus.
@@ -168,6 +178,11 @@ pub struct Drawn {
 }
 
 impl Drawn {
+    /// Vrai si un mot dit déjà où en est son fichier.
+    pub fn has_word(&self) -> bool {
+        matches!(self.mark, Mark::Word(..))
+    }
+
     /// Met cet onglet en page.
     pub fn new(ui: &Ui, tab: &Tab, is_shown: bool, now: Duration) -> Self {
         let name = tab.name();
@@ -200,6 +215,12 @@ impl Drawn {
 }
 
 impl Strip {
+    /// Vrai si cet objet d'egui est l'un des onglets, ou sa croix.
+    pub fn holds(&self, own: Id) -> bool {
+        let mut all = self.places.iter().map(|(work, _)| id(*work));
+        all.any(|tab| own == tab || own == cross(tab))
+    }
+
     /// À chaque image, avant le plan : les touches de l'onglet qui a le clavier.
     pub fn listen(&mut self, ctx: &Context, tabs: &Tabs) -> Vec<Ask> {
         if self.drag.is_some() && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -318,7 +339,7 @@ impl Strip {
             pos2(place.right() - CROSS / 2.0 - 1.0, place.center().y),
             vec2(22.0, 22.0),
         );
-        let cross = ui.interact(cross_place, response.id.with("fermer"), Sense::CLICK | focusable);
+        let cross = ui.interact(cross_place, cross(response.id), Sense::CLICK | focusable);
         cross.widget_info(|| WidgetInfo::labeled(Role::Button, true, closes));
 
         let is_over = response.hovered() || cross.hovered();
@@ -507,25 +528,25 @@ impl Strip {
     }
 }
 
-/// Le bouton de la liste de ceux qui n'ont pas de place. `is_new` : la liste propose aussi un schéma de plus.
+/// Le bouton de la liste de ceux qui n'ont pas de place.
 pub struct Others<'a> {
     tabs: Vec<&'a Drawn>,
     name: String,
     text: String,
     is_alert: bool,
-    is_new: bool,
+    is_tight: bool,
 }
 
 impl<'a> Others<'a> {
-    /// Pour ces onglets.
-    pub fn new(tabs: Vec<&'a Drawn>, is_new: bool) -> Self {
+    /// Pour ces onglets. `is_tight` : sans sa flèche, dans la plus petite fenêtre.
+    pub fn new(tabs: Vec<&'a Drawn>, is_tight: bool) -> Self {
         let is_alert = tabs.iter().any(|tab| tone(tab).is_some());
         Self {
             name: file_texts::others(tabs.len(), is_alert),
             text: format!("+\u{202f}{}", tabs.len()),
             tabs,
             is_alert,
-            is_new,
+            is_tight,
         }
     }
 
@@ -534,8 +555,12 @@ impl<'a> Others<'a> {
             .shows(&self.text)
             .tight(true)
             .small()
-            .opens_list()
             .tip(OTHERS_NAME);
+        let button = if self.is_tight {
+            button
+        } else {
+            button.opens_list()
+        };
         if self.is_alert {
             button.with(Glyph::Warning)
         } else {
@@ -551,7 +576,7 @@ impl<'a> Others<'a> {
     /// Le pose à cette place, et la liste dessous : ceux qui ont un ennui d'abord.
     pub fn show(self, ui: &mut Ui, see: &See<'_>, place: Rect, asks: &mut Vec<Ask>) {
         let response = cell(ui, place, self.button(), see.palette);
-        list(&response, see, self.tabs, self.is_new, asks);
+        list(&response, see, self.tabs, asks);
     }
 }
 
@@ -571,7 +596,7 @@ fn tone(tab: &Drawn) -> Option<Tone> {
     }
 }
 
-fn list(response: &Response, see: &See<'_>, hidden: Vec<&Drawn>, is_new: bool, asks: &mut Vec<Ask>) {
+fn list(response: &Response, see: &See<'_>, hidden: Vec<&Drawn>, asks: &mut Vec<Ask>) {
     let (palette, tabs, now) = (see.palette, see.tabs, see.now);
     drop_down(response, palette, OTHERS_NAME, |ui| {
         menu_title(ui, palette, OTHERS_NAME, MENU);
@@ -593,16 +618,6 @@ fn list(response: &Response, see: &See<'_>, hidden: Vec<&Drawn>, is_new: bool, a
                 }
             }
         });
-        if is_new {
-            menu_rule(ui, palette, MENU);
-            let name = shortcuts::of(Action::New).map_or("", |line| line.name);
-            let keys = key(Action::New);
-            // Un fichier au-dessus peut porter ce nom : le dessin dit que cette ligne en crée un.
-            let line = Line::new(Role::MenuItem, name, MENU).with(Glyph::Plus).key(&keys);
-            if line.show(ui, palette).clicked() {
-                asks.push(Ask::New);
-            }
-        }
     });
 }
 
@@ -697,7 +712,13 @@ mod tests {
                 let natural = vec![width; count];
                 for room in [173.0, 300.0, 980.0, 1440.0, 3440.0] {
                     for shown in 0..count {
-                        let laid = arrange(&natural, shown, room, 60.0, room < 200.0);
+                        let laid = arrange(
+                            &natural,
+                            shown,
+                            room,
+                            60.0,
+                            if room < 200.0 { CLICKS } else { WIDTH.0 },
+                        );
                         assert!(laid.iter().any(|(rank, _)| *rank == shown));
                         assert!(laid.windows(2).all(|pair| pair[0].0 < pair[1].0));
                         let mut used: f32 = laid.iter().map(|(_, width)| width).sum();
@@ -705,11 +726,14 @@ mod tests {
                             used += 60.0;
                         }
                         assert!(used <= room, "{count} de {width} dans {room} : {used}");
-                        assert!(laid.iter().all(|(_, own)| *own >= width.min(WIDTH.0)));
+                        assert!(laid.iter().all(|(_, own)| *own >= width.min(CLICKS)));
                     }
                 }
             }
         }
-        assert_eq!(arrange(&[100.0, 260.0, 260.0], 0, 500.0, 60.0, false)[1].1, 200.0);
+        assert_eq!(
+            arrange(&[100.0, 260.0, 260.0], 0, 500.0, 60.0, WIDTH.0)[1].1,
+            200.0
+        );
     }
 }

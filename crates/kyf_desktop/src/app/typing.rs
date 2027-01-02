@@ -6,8 +6,9 @@ use crate::drawer::Room;
 use crate::properties::panel::See;
 use crate::properties::{self, Ask, Click, Hands, Then, Typed};
 use crate::rename::{Named, place_on};
+use crate::review::Travel;
 use crate::theme::Palette;
-use eframe::egui::{Context, Event, Key, Ui};
+use eframe::egui::{Context, Event, Key, Order, Ui};
 use kyf_app::details;
 use kyf_app::model::{ObjectId, one_line};
 use kyf_app::plan::Version;
@@ -84,6 +85,38 @@ impl App {
         own.or(self.properties.room())
     }
 
+    /// Un clic dans le tiroir y garde le clavier, même là où rien ne le prend : un fond, un onglet, un titre. Il revient au plan d'un clic sur
+    /// lui, ou quand une touche ou un lien l'y mène.
+    pub(super) fn stay_beside(&mut self, ui: &Ui) {
+        let Some(room) = self.side_room() else {
+            self.is_beside = false;
+            return;
+        };
+        let pressed = ui.input(|input| {
+            let mut events = input.events.iter().rev();
+            events.find_map(|event| match event {
+                Event::PointerButton {
+                    pos, pressed: true, ..
+                } => Some(*pos),
+                _ => None,
+            })
+        });
+        // Un menu ouvert par-dessus n'est pas à lui.
+        let is_in = |at| {
+            room.rect.contains(at)
+                && ui
+                    .ctx()
+                    .layer_id_at(at)
+                    .is_some_and(|own| own.order <= Order::Middle)
+        };
+        if pressed.is_some_and(is_in) {
+            self.is_beside = true;
+            self.canvas.leave_keyboard(ui);
+        } else if self.canvas.has_keyboard(ui) {
+            self.is_beside = false;
+        }
+    }
+
     /// Les touches et le clic qui quittent un champ du tiroir, avant que le plan ne les voie.
     pub(super) fn type_on(&mut self, ui: &Ui) {
         let (is_pressed, is_held) = ui.input(|input| {
@@ -94,6 +127,7 @@ impl App {
             )
         });
         self.gives_up &= is_held;
+        self.properties.take_all(ui.ctx(), self.is_beside);
         let before = self.session().version();
         let Some((typed, field, then)) = self.properties.listen(ui.ctx()) else {
             return;
@@ -142,7 +176,7 @@ impl App {
             moves: self.session().dragged().is_some() || self.tools.frame().is_some(),
             is_busy: self.tools.is_busy(),
             before,
-            room: self.properties.place(ui, whole),
+            room: crate::properties::room(ui, whole),
         };
         self.properties.follow(ui, self.open.session(), &click);
     }
@@ -186,7 +220,7 @@ impl App {
             // La revue l'y amène déjà.
             return;
         }
-        let (all, room) = (ui.max_rect(), self.properties.place(ui, bars));
+        let (all, room) = (ui.max_rect(), crate::properties::room(ui, bars));
         let right = if room.is_below {
             0.0
         } else {
@@ -205,6 +239,14 @@ impl App {
         }
     }
 
+    /// « Centrer sur la vue » : l'équipement va au milieu de ce que laissent les barres et le tiroir. Rien d'autre ne change.
+    fn center_on(&mut self, device: &ObjectId, bars: &Bars) {
+        let session = self.open.session();
+        let (from, to) = (session.view(), session.view_around(device, bars.insets()));
+        let pair = self.open.shown().zip(to);
+        self.travel = pair.and_then(|(work, to)| Travel::new(work, from, to));
+    }
+
     /// Ferme le tiroir et rend le clavier à l'équipement. `rings` : son cadre se montre.
     pub(super) fn close_properties(&mut self, ui: &Ui, rings: bool) {
         self.keep_field(ui.ctx());
@@ -218,7 +260,7 @@ impl App {
         let first = session.selection().first().cloned();
         if let Some(id) = first {
             session.hold(&id);
-            self.canvas.take_keyboard(ui, &id);
+            self.take_keyboard(ui, &id);
             self.canvas.comes_back(rings);
         }
     }
@@ -244,6 +286,7 @@ impl App {
             match ask {
                 Ask::Close { by_key } => self.close_properties(ui, by_key),
                 Ask::Do(action) => self.act(action, bars, ui),
+                Ask::Center(device) => self.center_on(&device, bars),
                 Ask::Lock(locked) => self.set(DeviceSetting::Locked(locked), ui.ctx()),
                 Ask::Size(size) => self.set(DeviceSetting::Size(size), ui.ctx()),
                 // Les ports choisis : on vient de le demander, comme avec Entrée.
@@ -260,10 +303,12 @@ impl App {
                 Ask::Erase => self.erase(ui.ctx()),
                 Ask::Deed(deed) => self.do_deed(ui, deed, bars),
                 Ask::Vlans => self.open_vlans(ui),
-                Ask::Addressing => self.open_addressing(ui),
+                Ask::Addressing => self.open_addressing_here(ui),
                 Ask::Give(device, port, offer) => self.give_address(&device, port, &offer, ui.ctx()),
                 Ask::Relate(command) => self.relate(&command, ui.ctx()),
+                Ask::Grant(command, said) => self.grant_vlan(&command, said, ui.ctx()),
                 Ask::Choose { relation, by_key } => self.choose_relation(ui, relation, by_key, bars),
+                Ask::Cable { cable, by_key } => self.choose_cable(ui, cable, by_key, bars),
                 Ask::Review { by_key } => self.back_to_review(ui, by_key),
                 Ask::Go(id) => {
                     self.keep_field(ui.ctx());
@@ -318,6 +363,21 @@ impl App {
             let name = name(self.session(), device, &port).unwrap_or_default();
             self.properties.tell(work, details::port_added(&name));
             self.properties.welcome(port);
+        }
+    }
+
+    /// Donne un VLAN à des ports depuis l'onglet Réseau. Refusé, le formulaire garde ce qui y est écrit.
+    fn grant_vlan(&mut self, command: &Command, said: String, ctx: &Context) {
+        self.keep_field(ctx);
+        let Some(work) = self.open.shown() else { return };
+        match self.session_mut().play(command) {
+            Ok(report) => {
+                self.properties.fold_grant();
+                if report.is_some() {
+                    self.properties.tell(work, said);
+                }
+            }
+            Err(refused) => self.refuse(&refused, ctx),
         }
     }
 
@@ -400,7 +460,9 @@ impl App {
                     }
                 }
                 let device = self.session().document().device(&typed.device);
-                let renamed = device.filter(|_| report.is_some() && typed.field == details::Field::Name);
+                let renamed = device.filter(|_| {
+                    report.is_some() && matches!(typed.field, details::Field::Name | details::Field::Title)
+                });
                 if let Some(device) = renamed {
                     let notice = texts::renamed(&device.name);
                     self.properties.tell(typed.work, notice.text);
@@ -426,9 +488,13 @@ impl App {
 
     /// Le port dont ce champ écrit une valeur.
     fn port_of(&self, typed: &Typed) -> Option<details::PortDetails> {
-        use details::Field::{PortName, PortSpeed, PortTagged, PortUntagged, PortVoice};
-        let (PortName(port) | PortSpeed(port) | PortUntagged(port) | PortTagged(port) | PortVoice(port)) =
-            &typed.field
+        use details::Field::{PortDescription, PortName, PortSpeed, PortTagged, PortUntagged, PortVoice};
+        let (PortName(port)
+        | PortSpeed(port)
+        | PortDescription(port)
+        | PortUntagged(port)
+        | PortTagged(port)
+        | PortVoice(port)) = &typed.field
         else {
             return None;
         };
@@ -469,7 +535,9 @@ impl App {
             let document = self.session().document();
             let own = || details::device(document, &typed.device);
             let value = match &typed.field {
-                details::Field::Name => document.device(&typed.device).map(|device| device.name.clone()),
+                details::Field::Name | details::Field::Title => {
+                    document.device(&typed.device).map(|device| device.name.clone())
+                }
                 details::Field::PortAddress(port) => own().and_then(|own| {
                     let one = own.port_addresses.iter().find(|one| one.port == port)?;
                     Some(one_line(one.address))
@@ -485,6 +553,7 @@ impl App {
                     .map(|own| one_line(&own.name)),
                 details::Field::PortName(_) => self.port_of(&typed).map(|port| port.name),
                 details::Field::PortSpeed(_) => self.port_of(&typed).map(|port| port.speed),
+                details::Field::PortDescription(_) => self.port_of(&typed).map(|port| port.description),
                 details::Field::PortUntagged(_) => self.port_of(&typed).map(|port| port.untagged),
                 details::Field::PortVoice(_) => self.port_of(&typed).map(|port| port.voice),
                 details::Field::PortTagged(_) => self.port_of(&typed).map(|port| port.tagged),

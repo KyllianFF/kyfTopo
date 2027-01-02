@@ -197,6 +197,12 @@ fn table(fields: &[&str]) {
                     continue;
                 }
                 window.state_mut().session_mut().select(None);
+                // Tab a pu mener du tiroir au pied, où Entrée presserait un bouton : on repart du plan.
+                window.ctx.memory_mut(|memory| {
+                    if let Some(own) = memory.focused() {
+                        memory.surrender_focus(own);
+                    }
+                });
                 settle(&mut window);
                 into(&mut window, field);
                 letters(&mut window, blank);

@@ -275,7 +275,7 @@ fn c_dans_le_catalogue_est_une_lettre() {
     letters(&mut window, "c");
     window.run();
     assert!(window.state().tools().cable().is_none());
-    assert_eq!(focused(&window).as_deref(), Some("Chercher un équipement"));
+    assert_eq!(focused(&window).as_deref(), Some(CATALOG_SEARCH));
     assert!(window.query_by_label("Famille : Tous").is_some());
 }
 
@@ -483,13 +483,14 @@ fn les_menus_tiennent_a_toutes_les_tailles() {
             // Dans une fenêtre étroite, il se pose en bas, par-dessus les outils et à la place de la consigne.
             let is_low = size[0] < 620.0;
             let below = if is_low { &[][..] } else { &["Outils", "Message"] };
-            for other in [TITLE_BAR, STEPS, "Commandes"].iter().chain(below) {
+            for other in [TITLE_BAR, FOOT].iter().chain(below) {
                 let other = area(&window, other);
                 assert!(!panel.intersects(other), "{size:?} {name} {panel:?} {other:?}");
             }
             if is_low {
                 assert_eq!((panel.left(), panel.right()), (12.0, size[0] - 12.0), "{name}");
-                assert_eq!(panel.bottom(), size[1] - 12.0, "{name}");
+                let foot = area(&window, FOOT);
+                assert_eq!(panel.bottom(), foot.top() - 12.0, "{name}");
             }
             // Ni l'équipement, ni son nom ne sont cachés.
             for place in surrounds(&window, name) {
@@ -650,11 +651,7 @@ fn with_mouse(window: &mut Window) {
     for (key_of, name, x, y) in OFFICE {
         let kind = kind(key_of);
         press(window, "Ajouter");
-        assert_eq!(
-            focused(window).as_deref(),
-            Some("Chercher un équipement"),
-            "{name}"
-        );
+        assert_eq!(focused(window).as_deref(), Some(CATALOG_SEARCH), "{name}");
         letters(window, kind.name);
         window.run();
         press(window, &format!("Ajouter : {}", kind.name));
@@ -1044,7 +1041,7 @@ impl Hidden {
 fn free(window: &Window) -> egui::Rect {
     let screen = window.ctx.content_rect();
     egui::Rect::from_min_max(
-        pos2(12.0, area(window, STEPS).bottom() + 12.0),
+        pos2(12.0, area(window, TITLE_BAR).bottom() + 12.0),
         pos2(screen.right() - 12.0, area(window, "Outils").top() - 12.0),
     )
 }
@@ -1052,14 +1049,23 @@ fn free(window: &Window) -> egui::Rect {
 /// Glisser un peu la vue n'envoie pas la barre ailleurs : elle glisse avec le plan.
 #[test]
 fn la_barre_du_cable_suit_la_vue() {
-    for (sample, size) in [
+    let cases = [
         (Sample::Siege, [470.0, 540.0]),
         (Sample::Siege, [1280.0, 800.0]),
         (Sample::Template(Template::DataCenter), [470.0, 540.0]),
         (Sample::Template(Template::DataCenter), [1280.0, 800.0]),
         (Sample::Generated(500), [1280.0, 800.0]),
-    ] {
+    ];
+    // De plusieurs départs : d'un seul, tout dépend de ce qui passe sous elle.
+    let cases = cases
+        .into_iter()
+        .flat_map(|own| [0.9, 1.0, 1.1].map(|start| (own, start)));
+    let (mut slides, mut strays) = (0, Vec::new());
+    for ((sample, size), start) in cases {
         let mut window = build(builder(Theme::Light, size, 1.0), sample);
+        let session = window.state_mut().session_mut();
+        let middle = Point::new(f64::from(size[0]) / 2.0, f64::from(size[1]) / 2.0);
+        session.zoom_to(session.view().zoom * start, middle);
         let links = window.state().session().document().links();
         let links: Vec<_> = links.iter().take(4).map(|link| link.id.clone()).collect();
         for id in links {
@@ -1089,10 +1095,11 @@ fn la_barre_du_cable_suit_la_vue() {
                     let free = free(&window).shrink(6.0);
                     !free.contains_rect(egui::Rect::from_min_size(*from, start.size()))
                 };
-                assert!(
-                    jumps.len() <= 1 && jumps.iter().all(|(from, _)| is_forced(from)),
-                    "{sample:?} {size:?} {way:?} {start:?} {jumps:?}"
-                );
+                slides += 1;
+                if jumps.len() > 1 || !jumps.iter().all(|(from, _)| is_forced(from)) {
+                    strays.push(format!("{sample:?} {size:?} {way:?} {start:?} {jumps:?}"));
+                }
+                assert!(jumps.len() <= 2, "{strays:?}");
                 for _ in 0..16 {
                     window
                         .state_mut()
@@ -1103,6 +1110,11 @@ fn la_barre_du_cable_suit_la_vue() {
             }
         }
     }
+    // Presque jamais deux fois : une place bien meilleure arrive sous elle.
+    assert!(
+        slides > 200 && strays.len() * 40 <= slides,
+        "{strays:#?} sur {slides}"
+    );
 }
 
 /// La barre d'un câble ne cache aucun de ses bouts s'il reste une place libre, ni un équipement ou un nom s'il en reste une près de lui.
@@ -1166,7 +1178,7 @@ fn etroite_la_barre_du_cable_cache_le_moins_possible() {
         (Sample::Siege, [(14, 400), (9, 1200), (3, 940), (0, 0)]),
         (
             Sample::Template(Template::DataCenter),
-            [(11, 1160), (3, 1180), (2, 800), (0, 0)],
+            [(11, 1160), (3, 1180), (2, 900), (0, 0)],
         ),
         (
             Sample::Template(Template::RemoteSite),

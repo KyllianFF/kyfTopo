@@ -1,7 +1,7 @@
 //! L'onglet « Ports » : la liste, le port déplié, ce qui s'y tape, et la déclaration d'un VLAN.
 
 use crate::{device, document, id, link, play, port, vlans};
-use kyf_app::details::{self, Field, PortLine, port_details, port_list};
+use kyf_app::details::{self, Field, PortLine, Shown, port_details, port_list};
 use kyf_app::session::{Refused, Session};
 use kyf_edit::{Command, PortSetting, VlanSetting};
 use kyf_model::{
@@ -78,7 +78,7 @@ fn la_liste_dit_le_nom_le_lien_l_etat_le_mode_les_vlan_et_le_debit() {
             ("w", "Wi-Fi", "", "", ""),
         ]
     );
-    assert_eq!(list.summary, "1 libre · 3 trunks");
+    assert_eq!(list.summary, "1 libre · 3 trunks · 1 désactivé");
     let spoken: Vec<String> = list.lines.iter().map(PortLine::spoken).collect();
     assert_eq!(
         spoken[0],
@@ -88,6 +88,24 @@ fn la_liste_dit_le_nom_le_lien_l_etat_le_mode_les_vlan_et_le_debit() {
     assert_eq!(spoken[4], "Port 1/10, libre, 1G");
 
     assert_eq!(port_list(&core(), &id("parti")), details::PortList::default());
+}
+
+/// Un port qui a le nom de son équipement ne se répète pas : « Internet », et non « Internet · Internet ».
+#[test]
+fn un_port_du_meme_nom_que_son_equipement_se_dit_une_fois() {
+    let devices = vec![
+        device("core", vec![port("1/1", 0, None), port("1/2", 0, None)]),
+        device("Internet", vec![port("Internet", 0, None), port("wan", 0, None)]),
+    ];
+    let links = vec![
+        link("l1", ("core", "1/1"), ("Internet", "Internet")),
+        link("l2", ("core", "1/2"), ("Internet", "wan")),
+    ];
+    let list = lines(&document(devices, links, Vec::new()));
+    let said = list.iter().map(|line| (line.link().0, &*line.towards[0].port));
+    let wanted = [("Internet", ""), ("Internet · wan", "wan")];
+    assert!(said.eq(wanted), "{list:?}");
+    assert_eq!(list[0].spoken(), "Port 1/1, relié à Internet");
 }
 
 #[test]
@@ -110,6 +128,83 @@ fn le_filtre_cherche_les_noms_les_liens_les_etats_et_les_vlan() {
     assert_eq!(found("10").join(" "), "1/1 1/2 1/10");
     assert_eq!(found("VLAN 10").join(" "), "1/1 1/2");
     assert_eq!(found(" ").len(), 6);
+}
+
+/// Un VLAN seul : en accès, sans étiquette, dans une liste ou une plage, en voix, ou par l'agrégat. La liste d'un accès ne compte pas.
+#[test]
+fn un_vlan_se_cherche_dans_tout_ce_qu_un_port_porte() {
+    let mut document = core();
+    let on = |document: &Document, number: u16| {
+        let vlan = VlanId::new(number).unwrap();
+        let own = lines(document).into_iter().filter(|line| line.carries(vlan));
+        own.map(|line| line.name).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(on(&document, 10), "1/1 1/2");
+    assert_eq!(on(&document, 99), "1/1");
+    assert_eq!(on(&document, 35), "1/1");
+    assert_eq!(on(&document, 41), "");
+    assert_eq!(on(&document, 7), "", "la liste d'un accès");
+    assert_eq!(
+        (on(&document, 50), on(&document, 5)),
+        ("1/3 1/4".to_owned(), String::new())
+    );
+    let note = |document: &Document, number: u16| {
+        port_list(document, &id("core")).silent_note(VlanId::new(number).unwrap())
+    };
+    assert_eq!(note(&document, 35), None);
+
+    let mut devices = document.devices().to_vec();
+    let all = &mut devices[0].interfaces;
+    all[2].vlans.as_mut().unwrap().voice = VlanId::new(35);
+    for rank in [0, 4] {
+        all[rank].vlans = vlans(TRUNK, Some(99), None);
+    }
+    document = Document::new("", devices, Vec::new()).unwrap();
+    assert_eq!(on(&document, 35), "1/1 1/2");
+    let said = note(&document, 35).unwrap();
+    assert_eq!(
+        said,
+        "2 trunks n'ont pas de liste de VLAN : rien ne dit s'ils le portent."
+    );
+    assert_eq!(note(&document, 99), None, "ils le portent, sans étiquette");
+
+    // Un port hybride sans liste ne dit rien non plus.
+    let mut devices = document.devices().to_vec();
+    devices[0].interfaces[4].vlans = vlans(PortMode::Hybrid, Some(99), None);
+    document = Document::new("", devices.clone(), Vec::new()).unwrap();
+    assert_eq!(
+        note(&document, 35).unwrap(),
+        "1 trunk et 1 port hybride n'ont pas de liste de VLAN : rien ne dit s'ils le portent."
+    );
+    devices[0].interfaces[0].vlans = None;
+    document = Document::new("", devices, Vec::new()).unwrap();
+    assert_eq!(
+        note(&document, 35).unwrap(),
+        "1 port hybride n'a pas de liste de VLAN : rien ne dit s'il le porte."
+    );
+    assert_eq!(note(&document, 99), None);
+}
+
+/// Reliés, Libres : un port d'agrégat, coupé ou en Wi-Fi n'est ni l'un ni l'autre. Le texte s'y ajoute.
+#[test]
+fn les_ports_montres_se_choisissent() {
+    let mut document = core();
+    let names = |document: &Document, shown: Shown, text: &str| {
+        let all = lines(document).into_iter();
+        let own = all.filter(|line| shown.takes(line) && line.matches(text));
+        own.map(|line| line.name).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(names(&document, Shown::All, ""), "1/1 1/2 1/3 1/4 1/10 w");
+    assert_eq!(names(&document, Shown::Wired, ""), "1/1 1/2");
+    assert_eq!(names(&document, Shown::Wired, "fw"), "1/1");
+    assert_eq!(names(&document, Shown::Free, ""), "1/10");
+    let mut devices = document.devices().to_vec();
+    devices[0].interfaces[0].disabled = true;
+    document = Document::new("", devices, Vec::new()).unwrap();
+    assert!(!names(&document, Shown::Free, "").contains("1/10"));
+    assert_eq!(Shown::Free.nothing(false), "Aucun port libre.");
+    assert_eq!(Shown::Wired.nothing(false), "Aucun port relié.");
+    assert_eq!(Shown::Wired.nothing(true), "Aucun port ne correspond.");
 }
 
 #[test]
@@ -191,6 +286,11 @@ fn chaque_champ_d_un_port_ecrit_un_pas() {
     assert_eq!(
         own(&write(&Field::PortSpeed(free.clone()), "40 000"), "1/10").speed,
         "40000"
+    );
+    let text = "Vers la baie B, prise 12";
+    assert_eq!(
+        own(&write(&Field::PortDescription(free.clone()), text), "1/10").description,
+        text
     );
     let access = own(&write(&Field::PortUntagged(free.clone()), "20"), "1/10");
     assert_eq!((access.mode, &*access.untagged), (Some(ACCESS), "20"));

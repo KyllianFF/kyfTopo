@@ -4,6 +4,7 @@ use super::App;
 use crate::bar::Bars;
 use crate::review::{Ask, Review, Travel};
 use crate::theme::Palette;
+use crate::title::Enter;
 use eframe::egui::{Rect, Ui, vec2};
 use kyf_app::model::Document;
 use kyf_app::review::ignored;
@@ -38,13 +39,11 @@ impl App {
         self.review.open(!by_mouse);
     }
 
-    /// La ferme. `by_key` : le clavier revient au bouton qui l'ouvre, ou à « ··· » s'il n'a pas la place.
-    pub(super) fn close_review(&mut self, ui: &Ui, by_key: bool, bars: &Bars) {
+    /// La ferme. `by_key` : le clavier revient au bouton qui l'ouvre, ou au menu de kyfTopo s'il n'a pas la place.
+    pub(super) fn close_review(&mut self, ui: &Ui, by_key: bool) {
         self.review.close();
-        if by_key && bars.is_tight() {
-            self.files.title_bar.enters_more = true;
-        } else {
-            self.leaves_review = by_key;
+        if by_key {
+            self.files.title_bar.enters = Some(Enter::Review);
         }
         ui.ctx().request_repaint();
     }
@@ -140,7 +139,7 @@ impl App {
     fn do_review(&mut self, ui: &Ui, ask: Ask, bars: &Bars) {
         ui.ctx().request_repaint();
         let rank = match ask {
-            Ask::Close { by_key } => return self.close_review(ui, by_key, bars),
+            Ask::Close { by_key } => return self.close_review(ui, by_key),
             Ask::Properties if self.open.session().selection().is_empty() => return,
             Ask::Properties => {
                 self.review.leave();
@@ -160,6 +159,7 @@ impl App {
             self.turn_page(page, ui.ctx());
         }
         let session = self.open.session_mut();
+        session.uncover(links.iter().chain(&devices));
         // Les bouts d'un câble se montrent avec lui, sans être choisis : Suppr les supprimerait aussi.
         let chosen = if links.is_empty() { &devices } else { &links };
         session.select_only(chosen.iter().cloned());

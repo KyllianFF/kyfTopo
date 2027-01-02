@@ -2,9 +2,10 @@
 //! numéro en double ou une garantie finie se disent, et s'écrivent quand même.
 
 use super::{also_on, quoted};
+use crate::addresses::read;
 use crate::texts::count;
 use kyf_edit::DeviceText;
-use kyf_model::{Criticality, Device, Document, ObjectId, Status, fold};
+use kyf_model::{Criticality, Device, Document, ObjectId, Status, fold, one_line};
 use std::collections::{HashMap, HashSet};
 
 /// Le choix du statut.
@@ -27,6 +28,8 @@ pub const CRITICALITIES: [(Option<Criticality>, &str); 4] = [
 ];
 /// Le titre des champs qui disent où il est.
 pub const PLACE: &str = "Emplacement";
+/// Le titre de ceux qui disent ce qu'il est.
+pub const HARDWARE: &str = "Matériel";
 /// À la place d'une valeur, quand ceux que l'on règle ensemble n'ont pas la même.
 pub const DIFFERENT: &str = "Différents";
 /// À la place d'un champ vide, en lecture seule.
@@ -82,19 +85,37 @@ pub(super) fn label(text: DeviceText) -> &'static str {
         DeviceText::Rack => "Baie",
         DeviceText::RackUnit => "Place dans la baie",
         DeviceText::Warranty => "Fin de garantie",
+        DeviceText::Gateway => "Passerelle par défaut",
+        DeviceText::Dns => "Serveurs DNS",
+        DeviceText::Notes => "Notes techniques",
     }
 }
 
 /// Ce qui se lit dans un champ vide. `changes` : il peut s'écrire.
 pub fn hint(text: DeviceText, changes: bool) -> &'static str {
     match text {
-        DeviceText::Description => "Aucune",
+        DeviceText::Description | DeviceText::Notes => "Aucune",
+        DeviceText::Gateway if !changes => "Aucune",
+        DeviceText::Dns if !changes => "Aucun",
         _ if !changes => EMPTY,
         DeviceText::Vendor => "Exemple : Cisco",
         DeviceText::RackUnit => "Exemple : U12",
         DeviceText::Warranty => "jj/mm/aaaa",
+        DeviceText::Gateway => "Exemple : 10.0.99.1",
+        DeviceText::Dns => "Exemple : 10.0.20.10, 10.0.20.11",
         _ => "",
     }
+}
+
+/// Ce qui se lit dans la passerelle vide de cet équipement : jamais sa propre adresse en exemple.
+pub fn gateway_hint(device: &Device, changes: bool) -> &'static str {
+    let usual = hint(DeviceText::Gateway, changes);
+    let own = device
+        .address
+        .as_deref()
+        .and_then(|text| read(&one_line(text)).ok());
+    let is_own = own.is_some_and(|own| usual.ends_with(&format!(" {}", own.address)));
+    if is_own { "Exemple : 10.0.99.254" } else { usual }
 }
 
 /// Un texte d'un équipement tel qu'il se montre. Le fichier garde le sien.

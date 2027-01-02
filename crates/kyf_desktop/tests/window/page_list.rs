@@ -12,7 +12,7 @@ const LIST: &str = "Pages";
 const MENU: &str = "Actions de la page";
 
 /// Le siège en quatre pages : le cœur, puis la salle et les deux étages. On regarde la première.
-fn four(builder: HarnessBuilder<App>) -> Window {
+pub(crate) fn four(builder: HarnessBuilder<App>) -> Window {
     let mut window = build(builder, Sample::Siege);
     let parts: [(&str, &[&str]); 3] = [
         ("Salle serveurs", &["SW-Serveurs", "SRV-Web", "SRV-Fichiers"]),
@@ -57,14 +57,26 @@ fn page(window: &Window) -> usize {
     window.state().session().page()
 }
 
-/// Le bouton des pages.
+/// Les onglets des pages, dans le pied : ce qu'ils disent, si c'est la page que l'on regarde, et leur place.
+pub(crate) fn page_tabs(window: &Window) -> Vec<(String, bool, egui::Rect)> {
+    let foot = area(window, FOOT);
+    let all = window.query_all_by_role(Role::Tab);
+    let all = all.filter(|node| foot.contains_rect(node.rect()));
+    all.map(|node| {
+        let own = node.accesskit_node();
+        (
+            own.label().unwrap_or_default(),
+            own.is_selected() == Some(true),
+            node.rect(),
+        )
+    })
+    .collect()
+}
+
+/// L'onglet de la page que l'on regarde : il ouvre la liste.
 fn pages_button(window: &Window) -> egui::Rect {
-    let mut all = window.query_all_by_role(Role::Button);
-    let own = all.find(|node| {
-        let label = node.accesskit_node().label().unwrap_or_default();
-        label.starts_with("Page ") && label.ends_with(", liste")
-    });
-    own.unwrap().rect()
+    let mut all = page_tabs(window).into_iter();
+    all.find(|(_, is_here, _)| *is_here).unwrap().2
 }
 
 pub(crate) fn open_list(window: &mut Window) {
@@ -218,44 +230,60 @@ fn la_liste_se_suit_au_clavier() {
     );
     with(&mut window, Modifiers::ALT, Key::ArrowDown);
     assert_eq!(pages(&window)[2], "Étage 1");
-    // En bas, « Nouvelle page » ; puis on remonte.
+    // « Nouvelle page » a son bouton dans le pied : la dernière ligne est une page.
     key(&mut window, Key::End);
     key(&mut window, Key::ArrowDown);
-    assert_eq!(focused(&window).as_deref(), Some("Nouvelle page"));
-    key(&mut window, Key::ArrowUp);
-    assert!(focused(&window).unwrap().starts_with("Étage 2"));
+    assert!(focused(&window).unwrap().starts_with("Étage 2, 3"));
     // Les flèches n'ont rien déplacé sur le plan, et rien n'est parti.
     assert_eq!(page(&window), 0);
     key(&mut window, Key::Enter);
     assert_eq!(page(&window), 3);
     assert!(!is_shown(&window, LIST));
-    assert!(focused(&window).unwrap().starts_with("Page Étage 2, 4 sur 4"));
+    assert_eq!(focused(&window).as_deref(), Some("Étage 2, page 4 sur 4"));
     key(&mut window, Key::Enter);
     assert!(is_shown(&window, LIST), "Entrée la rouvre");
     key(&mut window, Key::Escape);
     assert!(!is_shown(&window, LIST));
-    assert!(focused(&window).unwrap().starts_with("Page Étage 2"));
+    assert_eq!(focused(&window).as_deref(), Some("Étage 2, page 4 sur 4"));
+    // Le pied n'a pas la place de son bouton : « Nouvelle page » est en bas de la liste, et l'on en remonte.
+    let mut window = four(light([470.0, 540.0]));
+    open_list(&mut window);
+    key(&mut window, Key::End);
+    key(&mut window, Key::ArrowDown);
+    assert_eq!(focused(&window).as_deref(), Some("Nouvelle page"));
+    key(&mut window, Key::ArrowUp);
+    assert!(focused(&window).unwrap().starts_with("Étage 2"));
 }
 
 #[test]
 fn une_page_neuve_se_nomme_aussitot_en_deux_pas() {
-    let mut window = four(light([1280.0, 800.0]));
-    with(&mut window, Modifiers::COMMAND, Key::PageDown);
-    open_list(&mut window);
-    pick(&mut window, "Nouvelle page");
-    assert_eq!(page(&window), 2, "juste après celle que l'on regarde");
-    assert_eq!(pages(&window)[2], "Page 5");
-    assert_eq!(focused(&window).as_deref(), Some("Nom de la page"));
-    typed(&window, "Accueil");
-    window.run();
-    key(&mut window, Key::Enter);
-    assert_eq!(pages(&window)[2], "Accueil");
-    assert!(is_shown(&window, LIST) && focused(&window).unwrap().starts_with("Accueil"));
-    key(&mut window, Key::Escape);
-    with(&mut window, Modifiers::COMMAND, Key::Z);
-    assert_eq!(pages(&window)[2], "Page 5");
-    with(&mut window, Modifiers::COMMAND, Key::Z);
-    assert_eq!(pages(&window).len(), 4);
+    for size in SIZES {
+        let mut window = four(light(size));
+        with(&mut window, Modifiers::COMMAND, Key::PageDown);
+        // Par le bouton du pied, ou par la liste s'il n'y est pas.
+        if window.query_by_label("Nouvelle page").is_none() {
+            open_list(&mut window);
+            pick(&mut window, "Nouvelle page");
+        } else {
+            let place = window.get_by_label("Nouvelle page").rect();
+            assert!(area(&window, FOOT).contains_rect(place), "{size:?}");
+            click(&mut window, place.center(), Modifiers::NONE);
+            window.run();
+        }
+        assert_eq!(page(&window), 2, "juste après celle que l'on regarde");
+        assert_eq!(pages(&window)[2], "Page 5");
+        assert_eq!(focused(&window).as_deref(), Some("Nom de la page"), "{size:?}");
+        typed(&window, "Accueil");
+        window.run();
+        key(&mut window, Key::Enter);
+        assert_eq!(pages(&window)[2], "Accueil");
+        assert!(is_shown(&window, LIST) && focused(&window).unwrap().starts_with("Accueil"));
+        key(&mut window, Key::Escape);
+        with(&mut window, Modifiers::COMMAND, Key::Z);
+        assert_eq!(pages(&window)[2], "Page 5");
+        with(&mut window, Modifiers::COMMAND, Key::Z);
+        assert_eq!(pages(&window).len(), 4);
+    }
 }
 
 #[test]
@@ -426,9 +454,20 @@ fn beaucoup_de_pages_se_cherchent() {
 
 #[test]
 fn a_deux_cents_pages_plus_aucune_ne_s_ajoute() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = many(light(size), 200);
+        open_list(&mut window);
+        // Dans la liste, où sa raison s'écrit, ou dans le pied.
+        let mut all = window.query_all_by(|node| {
+            node.label()
+                .is_some_and(|label| label.starts_with("Nouvelle page"))
+        });
+        let own = all.next().unwrap();
+        assert!(own.accesskit_node().is_disabled(), "{size:?}");
+        assert!(all.next().is_none(), "{size:?} : à un seul endroit");
+    }
     let mut window = many(light([1280.0, 800.0]), 200);
     open_list(&mut window);
-    assert_eq!(line(&window, "Nouvelle page").map(|(on, _)| on), Some(false));
     with(&mut window, Modifiers::SHIFT, Key::F10);
     assert_eq!(line(&window, "Dupliquer").map(|(on, _)| on), Some(false));
 }
@@ -440,7 +479,7 @@ fn en_lecture_seule_on_change_de_page_et_rien_d_autre() {
     settle(&mut window);
     let before = window.state().session().document().clone();
     open_list(&mut window);
-    assert!(line(&window, "Nouvelle page").is_none());
+    assert!(window.query_by_label("Nouvelle page").is_none());
     assert!(
         window
             .query_by_label("Lecture seule : rien ne se change ici.")
@@ -498,10 +537,7 @@ fn a_toutes_les_tailles_la_liste_et_son_menu_tiennent() {
         let button = pages_button(&window);
         let whole = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
         assert!(whole.contains_rect(button), "{size:?} {button:?}");
-        if is_shown(&window, "Commandes") {
-            let right = area(&window, "Commandes");
-            assert!(area(&window, "Étapes et page").right() < right.left(), "{size:?}");
-        }
+        assert!(area(&window, FOOT).contains_rect(button), "{size:?}");
         open_list(&mut window);
         with(&mut window, Modifiers::SHIFT, Key::F10);
         for name in [LIST, MENU] {
@@ -509,17 +545,15 @@ fn a_toutes_les_tailles_la_liste_et_son_menu_tiennent() {
             assert!(whole.contains_rect(place), "{size:?} {name} {place:?}");
         }
     }
-    // Entre les deux, le nom raccourcit, et les commandes restent.
-    let widths: Vec<(bool, f32)> = (0..30)
-        .map(|step| {
-            let window = many(light([620.0 + 10.0 * step as f32, 700.0]), 14);
-            (is_shown(&window, "Commandes"), pages_button(&window).width())
-        })
-        .collect();
-    let (shown, hidden): (Vec<_>, Vec<_>) = widths.iter().partition(|(shown, _)| *shown);
-    let least = shown.iter().map(|(_, width)| *width).fold(f32::MAX, f32::min);
-    let most = hidden.iter().map(|(_, width)| *width).fold(0.0, f32::max);
-    assert!(most == 0.0 || least < most - 60.0, "{widths:?}");
+    // Entre les deux, l'onglet de la page reste assez large pour se lire, avec son rang.
+    for step in 0..46 {
+        let window = many(light([470.0 + 10.0 * step as f32, 700.0]), 14);
+        let width = pages_button(&window).width();
+        assert!(width >= 120.0, "{step} : {width}");
+        let mut shapes = window.output().shapes.iter();
+        let has_rank = |own: &egui::epaint::ClippedShape| matches!(&own.shape, Shape::Text(text) if text.galley.text() == "13/14");
+        assert!(shapes.any(has_rank), "{step}");
+    }
 }
 
 #[test]
@@ -537,6 +571,8 @@ fn montrer_aussi_ailleurs_laisse_sur_la_page() {
             Some(false),
             "cette page"
         );
+        // Dans une petite fenêtre, elle est là où l'on vient de cliquer : plus tôt, ce serait le second clic d'un double.
+        window.run_steps(32);
         pick(&mut window, "Étage 1");
         assert_eq!(page(&window), 0, "{size:?}");
         let said = message(&window);
@@ -623,7 +659,7 @@ fn a_470_un_choix_ferme_toujours_le_menu() {
 /// Suppr ne retire que la page de la ligne qui a le clavier, et que l'on voit.
 #[test]
 fn suppr_ne_retire_que_la_page_de_sa_ligne() {
-    let mut window = four(light([1280.0, 800.0]));
+    let mut window = four(light([470.0, 540.0]));
     open_list(&mut window);
     for _ in 0..4 {
         key(&mut window, Key::ArrowDown);
@@ -926,7 +962,11 @@ fn au_hasard_la_liste_suit_le_schema() {
                     let (held, pressed) = KEYS[what];
                     window.key_press_modifiers(held, pressed);
                 }
-                16 if !is_shown(&window, LIST) => open_list(&mut window),
+                16 if !is_shown(&window, LIST) => {
+                    // Le menu d'un onglet est parfois ouvert : ce clic ne fait alors que le fermer.
+                    let place = pages_button(&window).center();
+                    click(&mut window, place, Modifiers::NONE);
+                }
                 17 => typed(&window, "a"),
                 _ => {
                     let place = area(&window, LIST);

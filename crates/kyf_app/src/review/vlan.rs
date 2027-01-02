@@ -453,6 +453,14 @@ impl Set {
         (2..=1_001).all(|vlan| self.holds(vlan))
     }
 
+    /// Vrai si aucun numéro n'y manque, avec ceux que ce port porte hors de sa liste. `2-1001` est « tous » pour un vieux switch, et n'a
+    /// pourtant pas le VLAN 1500.
+    pub(crate) fn is_whole_with(&self, vlans: &PortVlans) -> bool {
+        let apart = [vlans.untagged, voice(vlans)];
+        let mut all = (1..=VlanId::MAX).filter_map(VlanId::new);
+        all.all(|vlan| self.has(vlan) || apart.contains(&Some(vlan)))
+    }
+
     /// Ses numéros, dans l'ordre.
     pub(crate) fn numbers(&self) -> impl Iterator<Item = u16> {
         (1..=VlanId::MAX).filter(|vlan| self.holds(*vlan))

@@ -1,15 +1,19 @@
-//! La recherche d'un équipement, par son nom ou son adresse. Elle s'ouvre sous la loupe de la barre de titre.
+//! La recherche d'un équipement, par son nom ou son adresse. Son champ est dans l'en-tête, et ses résultats dessous ; quand la place
+//! manque, tout s'ouvre sous une loupe.
 
-use crate::bar::{EDGE, menu_frame};
+use crate::bar::{EDGE, key, menu_frame};
 use crate::strip;
-use crate::theme::Palette;
+use crate::theme::{Palette, SMALL, regular};
+use crate::title::Finder;
 use crate::widgets::{Button, Field, Glyph, HEIGHT, Line, MOST_SEARCHED, announce, bound, enter_field};
 use eframe::egui::{
-    self, Id, Key, Modifiers, Rect, RichText, Sense, Ui, UiBuilder, accesskit::Role, pos2, vec2,
+    self, Align2, Id, Key, Modifiers, Rect, RichText, Sense, Ui, UiBuilder, accesskit::Role, pos2, vec2,
 };
+use kyf_app::bar_texts;
 use kyf_app::model::ObjectId;
 use kyf_app::plan::Version;
 use kyf_app::session::Session;
+use kyf_app::shortcuts::Action;
 use kyf_app::{area_texts, note_texts};
 
 /// Résultats montrés.
@@ -20,12 +24,16 @@ const AREAS: usize = 3;
 const NOBODY: &str = "Aucun équipement trouvé";
 /// Ce que le champ demande.
 pub const NAME: &str = "Chercher un équipement";
-/// Largeur du champ et des résultats, au plus.
+/// Largeur du panneau, tour compris, au plus.
 const WIDTH: f32 = 290.0;
 /// Marges et tour du panneau, des deux côtés.
 const AROUND: f32 = 10.0;
-/// Entre la barre de titre et le panneau.
-const UNDER: f32 = 6.0;
+/// Entre l'en-tête et le panneau.
+const UNDER: f32 = 3.0;
+/// La place du champ avant ce qu'on y écrit.
+const BEFORE: f32 = 30.0;
+/// À partir de cette largeur, le champ vide montre sa touche.
+const KEYED: f32 = 190.0;
 
 /// Ce qui est cherché.
 #[derive(Default)]
@@ -35,10 +43,15 @@ pub struct Search {
     arrives: Option<bool>,
     text: String,
     chosen: usize,
+    /// Entrée vient d'être pressée dans le champ : la ligne retenue est voulue.
+    accepted: bool,
+    /// Le clavier a été dans le champ depuis qu'il est ouvert.
+    had_keyboard: bool,
     /// Où est le panneau.
     place: Option<Rect>,
-    /// Ce qui y prend le clavier.
+    /// Ce qui y prend le clavier : le champ et sa croix, puis les lignes.
     ids: Vec<Id>,
+    rows: Vec<Id>,
     /// Les notes trouvées, pour ce schéma et ce texte : une note est longue, et ne se relit pas à chaque image.
     notes: Option<(Version, String, Vec<Found>)>,
 }
@@ -71,7 +84,11 @@ impl Search {
 
     /// Vrai si cet objet d'egui est dans son panneau.
     pub fn holds(&self, id: Id) -> bool {
-        self.is_open && self.ids.contains(&id)
+        self.is_open && self.has(id)
+    }
+
+    fn has(&self, id: Id) -> bool {
+        self.ids.contains(&id) || self.rows.contains(&id)
     }
 
     /// Ouvre le champ. Déjà ouvert, il reprend le clavier, et ce qui y est écrit est choisi. `typed` : ce qui a été tapé à la même image.
@@ -87,12 +104,13 @@ impl Search {
         std::mem::take(self).is_open
     }
 
-    /// Pose le champ sous la loupe, et ses résultats dessous. Un clic ailleurs la ferme. Rend l'équipement voulu.
+    /// Pose les résultats sous le champ de l'en-tête, ou le champ et eux sous la loupe. Un clic ailleurs la ferme, et Tab aussi s'il sort
+    /// du champ. Rend l'équipement voulu.
     pub fn show(
         &mut self,
         ui: &Ui,
         palette: &Palette,
-        loupe: Option<Rect>,
+        finder: Option<Finder>,
         session: &Session,
     ) -> Option<ObjectId> {
         // La loupe elle-même ouvre et ferme : elle n'est pas « ailleurs ».
@@ -101,7 +119,7 @@ impl Search {
             input.pointer.interact_pos().filter(|_| is_new)
         });
         let is_beside = |at| {
-            ![self.place, loupe]
+            ![self.place, finder.map(|finder| finder.place)]
                 .into_iter()
                 .flatten()
                 .any(|place| place.contains(at))
@@ -109,13 +127,28 @@ impl Search {
         if press.is_some_and(is_beside) {
             self.close();
         }
+        let is_field = finder.is_some_and(|finder| finder.is_field);
+        if is_field && self.is_open {
+            let focused = ui.memory(|memory| memory.focused());
+            self.had_keyboard |= focused.is_some_and(|own| self.has(own));
+            // Vide et sans le clavier, il n'y a plus rien d'ouvert : le vide de l'en-tête revient à Windows.
+            let is_idle =
+                self.arrives.is_none() && self.text.trim().is_empty() && focused != Some(field_id());
+            if is_idle || self.had_keyboard && focused.is_some_and(|own| !self.has(own)) {
+                self.close();
+            }
+        }
         if !self.is_open {
             return None;
         }
+        if is_field && self.text.trim().is_empty() {
+            (self.place, self.accepted) = (None, false);
+            return None;
+        }
         let all = ui.max_rect();
-        let width = WIDTH.min(all.width() - 2.0 * EDGE - AROUND).max(0.0);
-        let whole = width + AROUND;
-        let right = loupe.map_or(all.right(), |loupe| loupe.right());
+        let whole = WIDTH.min(all.width() - 2.0 * EDGE).max(AROUND);
+        let width = whole - AROUND;
+        let right = finder.map_or(all.right(), |finder| finder.place.right());
         let left = (right - whole).clamp(
             all.left() + EDGE,
             (all.right() - EDGE - whole).max(all.left() + EDGE),
@@ -130,7 +163,11 @@ impl Search {
             .show(ui.ctx(), |ui| {
                 menu_frame(palette).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    wanted = self.content(ui, palette, width, session);
+                    if !is_field {
+                        let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
+                        self.write(ui, palette, rect.shrink(1.0), false);
+                    }
+                    wanted = self.list(ui, palette, width, session);
                 });
                 bound(ui);
             });
@@ -140,17 +177,16 @@ impl Search {
         wanted
     }
 
-    fn content(&mut self, ui: &mut Ui, palette: &Palette, width: f32, session: &Session) -> Option<ObjectId> {
-        let id = Id::unique("Champ de la recherche");
+    /// Pose le champ à cette place. `is_bar` : dans l'en-tête, où il est toujours là. Vrai si l'on vient d'y entrer.
+    pub fn write(&mut self, ui: &mut Ui, palette: &Palette, rect: Rect, is_bar: bool) -> bool {
+        let id = field_id();
         self.ids = vec![id];
         // À la première image, egui mesure sans rien montrer : un champ n'y garde pas le clavier.
         let arrives = self.arrives.take_if(|_| !ui.is_sizing_pass());
         if let Some(all) = arrives {
             enter_field(ui, id, &self.text, all);
         }
-        let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
         let has_text = !self.text.trim().is_empty();
-        let mut accepted = false;
         if has_text && ui.memory(|memory| memory.has_focus(id)) {
             // Prises avant le champ, qui s'en servirait pour bouger le curseur.
             let (down, up, enter) = ui.input_mut(|input| {
@@ -166,16 +202,27 @@ impl Search {
             if up {
                 self.chosen = self.chosen.saturating_sub(1);
             }
-            accepted = enter;
+            self.accepted = enter;
         }
 
+        let side = rect.height();
+        // La touche se lit au bord du champ vide.
+        let keys = key(Action::Find);
+        let keyed = (is_bar && self.text.is_empty() && rect.width() >= KEYED).then(|| {
+            let at = pos2(rect.right() - 8.0, rect.center().y);
+            (at, keys)
+        });
         let field = Field::new(id, NAME)
-            .hint(NAME)
+            .hint(if is_bar { bar_texts::SEARCH } else { NAME })
             .most(MOST_SEARCHED)
-            .room(32.0, if has_text { HEIGHT } else { 8.0 })
+            .room(BEFORE, if has_text { side } else { 8.0 })
             .arrives(arrives.is_some());
-        let response = field.show(ui, palette, rect.shrink(1.0), &mut self.text);
-        let place = pos2(rect.left() + 18.0, rect.center().y);
+        let response = field.show(ui, palette, rect, &mut self.text);
+        if let Some((at, keys)) = keyed.filter(|_| self.text.is_empty()) {
+            ui.painter()
+                .text(at, Align2::RIGHT_CENTER, keys, regular(SMALL), palette.second);
+        }
+        let place = pos2(rect.left() + 16.0, rect.center().y);
         Glyph::Search.paint(ui.painter(), place, palette.second);
         ui.ctx().accesskit_node_builder(id, |node| {
             node.set_description(
@@ -185,6 +232,29 @@ impl Search {
         if response.changed() {
             self.chosen = 0;
         }
+        if has_text {
+            let clear = Rect::from_min_size(pos2(rect.right() - side, rect.top()), vec2(side, side));
+            let clear = clear.shrink(2.0);
+            let mut child = ui.new_child(UiBuilder::new().max_rect(clear));
+            let button = Button::glyph("Effacer la recherche", Glyph::Close).height(clear.height());
+            let clear = button.width(clear.width()).show(&mut child, palette);
+            self.ids.push(clear.id);
+            if clear.clicked() {
+                self.text.clear();
+                self.open("");
+                ui.ctx().request_repaint();
+            }
+        }
+        response.has_focus() && !self.is_open
+    }
+
+    /// Ce que l'on trouve, dans le panneau.
+    fn list(&mut self, ui: &mut Ui, palette: &Palette, width: f32, session: &Session) -> Option<ObjectId> {
+        let id = field_id();
+        let accepted = std::mem::take(&mut self.accepted);
+        let has_text = !self.text.trim().is_empty();
+        self.rows.clear();
+        let corner = ui.max_rect().min;
         let found = session.search(&self.text, usize::MAX);
         let areas = session.search_areas(&self.text, usize::MAX);
         let notes = self.notes(session);
@@ -215,20 +285,8 @@ impl Search {
         } else {
             String::new()
         };
-        announce(ui, "found", rect.min, &text);
+        announce(ui, "found", corner, &text);
         if !has_text {
-            return None;
-        }
-
-        let clear = Rect::from_min_size(pos2(rect.right() - HEIGHT, rect.top()), vec2(HEIGHT, HEIGHT));
-        let mut child = ui.new_child(UiBuilder::new().max_rect(clear.shrink(3.0)));
-        let clear = Button::glyph("Effacer la recherche", Glyph::Close).small();
-        let clear = clear.show(&mut child, palette);
-        self.ids.push(clear.id);
-        if clear.clicked() {
-            self.text.clear();
-            self.open("");
-            ui.ctx().request_repaint();
             return None;
         }
 
@@ -256,7 +314,7 @@ impl Search {
                     line = line.note(address);
                 }
                 let row = line.show(ui, palette);
-                self.ids.push(row.id);
+                self.rows.push(row.id);
                 if on {
                     // Le clavier reste dans le champ : c'est lui qui désigne la ligne retenue.
                     ui.ctx().accesskit_node_builder(id, |node| {
@@ -270,6 +328,10 @@ impl Search {
         });
         wanted
     }
+}
+
+fn field_id() -> Id {
+    Id::unique("Champ de la recherche")
 }
 
 /// Un résultat : ce qu'il désigne, son nom, et ce qui le distingue.

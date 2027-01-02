@@ -1,4 +1,4 @@
-//! Suivre un VLAN (planche 2P) : le menu des vues, le bandeau, et le plan qui pâlit.
+//! Suivre un VLAN (planches 2P et 2U) : le menu des vues, le VLAN dans le pied, et le plan qui pâlit.
 
 use super::display::{bar_button, plain, press, undo};
 use super::legend::open_legend;
@@ -13,7 +13,6 @@ use kyf_app::session::Session;
 use kyf_desktop::theme::Palette;
 
 const MENU: &str = "Vue du plan";
-const BAND: &str = "VLAN suivi";
 const PHYSICAL: &str = "Vue\u{a0}: Physique";
 const PREVIOUS: &str = "VLAN précédent";
 const NEXT: &str = "VLAN suivant";
@@ -27,24 +26,27 @@ const SIZES: [[f32; 2]; 5] = [
     [3440.0, 1440.0],
 ];
 
-/// Ouvre le menu, par son bouton ou par « ··· ».
+/// Ouvre le menu, par son bouton.
 pub(crate) fn show(window: &mut Window) {
-    let name = format!("Vue\u{a0}: {}", button_says(window));
-    if bar_button(window, &name).is_some() {
-        press(window, &name);
-    } else {
-        press(window, "Autres commandes");
-        press(
-            window,
-            &format!("Vue {}", button_says(window).replace("Physique", "physique")),
-        );
-    }
+    let name = view_name(window);
+    press(window, &name);
     assert!(is_shown(window, MENU));
 }
 
-fn button_says(window: &Window) -> String {
-    let followed = window.state().session().followed();
-    followed.map_or_else(|| "Physique".to_owned(), |vlan| format!("VLAN {vlan}"))
+/// Le bouton de la vue, dans le pied : ce qu'il dit.
+pub(crate) fn view_name(window: &Window) -> String {
+    let foot = area(window, FOOT);
+    let all = window.query_all_by_role(Role::Button);
+    let mut all = all.filter(|node| {
+        let label = node.accesskit_node().label().unwrap_or_default();
+        label.starts_with("Vue\u{a0}: ") && foot.contains_rect(node.rect())
+    });
+    all.find_map(|node| node.accesskit_node().label()).unwrap()
+}
+
+/// Vrai si le pied permet de revenir à la vue physique : un VLAN est suivi.
+fn can_leave(window: &Window) -> bool {
+    bar_button(window, LEAVE).is_some()
 }
 
 fn follow(window: &mut Window, line: &str) {
@@ -80,7 +82,7 @@ fn put(window: &mut Window, document: Document) {
 }
 
 /// Le siège, où le VLAN 30 s'arrête devant SW-Etage2.
-fn one_sided() -> Document {
+pub(crate) fn one_sided() -> Document {
     changed(|_, floor| floor.vlans = trunk(None, "10,99"))
 }
 
@@ -182,7 +184,7 @@ fn grouped(cut: &[usize]) -> Document {
 }
 
 /// Combien de triangles d'alerte le plan montre.
-fn triangles(window: &Window) -> usize {
+pub(crate) fn triangles(window: &Window) -> usize {
     let scene = Palette::now(&window.ctx).scene;
     let [red, green, blue] = scene.color(kyf_scene::Token::Warning);
     let color = egui::Color32::from_rgb(red, green, blue);
@@ -248,7 +250,7 @@ fn suivre_un_vlan_ne_touche_ni_au_schema_ni_a_la_vue() {
         let before = signs(&window);
         follow(&mut window, PHONES);
         assert_eq!(followed(&window), Some(30));
-        assert!(bar_button(&window, "Vue\u{a0}: VLAN 30").is_some());
+        assert_eq!(view_name(&window), "Vue\u{a0}: VLAN 30, Téléphonie, 4 câbles");
         assert_eq!(signs(&window), ["T 30", "T 30", "T 30", "U 30"]);
         assert!(says(&window, "VLAN 30, Téléphonie, 4 câbles, 5 équipements"));
         // Échap ne sort pas de la vue.
@@ -259,7 +261,7 @@ fn suivre_un_vlan_ne_touche_ni_au_schema_ni_a_la_vue() {
         assert!(*session.document() == document && !session.can_undo() && !session.can_redo());
         press(&mut window, LEAVE);
         assert_eq!(followed(&window), None);
-        assert!(!is_shown(&window, BAND) && bar_button(&window, PHYSICAL).is_some());
+        assert!(!can_leave(&window) && bar_button(&window, PHYSICAL).is_some());
         assert_eq!(signs(&window), before);
         assert_eq!(window.state().session().view(), view);
     }
@@ -362,76 +364,91 @@ fn un_vlan_qui_disparait_rend_la_vue_physique() {
     settle(&mut window);
     window.state_mut().session_mut().follow(VlanId::new(7));
     settle(&mut window);
-    assert!(is_shown(&window, BAND));
+    assert!(can_leave(&window));
     undo(&mut window);
     assert_eq!(followed(&window), None);
-    assert!(!is_shown(&window, BAND));
+    assert!(!can_leave(&window));
 }
 
-/// Le bandeau et la légende ont leur place à toutes les tailles, et rien ne les croise.
+/// À toutes les tailles, le VLAN suivi est dans le pied, et rien ne bouge sur le plan : ni la vue, ni la légende, ni les outils. Ses flèches
+/// sont à côté de lui, ou dans son menu ; la croix reste.
 #[test]
-fn le_bandeau_a_sa_place_partout() {
+fn le_vlan_suivi_est_dans_le_pied() {
     for theme in [Theme::Light, Theme::Dark] {
         for size in SIZES {
             let mut window = build(builder(theme, size, 1.0), Sample::Siege);
-            if size[0] > 470.0 {
-                open_legend(&mut window);
-            }
-            let view = window.state().session().view();
-            let legend = area(&window, "Légende");
+            open_legend(&mut window);
+            let places = |window: &Window| ["Légende", "Outils", FOOT].map(|name| area(window, name));
+            let (view, before) = (window.state().session().view(), places(&window));
             follow(&mut window, PHONES);
-            let band = area(&window, BAND);
             assert_eq!(window.state().session().view(), view, "{size:?}");
-            assert_eq!(band.height(), 40.0, "{size:?}");
-            let tabs = 40.0;
-            let steps = area(&window, STEPS);
-            if size[0] >= 1280.0 {
-                // Au milieu, à 14 du haut.
-                assert_eq!(band.top() - steps.top(), 2.0, "{size:?}");
-                assert!((band.center().x - size[0] / 2.0).abs() <= 1.0);
-                assert!(band.left() - steps.right() >= 24.0);
-                assert!(area(&window, "Commandes").left() - band.right() >= 24.0);
-                assert_eq!(area(&window, "Légende"), legend);
-            } else {
-                assert_eq!(
-                    (band.left(), band.top() - steps.bottom()),
-                    (12.0, 8.0),
-                    "{size:?}"
-                );
-                if size[0] > 470.0 {
-                    let moved = area(&window, "Légende");
-                    assert_eq!(moved.top() - band.bottom(), 8.0, "{size:?}");
+            assert_eq!(places(&window), before, "{size:?}");
+            let foot = area(&window, FOOT);
+            let name = view_name(&window);
+            let own = bar_button(&window, &name).unwrap().rect();
+            let leave = bar_button(&window, LEAVE).unwrap().rect();
+            assert!(
+                foot.contains_rect(own) && foot.contains_rect(leave),
+                "{size:?} {leave:?}"
+            );
+            assert!(leave.left() >= own.right() - 0.5, "{size:?}");
+            let is_in_foot = bar_button(&window, NEXT).is_some();
+            assert_eq!(bar_button(&window, PREVIOUS).is_some(), is_in_foot, "{size:?}");
+            if size[0] >= 900.0 {
+                assert!(is_in_foot, "{size:?}");
+            }
+            for (name, number) in [(NEXT, 40), (PREVIOUS, 30), (PREVIOUS, 20)] {
+                if !is_in_foot {
+                    show(&mut window);
                 }
+                press(&mut window, name);
+                assert_eq!(followed(&window), Some(number), "{size:?} {name}");
             }
-            if size[0] < 620.0 {
-                assert_eq!(band.right(), size[0] - 12.0);
-            }
-            assert!(band.top() > tabs && band.right() <= size[0] - 12.0, "{band:?}");
-            for name in [PREVIOUS, NEXT, LEAVE] {
-                let place = bar_button(&window, name).unwrap().rect();
-                assert_eq!(place.size(), vec2(30.0, 30.0), "{name}");
-                assert!(band.contains_rect(place), "{name}");
-            }
+            press(&mut window, LEAVE);
+            assert_eq!(followed(&window), None, "{size:?}");
         }
     }
 }
 
-/// À 470, le menu s'ouvre par « ··· », en bas et d'un bord à l'autre, à la souris comme au clavier.
+/// Un câble d'un seul côté se dit dans le pied, avec son triangle ; le détail est dans la bulle.
 #[test]
-fn dans_une_petite_fenetre_le_menu_est_sous_les_points() {
+fn le_pied_dit_ce_que_le_vlan_traverse() {
+    for (document, text) in [
+        (kyf_app::samples::siege().unwrap(), "4 câbles"),
+        (one_sided(), "4 câbles, 1 d'un seul côté"),
+    ] {
+        let mut window = plain([1440.0, 800.0]);
+        put(&mut window, document);
+        let foot = area(&window, FOOT);
+        assert!(!says(&window, text));
+        follow(&mut window, PHONES);
+        let label = window.get_by_label(text).rect();
+        assert!(foot.contains_rect(label), "{label:?}");
+        let name = view_name(&window);
+        let own = bar_button(&window, &name).unwrap().rect().center();
+        window.hover_at(own);
+        window.run_steps(60);
+        let mut shapes = window.output().shapes.iter();
+        let tip = shapes.any(|own| {
+            matches!(&own.shape, Shape::Text(text) if text.galley.text().starts_with("VLAN 30, Téléphonie\n4 câbles, 5 équipements"))
+        });
+        assert!(tip, "la bulle donne le détail");
+    }
+}
+
+/// À 470, le menu s'ouvre au-dessus du pied, dans la fenêtre, à la souris comme au clavier.
+#[test]
+fn dans_une_petite_fenetre_le_menu_tient_au_dessus_du_pied() {
     let mut window = plain([470.0, 540.0]);
     show(&mut window);
     let menu = area(&window, MENU);
-    assert!(
-        menu.left() >= 8.0 && menu.right() <= 462.0 && menu.bottom() <= 532.0,
-        "{menu:?}"
-    );
+    assert!(menu.left() >= 0.0 && menu.right() <= 466.0, "{menu:?}");
+    assert_eq!(menu.bottom(), area(&window, FOOT).top() - 3.0);
     press(&mut window, PHONES);
     assert_eq!(followed(&window), Some(30));
-    press(&mut window, "Autres commandes");
-    assert!(says(&window, "Vue VLAN 30"));
     // Au clavier, il va à la vue de maintenant.
-    window.get_by_label("Vue VLAN 30").focus();
+    let name = view_name(&window);
+    window.get_by_label(&name).focus();
     window.run();
     key(&mut window, Key::Enter);
     settle(&mut window);
@@ -631,13 +648,11 @@ fn second_page() -> Document {
         .with_cabling(siege.cabling())
 }
 
-/// Le VLAN suivi le reste d'une page à l'autre. Celle que l'on découvre se cadre sous le bandeau, même s'il change de place pour elle ; y
-/// revenir rend la vue que l'on avait laissée.
+/// Le VLAN suivi le reste d'une page à l'autre. Celle que l'on découvre se cadre sous l'en-tête ; y revenir rend la vue que l'on avait
+/// laissée.
 #[test]
-fn une_page_decouverte_se_cadre_sous_le_bandeau() {
-    let widths = (0..10).map(|step| [1000.0 + 50.0 * step as f32, 700.0]);
-    let (mut moved, mut kept) = (0, 0);
-    for size in SIZES.into_iter().chain(widths) {
+fn une_page_decouverte_se_cadre_sous_l_en_tete() {
+    for size in SIZES {
         let mut window = plain(size);
         put(&mut window, second_page());
         window
@@ -649,29 +664,23 @@ fn une_page_decouverte_se_cadre_sous_le_bandeau() {
             says(&window, "VLAN 30, Téléphonie, Rien sur cette page"),
             "{size:?}"
         );
-        let before = area(&window, BAND).top();
         window.key_press_modifiers(Modifiers::COMMAND, Key::PageDown);
         window.run();
         settle(&mut window);
         assert_eq!(followed(&window), Some(30), "{size:?}");
-        let band = area(&window, BAND);
         assert!(
             says(&window, "VLAN 30, Téléphonie, 4 câbles, 1 d'un seul côté"),
             "{size:?}"
         );
         let session = window.state().session();
         let places = session.sheet().devices().iter();
-        let top = places.map(|device| session.place(&device.id).unwrap().min.y);
-        let top = top.fold(f64::INFINITY, f64::min);
-        let is_under = band.top() > 60.0;
-        assert!(
-            !is_under || top >= f64::from(band.bottom()),
-            "{size:?} {top} {band:?}"
-        );
-        (moved, kept) = (
-            moved + usize::from(band.top() > before),
-            kept + usize::from(!is_under),
-        );
+        let places = places.map(|device| session.place(&device.id).unwrap());
+        let (top, bottom) = places.fold((f64::INFINITY, 0.0_f64), |(top, bottom), place| {
+            (top.min(place.min.y), bottom.max(place.max.y))
+        });
+        let (header, tools) = (area(&window, TITLE_BAR), area(&window, "Outils"));
+        assert!(top >= f64::from(header.bottom()), "{size:?} {top}");
+        assert!(bottom <= f64::from(tools.top()), "{size:?} {bottom}");
         let view = session.view();
         for pressed in [Key::PageUp, Key::PageDown] {
             window.key_press_modifiers(Modifiers::COMMAND, pressed);
@@ -680,10 +689,6 @@ fn une_page_decouverte_se_cadre_sous_le_bandeau() {
         }
         assert_eq!(window.state().session().view(), view, "{size:?}");
     }
-    assert!(
-        moved > 0 && kept > 0,
-        "l'essai voit les deux places : {moved} {kept}"
-    );
 }
 
 /// De trop loin pour écrire l'alerte, son triangle reste seul sur le câble en cause.
@@ -712,11 +717,11 @@ fn chaque_onglet_garde_sa_vue_et_tout_reste_modifiable() {
     window.get_by_label("Nouveau schéma").click();
     settle(&mut window);
     assert_eq!(followed(&window), None);
-    assert!(!is_shown(&window, BAND));
+    assert!(!can_leave(&window));
     let first = "Nouveau schéma, onglet 1 sur 2, sans fichier";
     window.get_by_label(first).click_accesskit();
     settle(&mut window);
-    assert!(is_shown(&window, BAND));
+    assert!(can_leave(&window));
     assert_eq!(signs(&window), ["T 30", "T 30", "T 30", "U 30"]);
     let core = at(&window, "SW-Serveurs");
     click(&mut window, core, Modifiers::NONE);
@@ -803,10 +808,8 @@ mod images {
             }),
             ("a8-exporter", |window| {
                 follow(window, PHONES);
-                if bar_button(window, "Exporter…").is_none() {
-                    press(window, "Autres commandes");
-                }
-                press(window, "Exporter…");
+                let name = in_header(window, "Exporter", "Exporter…");
+                press(window, name);
                 let card = "Image SVG. Nette à toute taille.";
                 if says(window, card) {
                     press(window, card);

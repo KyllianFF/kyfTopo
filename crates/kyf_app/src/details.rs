@@ -9,7 +9,9 @@ mod bundle;
 mod cable;
 mod device;
 mod front;
+mod grant;
 mod inventory;
+mod network;
 mod port_list;
 mod ports;
 mod socket;
@@ -17,6 +19,7 @@ mod subnets;
 mod typed;
 mod vlans;
 mod voice;
+mod wires;
 
 pub use aggregate::port_notes;
 pub use agreement::{Agreement, agreements};
@@ -29,19 +32,27 @@ pub use bundle::{
 pub use cable::{
     CableDetails, CableEnd, CableVlans, NamedVlan, PortSpeed, Shared, WRITES_BOTH, cable, more_vlans,
 };
-pub use device::{DeviceDetails, PortAddress, address_doubt, device};
+pub use device::{DeviceDetails, MainAddress, PortAddress, address_doubt, device};
 pub use front::{Column, Front, Series, Socket, front};
+pub use grant::{
+    GRANT, GRANT_EXAMPLE, GRANT_HOW, GRANT_MOST, GRANT_NO_VLAN, GRANT_PORTS, GRANT_VLAN, GRANT_WAYS, Grant,
+    PortsError, grant, read_ports,
+};
 pub use inventory::{
-    CRITICALITIES, CRITICALITY, DIFFERENT, Day, EMPTY, Known, ONE_BY_ONE, PLACE, STATUS, STATUSES, TOGETHER,
-    Together, also_numbered, common, criticality_name, criticality_of, empty_all, ended, for_all, hint,
-    known, proposals_said, proposed, proposes, status_name, status_of, text_of, together,
+    CRITICALITIES, CRITICALITY, DIFFERENT, Day, EMPTY, HARDWARE, Known, ONE_BY_ONE, PLACE, STATUS, STATUSES,
+    TOGETHER, Together, also_numbered, common, criticality_name, criticality_of, empty_all, ended, for_all,
+    gateway_hint, hint, known, proposals_said, proposed, proposes, status_name, status_of, text_of, together,
 };
 pub use kyf_edit::{Detail, DeviceText};
+pub use network::{
+    MOST_PORT_VLANS, NO_PORT_VLAN, PORT_VLANS, PortVlan, PortsVlans, gateway_doubt, mask_note, port_vlans,
+};
 pub use port_list::{
-    ABSENT, ACCESS_EXAMPLE, ACCESS_FOR, ADD_PORT, ALL_PORTS, APPLY, COLOR, COLORS, COLUMNS, DECLARE, DISABLE,
-    DISABLED, ENABLE, FRONT, MODE, PortDetails, PortLine, PortList, REMOVE_PORT, TAGGED_EXAMPLE,
-    TOO_MANY_PORTS, TRUNK_FOR, Towards, UNCHECK, UnknownVlans, checked, declared, mode_notice, next_color,
-    port_added, port_details, port_list, port_removed, shade, untagged_notice,
+    ABSENT, ACCESS_EXAMPLE, ACCESS_FOR, ADD_PORT, ALL_PORTS, APPLY, COLOR, COLORS, DECLARE, DISABLE,
+    DISABLED, ENABLE, FRONT, LEGEND, MODE, NO_FRONT, PortDetails, PortLine, PortList, REMOVE_PORT,
+    SHOWN_PORTS, Shown, TAGGED_EXAMPLE, TOO_MANY_PORTS, TRUNK_FOR, Towards, UNCHECK, UnknownVlans, WIRED,
+    WITH_VOICE, checked, checked_short, declared, drop_vlan, mode_notice, next_color, port_added,
+    port_details, port_list, port_removed, shade, untagged_notice, vlan_shown,
 };
 pub use ports::{BarePort, bare_ports};
 pub use subnets::{
@@ -57,6 +68,8 @@ pub use voice::{
     CableVoice, EMPTY_KEEPS, FOR_A_PHONE, PortEnd, SET, UNCHANGED, VOICE, VOICE_EXAMPLE, proposed_voices,
     voice_place, voices, voices_said,
 };
+
+pub use wires::{ADD_CABLE, BARE_END, CABLES, MOST_CABLES, NO_CABLE, Wire, Wires, wires};
 
 use crate::texts::{count, elements, named};
 use kyf_edit::Refusal;
@@ -118,6 +131,10 @@ pub const NO_PORTS: &str = "Cet équipement n'a pas de port.";
 pub const ALL_ADDRESSED: &str = "Tous les ports ont déjà une adresse.";
 /// Le champ de la liste des ports.
 pub const FILTER_PORTS: &str = "Filtrer les ports";
+/// Ce qui s'y lit en gris, à côté du choix des ports à montrer.
+pub const FILTER_HINT: &str = "Filtrer";
+/// À la place de la description d'un port qui n'en a pas, en lecture seule.
+pub const NO_NOTE: &str = "Aucune";
 /// Quand rien ne répond au filtre.
 pub const NO_PORT_FOUND: &str = "Aucun port ne correspond.";
 /// Un champ de VLAN vide, en gris.

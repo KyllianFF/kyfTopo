@@ -3,7 +3,7 @@
 //!
 //! Le schéma ouvert n'est ni changé ni déplacé : on regarde deux copies, l'une d'avant, l'autre d'après.
 
-use crate::bar::{Bars, EDGE, MEDIUM};
+use crate::bar::{Bars, EDGE, FOOTER, MEDIUM};
 use crate::canvas::viewer::{Glide, Tidied, Viewer};
 use crate::input;
 use crate::theme::{self, Palette, RADIUS_PANEL, TEXT, regular, shadow, strong};
@@ -337,7 +337,7 @@ impl Tidying {
         }
     }
 
-    /// Dessine l'aperçu à la place du plan et de la barre du bas. `is_asking` : une question est posée par-dessus. Rend la réponse.
+    /// Dessine l'aperçu à la place du plan et de la barre des outils. `is_asking` : une question est posée par-dessus. Rend la réponse.
     pub fn show(&mut self, ui: &mut Ui, palette: &Palette, bars: &Bars, is_asking: bool) -> Option<Answer> {
         let shown = self.shown.as_mut()?;
         let is_covered = is_asking || Popup::is_any_open(ui.ctx());
@@ -351,7 +351,19 @@ impl Tidying {
     /// Le haut du bandeau : un message se pose au-dessus.
     pub fn top(&self, ui: &Ui) -> f32 {
         let band = self.shown.as_ref().map(|shown| Band::new(ui, shown).size().y);
-        ui.max_rect().bottom() - EDGE - band.unwrap_or_default()
+        ui.max_rect().bottom() - FOOTER - EDGE - band.unwrap_or_default()
+    }
+
+    /// Le grossissement du plan que montre l'aperçu.
+    pub fn zoom(&self) -> f64 {
+        self.shown.as_ref().map_or(1.0, |shown| shown.look().view().zoom)
+    }
+
+    /// Change ce grossissement, pour un bouton du pied.
+    pub fn act(&mut self, action: Action) {
+        if let Some(shown) = &mut self.shown {
+            shown.zoom(action);
+        }
     }
 }
 
@@ -403,17 +415,22 @@ impl Shown {
             });
         });
         for action in actions {
-            self.fitted = None;
-            match action {
-                Action::ZoomIn => self.look_mut().zoom_step(true),
-                Action::ZoomOut => self.look_mut().zoom_step(false),
-                Action::ZoomReset => self.look_mut().zoom_reset(),
-                // Le cadrage d'arrivée revient : voir `place`.
-                _ => self.fitted = Some(Vec2::ZERO),
-            }
+            self.zoom(action);
         }
         // « Garder » attend que l'aperçu soit revenu.
         answer.filter(|answer| *answer == Answer::Refuse || !self.is_before)
+    }
+
+    fn zoom(&mut self, action: Action) {
+        self.fitted = None;
+        match action {
+            Action::ZoomIn => self.look_mut().zoom_step(true),
+            Action::ZoomOut => self.look_mut().zoom_step(false),
+            Action::ZoomReset => self.look_mut().zoom_reset(),
+            // Le cadrage d'arrivée revient : voir `place`.
+            Action::Fit => self.fitted = Some(Vec2::ZERO),
+            _ => {}
+        }
     }
 
     /// Passe de l'aperçu à l'ancien plan, ou en revient. Le même endroit se compare ; mais si l'ancien plan n'y tient pas et que l'on n'a pas
@@ -528,12 +545,12 @@ impl Shown {
             self.preview.spoken(self.is_before)
         };
         announce(ui, "aperçu", ui.max_rect().min, &said);
-        let insets = band.insets(ui, self.look());
+        let insets = band.insets(ui);
         let (is_before, size) = (self.is_before, band.size());
         let all = ui.max_rect();
         let corner = pos2(
             (all.center().x - size.x / 2.0).round(),
-            (all.bottom() - EDGE - size.y).round(),
+            (all.bottom() - FOOTER - EDGE - size.y).round(),
         );
         let area = egui::Area::new(Id::unique(BAND))
             .accessible_name(BAND)
@@ -697,8 +714,8 @@ impl Band {
         self.size
     }
 
-    fn insets(&self, ui: &Ui, session: &Session) -> Insets {
-        insets(&Bars::new(ui, session), self)
+    fn insets(&self, ui: &Ui) -> Insets {
+        insets(&Bars::new(ui), self)
     }
 
     /// Écrit le texte et pose les boutons dans cette place.
@@ -755,10 +772,10 @@ impl Band {
     }
 }
 
-/// Ce que les barres du haut et le bandeau couvrent du plan.
+/// Ce que l'en-tête, le pied et le bandeau couvrent du plan.
 fn insets(bars: &Bars, band: &Band) -> Insets {
     Insets {
-        bottom: f64::from(band.size().y + 2.0 * EDGE),
+        bottom: f64::from(FOOTER + band.size().y + 2.0 * EDGE),
         ..bars.insets()
     }
 }

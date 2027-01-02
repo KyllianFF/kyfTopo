@@ -2,9 +2,8 @@
 
 use super::App;
 use crate::also;
-use crate::bar::{Bars, EDGE, ISLAND};
+use crate::bar::Bars;
 use crate::pages::Ask;
-use crate::strip::HEIGHT as TABS;
 use crate::theme::Palette;
 use crate::widgets::announce;
 use eframe::egui::{Context, Ui};
@@ -22,7 +21,6 @@ impl App {
         // Le second équipement d'une relation peut être sur l'autre page : elle reste en main.
         let own = self.tools.lay_relation();
         self.leave_plan(ctx);
-        self.uncovers = !self.session().has_seen(page);
         self.session_mut().go_to_page(page);
         self.arrive_page(ctx);
         self.tools.lift_relation(own);
@@ -76,7 +74,7 @@ impl App {
         self.turn_page(way.page, ui.ctx());
         self.session_mut().arrive(&way.objects, bars.insets());
         if let Some(first) = way.objects.first().filter(|_| had_keyboard) {
-            self.canvas.take_keyboard(ui, first);
+            self.take_keyboard(ui, first);
             self.canvas.comes_back(rings);
         }
         ui.ctx().request_repaint();
@@ -95,8 +93,35 @@ impl App {
         self.pages.open(ui.ctx(), self.open.session().page(), by_key);
     }
 
-    /// Les touches de la liste, avant que le plan ne les voie.
-    pub(super) fn page_keys(&mut self, ui: &Ui) {
+    /// Ouvre les actions de cette page, sur son onglet.
+    pub(super) fn open_page_menu(&mut self, ui: &Ui, page: usize) {
+        self.keep_typing(ui.ctx());
+        self.pages.close(ui.ctx(), false);
+        self.put_away();
+        self.pages.open_lone(ui.ctx(), page);
+    }
+
+    /// Écrit le nom de cette page, dans la liste.
+    pub(super) fn name_page(&mut self, ui: &Ui, page: usize) {
+        if !self.pages.is_open() {
+            self.turn_pages(ui);
+        }
+        self.pages.name(ui.ctx(), self.open.session(), page);
+    }
+
+    /// Une page de plus, après celle que l'on regarde : son nom s'écrit aussitôt.
+    pub(super) fn new_page(&mut self, ui: &Ui) {
+        if !self.pages.is_open() {
+            self.turn_pages(ui);
+        }
+        let after = self.session().page();
+        self.do_pages(Ask::Play(PageCommand::Add { after }), ui.ctx());
+    }
+
+    /// Les touches de la liste et des onglets, avant que le plan ne les voie.
+    pub(super) fn page_keys(&mut self, ui: &Ui, bars: &Bars) {
+        let asks = self.pages.listen_tabs(ui.ctx(), self.open.session());
+        self.press_all(ui, asks, bars);
         for ask in self.pages.listen(ui.ctx(), self.open.session()) {
             self.do_pages(ask, ui.ctx());
         }
@@ -104,8 +129,7 @@ impl App {
 
     /// Pose la liste, et fait ce qu'elle demande.
     pub(super) fn show_pages(&mut self, ui: &Ui, palette: &Palette) {
-        let top = TABS + EDGE + ISLAND;
-        for ask in self.pages.show(ui, palette, self.open.session(), top) {
+        for ask in self.pages.show(ui, palette, self.open.session()) {
             self.do_pages(ask, ui.ctx());
         }
     }
@@ -169,6 +193,7 @@ impl App {
             Ok(report) => page_texts::erased(&report, self.session().version()),
             Err(refused) => return self.refuse(&refused, ctx),
         };
+        let notice = self.session().with_unseen(notice);
         notice.into_iter().for_each(|notice| self.say(notice));
         ctx.request_repaint();
     }

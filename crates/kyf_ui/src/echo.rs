@@ -1,6 +1,8 @@
-//! Le second clic d'un double clic ne répond pas à ce qui vient d'arriver sous lui : une question, un message, l'accueil ou son aperçu.
+//! Le second clic d'un double clic ne répond pas à ce qui vient d'arriver sous lui : une question, un message, l'accueil ou son aperçu,
+//! ni à ce que cachait un menu, une liste ou une petite fenêtre qui vient de se fermer.
 //!
-//! Chaque couche dit ce qu'elle montre par [`shows`]. Les gestes se trient ici, avant qu'egui ne les donne à personne.
+//! Chaque couche dit ce qu'elle montre par [`shows`], et ce qui bouge dans la sienne par [`refuses`]. Les gestes se trient ici, avant
+//! qu'egui ne les donne à personne : un clic perdu n'ôte le clavier à rien.
 
 use eframe::egui::{Context, Event, Id, LayerId, Plugin, PointerButton, Pos2, RawInput, Rect, Vec2, vec2};
 
@@ -115,7 +117,7 @@ impl Seen {
         Self { layer, what }
     }
 
-    /// Vrai si l'on vise maintenant autre chose, et que l'un des deux se protège.
+    /// Vrai si l'on vise maintenant autre chose, et que l'un des deux se protège. Entre deux couches, voir [`Press::is_uncovered`].
     fn is_replaced_by(self, now: Self) -> bool {
         self != now && (self.what.is_some() || now.what.is_some())
     }
@@ -128,6 +130,28 @@ struct Press {
     seen: Seen,
     /// Il n'est allé à personne : son relâcher non plus.
     is_lost: bool,
+}
+
+impl Press {
+    /// Vrai si la couche que l'on visait n'est plus là où l'on a appuyé : un menu s'est fermé, ou un autre est arrivé. Deux couches
+    /// côte à côte ne se cachent rien.
+    fn is_uncovered(&self, ctx: &Context) -> bool {
+        ctx.layer_id_at(self.at) != self.seen.layer
+    }
+}
+
+/// Dans cette couche, aucun appui ne va à personne à cet endroit, jusqu'à cette heure : ce qui est dessous vient de bouger.
+pub fn refuses(ctx: &Context, layer: LayerId, what: Option<(Rect, f64)>) {
+    ctx.data_mut(|data| data.insert_temp(refused(layer), what));
+}
+
+fn refused(layer: LayerId) -> Id {
+    layer.id.with("où les clics se perdent")
+}
+
+fn is_refused(ctx: &Context, layer: LayerId, at: Pos2, time: f64) -> bool {
+    let what: Option<(Rect, f64)> = ctx.data(|data| data.get_temp(refused(layer))).flatten();
+    what.is_some_and(|(place, until)| time < until && place.contains(at))
 }
 
 /// Trie les gestes.
@@ -148,8 +172,14 @@ impl Echo {
         let is_second = |press: &&Press| {
             (time - press.time < DOUBLE || shown.is_unread(time)) && press.at.distance(at) <= near
         };
-        let before = self.press.as_ref().filter(is_second).map(|press| press.seen);
-        let lost = before.filter(|before| before.is_replaced_by(now));
+        let before = self.press.as_ref().filter(is_second);
+        let lost = before
+            .filter(|press| press.seen.is_replaced_by(now) || press.seen != now && press.is_uncovered(ctx));
+        let lost = lost.map(|press| press.seen);
+        let lost = lost.or_else(|| {
+            let layer = now.layer.filter(|layer| is_refused(ctx, *layer, at, time));
+            layer.map(|_| now)
+        });
         // Rien n'a été visé : le second clic du même geste, juste après, ne répond pas non plus.
         let lost = lost.or_else(|| is_too_soon(ctx, time).then(Seen::default));
         self.press = Some(Press {
@@ -343,6 +373,83 @@ mod tests {
                 assert_eq!(far, answers || kind != Kind::Discards, "{what}");
             }
         }
+    }
+
+    /// Un menu qui se ferme, ou qui s'ouvre, sans rien dire de ce qu'il montre : le second clic ne va pas à l'autre couche. À côté, où rien
+    /// n'a changé de couche, il y va.
+    #[test]
+    fn un_second_clic_ne_traverse_pas_ce_qui_se_ferme() {
+        let ctx = Context::default();
+        ctx.add_plugin(Echo::default());
+        let mut time = 0.0;
+        let mut draws = |after: f64, has_menu: bool, events: Vec<Event>| {
+            time += after;
+            let input = RawInput {
+                time: Some(time),
+                events,
+                ..RawInput::default()
+            };
+            let mut clicked = None;
+            let mut drawn = ctx.run_ui(input, |ui| {
+                let layers = [("Dessous", true, 200.0), ("Menu", has_menu, 100.0)];
+                for (name, _, size) in layers.into_iter().filter(|(_, has, _)| *has) {
+                    let order = if size > 100.0 {
+                        Order::Middle
+                    } else {
+                        Order::Foreground
+                    };
+                    let area = Area::new(Id::unique(name)).order(order).fixed_pos(Pos2::ZERO);
+                    area.show(ui.ctx(), |ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+                        if ui
+                            .interact(rect, Id::unique((name, "bouton")), Sense::click())
+                            .clicked()
+                        {
+                            clicked = Some(name);
+                        }
+                    });
+                }
+            });
+            drawn.textures_delta.clear();
+            clicked
+        };
+        let edge = pos2(98.0, 50.0);
+        for (first, second, at, answers) in [
+            (true, false, HERE, None),
+            (false, true, HERE, None),
+            (true, true, HERE, Some("Menu")),
+            (false, false, HERE, Some("Dessous")),
+        ] {
+            draws(1.0, first, vec![]);
+            draws(0.1, first, vec![]);
+            draws(0.1, first, vec![press(at, true)]);
+            assert!(draws(0.02, first, vec![press(at, false)]).is_some());
+            for _ in 0..2 {
+                draws(0.01, second, vec![]);
+            }
+            // Le troisième, tout de suite après, n'y va pas non plus.
+            for _ in 0..2 {
+                draws(0.1, second, vec![press(at, true)]);
+                assert_eq!(
+                    draws(0.02, second, vec![press(at, false)]),
+                    answers,
+                    "{first} {second}"
+                );
+            }
+            draws(0.6, second, vec![press(at, true)]);
+            assert!(
+                draws(0.02, second, vec![press(at, false)]).is_some(),
+                "{first} {second}"
+            );
+        }
+        // Le bord du menu, qui reste.
+        draws(1.0, true, vec![]);
+        draws(0.1, true, vec![]);
+        draws(0.1, true, vec![press(edge, true)]);
+        assert_eq!(draws(0.02, true, vec![press(edge, false)]), Some("Menu"));
+        let beside = edge + vec2(5.0, 0.0);
+        draws(0.1, true, vec![press(beside, true)]);
+        assert_eq!(draws(0.02, true, vec![press(beside, false)]), Some("Dessous"));
     }
 
     /// Perdu parce qu'il venait trop tôt, le premier clic d'un double clic ne laisse pas passer le second, une demi-seconde après

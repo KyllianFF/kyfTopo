@@ -438,7 +438,8 @@ fn deux_cables_se_reunissent_depuis_le_tiroir() {
 const UNSAID: &str = "Non précisé";
 
 fn is_on(window: &Window, name: &str) -> bool {
-    let node = find(window, Role::RadioButton, name).unwrap();
+    // Même défilé plus loin, dans un tiroir bas.
+    let node = window.get_by_role_and_label(Role::RadioButton, name);
     node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
@@ -529,6 +530,8 @@ fn une_negociation_plus_recente_se_dit() {
                 let mut all = all.filter_map(|node| node.accesskit_node().label());
                 all.find(|label| label.starts_with(name)).unwrap()
             };
+            let title = row(&window, "Agrégats ");
+            press(&mut window, Role::Button, &title);
             // Un agrégat dont la négociation se connaît n'en dit rien.
             let known = row(&window, "Agrégat Po2,");
             press(&mut window, Role::Button, &known);
@@ -806,7 +809,7 @@ fn chosen_ports(window: &mut Window, names: &[&str]) {
         let place = own
             .map(|node| node.rect())
             .min_by(|a, b| a.top().total_cmp(&b.top()));
-        click(window, place.unwrap().center(), Modifiers::NONE);
+        click(window, place.unwrap().center(), Modifiers::COMMAND);
         window.run();
         settle(window);
     }

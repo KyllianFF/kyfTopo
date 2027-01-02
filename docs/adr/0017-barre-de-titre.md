@@ -1,6 +1,6 @@
 # 17. Une barre de titre à nous
 
-**Statut :** accepté, 31 décembre 2026. Remplace le point de la décision 11 qui l'écartait. L'application s'en sert ; la barre suit la partie T1 de la planche 1H.
+**Statut :** accepté, 31 décembre 2026. Remplace le point de la décision 11 qui l'écartait. L'application s'en sert ; la barre suit la planche 2U, et mesure 40 px.
 
 **Décision.** Sous Windows, la fenêtre s'ouvre sans décorations, et kyfTopo dessine sa barre. Un écouteur, dans `kyf_windows`, répond à Windows quand il demande ce qui est sous la souris : un bord, la barre, Agrandir, ou le contenu. Windows redimensionne, déplace, range contre un bord et propose ses dispositions lui-même.
 
@@ -10,7 +10,7 @@
 - **Il vient après AccessKit, et part avant lui**, dans `on_exit`. Dans l'autre ordre, rien ne casse, mais il n'entend plus. Si la fenêtre part la première, il se retire à son dernier message.
 - **Tout autre message passe à la suite**, et une panique ne remonte pas dans Windows.
 - **Si Windows refuse l'écouteur**, la fenêtre reprend la barre de Windows : sans lui, une fenêtre sans décorations ne se déplace plus. La nôtre reste dessous, sans ses trois boutons. Hors de Windows, c'est toujours ainsi.
-- **Seul le vide de la barre est à Windows**, 48 px au moins à toutes les largeurs. Il revient à l'application tant qu'un menu ou la recherche est ouvert, pour qu'un clic le ferme, et autour du dernier clic pendant une demi-seconde : l'onglet que l'on ferme laisse le vide sous la souris, et un second clic agrandirait la fenêtre. Le délai et la distance sont ceux de `echo.rs`.
+- **Seul le vide de la barre est à Windows**, 48 px au moins à toutes les largeurs, avec « Enregistré à… » quand il se montre : c'est un texte, pas un bouton. Il revient à l'application tant qu'un menu ou la recherche est ouvert, pour qu'un clic le ferme, et autour du dernier clic pendant une demi-seconde : l'onglet que l'on ferme laisse le vide sous la souris, et un second clic agrandirait la fenêtre. Le délai et la distance sont ceux de `echo.rs`.
 - **Une question ne prend pas la barre.** La fenêtre se déplace et ses trois boutons répondent ; les onglets et les autres boutons attendent.
 - **Alt+Espace ouvre le menu de Windows** : winit garde cette touche, l'application le demande donc elle-même.
 - **Le clic droit dans le vide ouvre ce même menu**, sous la souris, au relâchement. Windows ne le fait pas pour une barre qui n'est pas la sienne ; Terminal, de Microsoft, l'ouvre lui aussi lui-même. L'écouteur garde l'appui et le relâchement. Rien ne s'ouvre sur Agrandir ni sur les bords ; ailleurs, le clic va au contenu.

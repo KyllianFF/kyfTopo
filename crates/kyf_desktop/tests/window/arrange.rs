@@ -65,11 +65,8 @@ fn plain(chosen: &[&str]) -> Window {
     open_askew(builder(Theme::Light, [1280.0, 800.0], 1.0), chosen)
 }
 
-/// L'ouvre à la souris, par son bouton ou par « ··· ».
+/// L'ouvre à la souris.
 fn show(window: &mut Window) {
-    if bar_button(window, "Réorganiser").is_none() {
-        press(window, "Autres commandes du plan");
-    }
     press(window, "Réorganiser");
     assert!(is_shown(window, MENU));
 }
@@ -213,16 +210,13 @@ fn un_refus_dit_pourquoi_et_rien_ne_bouge() {
 /// Grisée, une ligne dit ce qui manque, à l'écran et au lecteur d'écran, et ne répond pas.
 #[test]
 fn trop_peu_choisi_ou_en_lecture_seule_les_lignes_sont_grisees() {
-    for (chosen, frozen, whys, said) in [
-        (&[][..], false, [Some(NONE); 3], Some(NONE)),
-        (&THREE[..1], false, [Some(NONE); 3], Some(NONE)),
-        (&THREE[..2], false, [None, None, Some(PAIR)], Some(PAIR)),
-        (&THREE[..], false, [None; 3], None),
-        (&THREE[..], true, [Some(LOCKED); 3], Some(LOCKED)),
+    for (chosen, whys, said) in [
+        (&[][..], [Some(NONE); 3], Some(NONE)),
+        (&THREE[..1], [Some(NONE); 3], Some(NONE)),
+        (&THREE[..2], [None, None, Some(PAIR)], Some(PAIR)),
+        (&THREE[..], [None; 3], None),
     ] {
         let mut window = plain(chosen);
-        window.state_mut().session_mut().freeze(frozen);
-        settle(&mut window);
         let before = document(&window);
         show(&mut window);
         for (name, why_not) in LINES.into_iter().zip(whys) {
@@ -241,6 +235,14 @@ fn trop_peu_choisi_ou_en_lecture_seule_les_lignes_sont_grisees() {
         }
         assert_eq!(document(&window), before);
     }
+    // En lecture seule, le bouton lui-même est grisé, et dit pourquoi.
+    let mut window = plain(&THREE);
+    window.state_mut().session_mut().freeze(true);
+    settle(&mut window);
+    press(&mut window, "Réorganiser");
+    assert!(!is_shown(&window, MENU));
+    let button = bar_button(&window, "Réorganiser").unwrap();
+    assert_eq!(button.accesskit_node().description().as_deref(), Some(LOCKED));
 }
 
 #[test]
@@ -336,45 +338,36 @@ fn le_menu_se_suit_au_clavier() {
 }
 
 #[test]
-fn dans_une_petite_fenetre_il_se_pose_en_bas() {
+fn dans_une_petite_fenetre_il_s_ouvre_au_dessus_du_pied() {
     let mut window = open_askew(builder(Theme::Light, [470.0, 540.0], 1.0), &THREE);
-    assert!(window.query_by_label("Réorganiser").is_none());
     show(&mut window);
-    let place = area(&window, MENU);
-    assert_eq!(
-        (place.left(), place.right(), place.bottom()),
-        (12.0, 458.0, 528.0)
+    let (place, own) = (
+        area(&window, MENU),
+        bar_button(&window, "Réorganiser").unwrap().rect(),
     );
-    // La première flèche va à la première ligne : la croix vient en dernier.
+    assert!((place.left() - own.left()).abs() < 1.0, "{place:?} {own:?}");
+    assert_eq!(place.bottom(), area(&window, FOOT).top() - 3.0);
     key(&mut window, Key::ArrowDown);
     assert_eq!(focused(&window).as_deref(), Some("Redresser…"));
-    press(&mut window, "Fermer");
+    press(&mut window, "Réorganiser");
     assert!(!is_shown(&window, MENU));
     show(&mut window);
     press(&mut window, LINES[0]);
     assert!(!is_shown(&window, MENU));
     assert_eq!(places(&window)[1], (160.0, 0.0));
     // « Affichage » s'ouvre toujours, seul.
-    press(&mut window, "Autres commandes du plan");
     press(&mut window, "Affichage");
     assert!(is_shown(&window, "Affichage du plan") && !is_shown(&window, MENU));
-    press(&mut window, "Fermer");
+    key(&mut window, Key::Escape);
     // Au clavier aussi, et il rend le clavier d'où il vient.
-    window.get_by_label("Autres commandes du plan").focus();
+    window.get_by_label("Réorganiser").focus();
     window.run();
-    key(&mut window, Key::Enter);
-    for _ in 0..10 {
-        if focused(&window).as_deref() == Some("Réorganiser") {
-            break;
-        }
-        key(&mut window, Key::ArrowDown);
-    }
     key(&mut window, Key::Enter);
     window.run();
     assert!(is_shown(&window, MENU));
     assert_eq!(focused(&window).as_deref(), Some("Redresser…"));
     key(&mut window, Key::Escape);
-    assert_eq!(focused(&window).as_deref(), Some("Autres commandes du plan"));
+    assert_eq!(focused(&window).as_deref(), Some("Réorganiser"));
 }
 
 /// À toutes les tailles, avec sa phrase la plus longue.
@@ -391,10 +384,9 @@ fn le_menu_tient_dans_la_fenetre() {
         show(&mut window);
         let (place, all) = (area(&window, MENU), window.ctx.content_rect());
         assert!(all.shrink(4.0).contains_rect(place), "{size:?} : {place:?}");
-        if size[0] >= 620.0 {
-            let tools = area(&window, "Outils");
-            assert!(place.bottom() <= tools.top(), "{size:?} : {place:?} {tools:?}");
-        }
+        // Il s'ouvre vers le haut : le pied reste à découvert.
+        let foot = area(&window, FOOT);
+        assert!(place.bottom() <= foot.top(), "{size:?} : {place:?} {foot:?}");
         for name in LINES.into_iter().chain([NONE]) {
             let row = window.get_by_label(name).rect();
             assert!(place.contains_rect(row), "{size:?} {name}");

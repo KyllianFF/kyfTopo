@@ -261,7 +261,7 @@ impl Grab {
         };
         let start = place(lead);
         let ids: HashSet<&ObjectId> = moving.iter().map(|device| &device.id).collect();
-        let magnets = Magnets::new(document, &ids);
+        let magnets = Magnets::new(session, &ids);
         if !session.start_drag(session.with_inside(session.selection()))? {
             return Ok(None);
         }

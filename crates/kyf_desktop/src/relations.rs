@@ -9,12 +9,13 @@ use crate::widgets::{Button, Glyph, Line, menu_rule, menu_title, scroll_edge, sc
 use eframe::egui::{
     self, Context, Id, PointerButton, Response, ScrollArea, Sense, Ui, UiBuilder, accesskit::Role, pos2, vec2,
 };
+use kyf_app::details::READ_ONLY;
 use kyf_app::model::ObjectId;
 use kyf_app::relations::{OTHERS, WORDS, Word, listing};
 use kyf_app::session::Session;
 use kyf_app::shortcuts::Action;
 
-/// Son nom, dans la barre et sous « ··· ».
+/// Son nom.
 pub const NAME: &str = "Relation";
 /// Le titre du menu.
 const TITLE: &str = "Relier sans câble";
@@ -72,19 +73,6 @@ pub fn menu(button: &Response, palette: &Palette, session: &Session, word: &Word
     })?
 }
 
-/// Le même, par « ··· » : voir [`Sheet::low`].
-pub fn low(
-    ui: &Ui,
-    button: &Response,
-    palette: &Palette,
-    (session, word): (&Session, &Word),
-    opens: Option<bool>,
-) -> Option<Pick> {
-    sheet().low(ui, button, palette, opens, |ui, width| {
-        content(ui, palette, session, word, width)
-    })?
-}
-
 /// Où en est le menu, tant qu'il est ouvert.
 #[derive(Clone, Default)]
 struct Page {
@@ -120,10 +108,13 @@ fn content(ui: &mut Ui, palette: &Palette, session: &Session, word: &Word, width
     let mut is_turned = pair.is_some() && page.turned == pair;
     let (mut picked, mut goes) = (None, None);
     let own = key(Action::Relate);
+    let changes = session.changes();
     let mut lines = |ui: &mut Ui, words: &'static [Word], enters: bool, is_turned: bool| {
         for (rank, one) in words.iter().enumerate() {
             let mut line = Line::new(Role::MenuItem, one.text, width);
-            if one == word {
+            if !changes {
+                line = line.because(READ_ONLY);
+            } else if one == word {
                 line = line.key(&own);
             }
             let response = line.show(ui, palette);

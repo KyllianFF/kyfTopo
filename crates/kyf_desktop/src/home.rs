@@ -2204,7 +2204,7 @@ fn lines(
     asked
 }
 
-/// Les lignes de « ··· » dans la barre de titre, quand l'accueil se voit.
+/// Les lignes du menu de kyfTopo, quand l'accueil se voit.
 pub fn more(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
     let keys = key(Action::Open);
     let open = Line::new(Role::MenuItem, texts::OPEN, MENU).key(&keys);

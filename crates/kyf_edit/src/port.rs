@@ -6,8 +6,8 @@ use crate::{
     free_name,
 };
 use kyf_model::{
-    Aggregate, Change, Counted, Device, Document, End, Interface, MAX_INTERFACES, MAX_SHORT_TEXT, ObjectId,
-    Patch, PortKind, PortMode, PortVlans, one_line,
+    Aggregate, Change, Counted, Device, Document, End, Interface, MAX_DETAIL, MAX_INTERFACES, MAX_SHORT_TEXT,
+    ObjectId, Patch, PortKind, PortMode, PortVlans, VlanId, VlanList, noted, one_line,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -141,6 +141,13 @@ pub fn plan(
     let ranks = before.interfaces.iter().enumerate();
     let ranks: HashMap<&ObjectId, usize> = ranks.map(|(rank, port)| (&port.id, rank)).collect();
     let mut edit = Edit::new(document);
+    let note = match setting {
+        PortSetting::Description(text) => one_line(text),
+        _ => String::new(),
+    };
+    if note.chars().nth(MAX_DETAIL).is_some() {
+        return Err(Refusal::DetailTooLong { most: MAX_DETAIL });
+    }
     for id in ports {
         let which = *ranks.get(id).ok_or_else(|| Refusal::UnknownPort {
             device: before.id.clone(),
@@ -157,10 +164,20 @@ pub fn plan(
         match setting {
             PortSetting::Disabled(disabled) => port.disabled = *disabled,
             PortSetting::Speed(speed) => port.speed = *speed,
+            PortSetting::Description(_) => describe(port, &note),
             PortSetting::Vlans(_) => {}
         }
     }
     Ok(edit.finish())
+}
+
+/// Le reste de ce que l'on en note ne bouge pas. La même à l'œil : ce qu'un autre logiciel a écrit reste tel quel.
+fn describe(port: &mut Interface, text: &str) {
+    let mut own = port.details.as_deref().cloned().unwrap_or_default();
+    if one_line(&own.description) != text {
+        text.clone_into(&mut own.description);
+        port.details = noted(own);
+    }
 }
 
 /// Les VLAN de ces câbles : les deux bouts de chacun, d'un seul pas.
@@ -261,6 +278,59 @@ impl<'a> Edit<'a> {
     }
 }
 
+/// Ce VLAN tagué de plus. Déjà là, ou non tagué, il y passe : rien ne change. Une liste gardée par un port en accès compte de nouveau.
+///
+/// Un trunk sans liste ne dit pas ce qu'il porte : un oubli, ou tous. Lui en écrire une d'un seul VLAN lui retirerait les autres : il reste.
+fn also_tag(vlans: &mut Option<PortVlans>, vlan: VlanId) {
+    let own = vlans.clone().unwrap_or_default();
+    let counts = vlans.as_ref().is_some_and(|own| own.mode != PortMode::Access);
+    let has = own.tagged.as_ref().is_some_and(|list| lists(list, vlan));
+    if own.untagged == Some(vlan) || counts && (has || own.tagged.is_none()) {
+        return;
+    }
+    let tagged = if has {
+        own.tagged.clone()
+    } else {
+        joined(own.tagged.as_ref(), vlan)
+    };
+    if tagged.is_none() {
+        return;
+    }
+    let mode = if counts { own.mode } else { PortMode::Trunk };
+    *vlans = Some(PortVlans { mode, tagged, ..own });
+}
+
+/// Ce que deviennent ces VLAN avec ce réglage.
+pub fn vlans_after(before: Option<&PortVlans>, setting: &VlanSetting) -> Option<PortVlans> {
+    let mut after = before.cloned();
+    set(&mut after, setting);
+    after
+}
+
+/// Cette liste avec ce VLAN, à sa place. `None` si elle n'a plus de place.
+fn joined(list: Option<&VlanList>, vlan: VlanId) -> Option<VlanList> {
+    let text = list.map(ToString::to_string).unwrap_or_default();
+    let mut parts: Vec<String> = text
+        .split(',')
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let starts = |part: &String| part.split('-').next().and_then(|first| first.parse::<u16>().ok());
+    let after = parts.iter().position(|part| starts(part) > Some(vlan.number()));
+    parts.insert(after.unwrap_or(parts.len()), vlan.to_string());
+    VlanList::parse(&parts.join(","))
+}
+
+/// Vrai si cette liste a ce VLAN.
+fn lists(list: &VlanList, vlan: VlanId) -> bool {
+    let (text, vlan) = (list.to_string(), vlan.number());
+    let mut parts = text.split(',').filter_map(|part| {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        Some(first.parse::<u16>().ok()?..=last.parse().ok()?)
+    });
+    parts.any(|part| part.contains(&vlan))
+}
+
 /// Ce que le réglage ne dit pas reste : la liste taguée d'un port remis en accès revient avec le trunk.
 fn set(vlans: &mut Option<PortVlans>, setting: &VlanSetting) {
     // Sans VLAN pour le port, seule la voix se règle : son mode ne regarde pas ce réglage.
@@ -274,6 +344,10 @@ fn set(vlans: &mut Option<PortVlans>, setting: &VlanSetting) {
         }
         return;
     }
+    if let VlanSetting::AlsoTagged(vlan) = setting {
+        also_tag(vlans, *vlan);
+        return;
+    }
     let is_empty = matches!(
         setting,
         VlanSetting::Untagged(None) | VlanSetting::Tagged(None) | VlanSetting::Voice(None)
@@ -284,7 +358,7 @@ fn set(vlans: &mut Option<PortVlans>, setting: &VlanSetting) {
     }
     let own = vlans.get_or_insert_default();
     match setting {
-        VlanSetting::Unset => {}
+        VlanSetting::Unset | VlanSetting::AlsoTagged(_) => {}
         VlanSetting::Mode(mode) => own.mode = *mode,
         VlanSetting::Access(untagged) => (own.mode, own.untagged) = (PortMode::Access, *untagged),
         VlanSetting::Trunk(tagged) => {

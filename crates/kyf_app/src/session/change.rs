@@ -236,6 +236,7 @@ impl Session {
         if !self.kept.replaced_by(&patch).is_empty() || self.history.join(patch).is_err() {
             return self.play(command);
         }
+        self.keep_near(&report);
         self.change(next, Turn::default());
         Ok(Some(report))
     }
@@ -330,6 +331,7 @@ impl Session {
             // Ce qui n'a été vu que pendant un geste est à revoir : cette action l'a peut-être couvert.
             self.remember(Arc::new(memory));
         }
+        self.keep_near(&report);
         self.change(next, turn);
         let after = self.pages.here();
         self.history.revise(|done, _| {
@@ -419,6 +421,7 @@ impl Session {
             return Err(Refused::ReadOnly);
         }
         self.cancel_drag();
+        self.leave_near();
         let mut aside = Aside::default();
         if *self.kept != *past.kept {
             aside.kept = Some((Arc::clone(&self.kept), Arc::clone(&past.kept)));
@@ -567,12 +570,14 @@ impl Session {
     /// Le document a changé. Le plan est encore l'ancien, sauf sur une autre page.
     fn change(&mut self, document: Document, turn: Turn) {
         let was_lone = self.document.pages().is_empty();
+        let before = Arc::clone(&self.sheet);
         self.document = Arc::new(document);
         self.version = Version::next();
         if self.turn(turn, was_lone) {
             return;
         }
         self.follow_again();
+        self.stay_near(&before);
         self.selection = self.existing(self.selection.iter().cloned());
         self.keep_current();
         self.trim_dropped();
@@ -598,8 +603,9 @@ impl Session {
 
     /// Remet d'accord le survol et le relief avec le plan et le document.
     pub(super) fn look_again(&mut self) {
+        self.find_beyond();
         self.redraw_areas();
-        self.aside = Arc::new(self.set_aside());
+        self.aside = Arc::new(self.set_aside().into_iter().chain(self.beyond()).collect());
         self.hovered = self.hovered.filter(|target| !self.aside.contains(target));
         self.refocus();
     }
@@ -832,7 +838,7 @@ impl Session {
         found
     }
 
-    /// Ce qui n'est plus là où le plan le montre : parti, ou dessiné par [`Session::live`]. La même valeur partagée tant que rien
+    /// Ce qui n'est plus là où le plan le montre : parti, dessiné par [`Session::live`], ou caché par un voisinage. La même valeur partagée tant que rien
     /// ne change.
     pub fn aside(&self) -> &Arc<HashSet<Target>> {
         &self.aside
@@ -842,6 +848,7 @@ impl Session {
     pub fn arriving(&self) -> impl Iterator<Item = &Device> {
         let is_late = self.seen != self.plan.version();
         let devices = self.sheet.devices().iter().filter(move |_| is_late);
+        let devices = devices.filter(|device| !self.hides(device.id.as_str()));
         devices.filter(|device| self.plan.document().rank(&device.id).is_none())
     }
 

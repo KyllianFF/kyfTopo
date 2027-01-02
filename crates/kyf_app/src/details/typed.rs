@@ -6,8 +6,8 @@ use kyf_edit::{
     Command, Detail, DeviceText, LinkSetting, PortSetting, RelationSetting, VlanChoice, VlanSetting,
 };
 use kyf_model::{
-    Color, MAX_NAME, MAX_RELATION_NAME, MAX_SHORT_TEXT, MAX_VLAN_RANGES, ObjectId, Speed, VlanId, VlanList,
-    one_line,
+    Color, MAX_DETAIL, MAX_NAME, MAX_RELATION_NAME, MAX_SHORT_TEXT, MAX_VLAN_RANGES, ObjectId, Speed, VlanId,
+    VlanList, one_line,
 };
 use std::fmt;
 use std::sync::Arc;
@@ -17,6 +17,8 @@ use std::sync::Arc;
 pub enum Field {
     /// Le nom de l'équipement.
     Name,
+    /// Le même nom, écrit dans l'en-tête du tiroir.
+    Title,
     /// Son adresse de gestion.
     Address,
     /// L'adresse de ce port.
@@ -31,6 +33,8 @@ pub enum Field {
     PortName(ObjectId),
     /// Son débit.
     PortSpeed(ObjectId),
+    /// Ce que l'on en note.
+    PortDescription(ObjectId),
     /// Son VLAN non tagué, ou celui de son agrégat.
     PortUntagged(ObjectId),
     /// Ses VLAN tagués, ou ceux de son agrégat.
@@ -60,10 +64,25 @@ pub enum Field {
 }
 
 impl Field {
+    /// Le port déplié où est ce champ.
+    pub fn port(&self) -> Option<&ObjectId> {
+        match self {
+            Self::PortName(port)
+            | Self::PortSpeed(port)
+            | Self::PortDescription(port)
+            | Self::PortUntagged(port)
+            | Self::PortTagged(port)
+            | Self::PortVoice(port)
+            | Self::PortAddress(port) => Some(port),
+            _ => None,
+        }
+    }
+
     /// Le libellé. Pour un port, celui du lecteur d'écran : la rangée montre le nom du port.
     pub fn label(&self) -> &'static str {
         match self {
             Self::Name => "Nom",
+            Self::Title => "Nouveau nom",
             Self::Address => "Adresse de gestion",
             Self::PortAddress(_) => "Adresse du port",
             Self::Speed => "Débit nominal (Mbit/s)",
@@ -71,6 +90,7 @@ impl Field {
             Self::Tagged => "VLAN tagués",
             Self::PortName(_) => "Nom du port",
             Self::PortSpeed(_) => "Débit (Mbit/s)",
+            Self::PortDescription(_) => "Description",
             Self::PortUntagged(_) => "VLAN non tagué",
             Self::PortTagged(_) => "VLAN tagués",
             Self::PortVoice(_) | Self::Voice(_) | Self::PortsVoice(_) => super::VOICE,
@@ -85,7 +105,10 @@ impl Field {
 
     /// Vrai si, vidé, il reprend l'ancien nom quand on le quitte : ce qu'il nomme en a toujours un.
     pub fn is_needed(&self) -> bool {
-        matches!(self, Self::Name | Self::PortName(_) | Self::BundleName(_))
+        matches!(
+            self,
+            Self::Name | Self::Title | Self::PortName(_) | Self::BundleName(_)
+        )
     }
 
     /// Vrai s'il règle plusieurs ports : il ne s'écrit que sur demande, jamais parce qu'on le quitte.
@@ -167,7 +190,7 @@ impl Field {
     /// Ce que le champ accepte de caractères. Un texte collé passe par [`kyf_model::shorten`], avec cette limite.
     pub fn most(&self) -> usize {
         match self {
-            Self::Name => MAX_NAME,
+            Self::Name | Self::Title => MAX_NAME,
             Self::Address
             | Self::PortAddress(_)
             | Self::PortName(_)
@@ -183,6 +206,7 @@ impl Field {
             | Self::PortsBoth(..)
             | Self::PortsAccess(_) => 20,
             Self::Detail(text) | Self::Details(text, _) => text.most(),
+            Self::PortDescription(_) => MAX_DETAIL,
             Self::RelationName => MAX_RELATION_NAME,
             // Le plus long morceau est « 1000-4094, ».
             Self::Tagged | Self::PortTagged(_) | Self::PortsTrunk(_) => MAX_VLAN_RANGES * 11,
@@ -221,6 +245,10 @@ impl Field {
                 name: text.to_owned(),
             },
             Self::PortSpeed(port) => ports(std::slice::from_ref(port), PortSetting::Speed(speed(text)?)),
+            Self::PortDescription(port) => ports(
+                std::slice::from_ref(port),
+                PortSetting::Description(text.to_owned()),
+            ),
             Self::PortUntagged(port) => {
                 port_vlans(std::slice::from_ref(port), VlanSetting::Untagged(untagged(text)?))
             }
@@ -277,7 +305,7 @@ impl Field {
                 objects: devices.to_vec(),
                 detail: Detail::Text(*own, noted(*own, text)?),
             },
-            Self::Name => Command::Rename {
+            Self::Name | Self::Title => Command::Rename {
                 device,
                 name: text.to_owned(),
             },

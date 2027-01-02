@@ -2,19 +2,19 @@
 //! ou de négociation, ou se défait.
 
 use super::addresses::shortened;
-use super::cable::{Deed, heading};
+use super::cable::Deed;
 use super::panel::{ROWS, Row, See, UNDER_LABEL};
 use super::pieces::{Note, Tone, choice, label};
-use super::ports::{BETWEEN, part};
+use super::ports::{BETWEEN, breadth, chevron, part};
 use super::{Ask, Enter, Entry, Properties};
 use crate::bar::menu_frame;
-use crate::theme::{SMALL, TEXT, regular, strong};
+use crate::theme::{Palette, SMALL, TEXT, regular, strong};
 use crate::widgets::{
-    Button, Glyph, Line, Look, SMALL_HEIGHT, bound_to, clip_node, focus_ring, scroll_style, written,
+    Button, Glyph, Line, Look, SMALL_HEIGHT, bound_to, clip_node, focus_ring, scroll_aside, written,
 };
 use eframe::egui::{
-    Color32, Id, Popup, PopupCloseBehavior, Rect, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder,
-    WidgetInfo, accesskit::Role, pos2, vec2,
+    Color32, Id, Popup, PopupCloseBehavior, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo,
+    accesskit::Role, pos2, vec2,
 };
 use kyf_app::Command;
 use kyf_app::details::{self, Agreement, BundleLine};
@@ -25,6 +25,8 @@ use std::sync::Arc;
 
 /// La ligne d'un agrégat.
 const LINE: f32 = 30.0;
+/// Le titre de la rubrique.
+const TITLE: f32 = 26.0;
 /// L'anneau, et la place qu'il prend.
 const RING: (f32, f32) = (18.0, 26.0);
 /// La flèche au bout de la ligne.
@@ -36,6 +38,8 @@ const MENU: (f32, f32, usize) = (230.0, 30.0, 9);
 #[derive(Default)]
 pub(super) struct Bundles {
     seen: Option<Arc<Seen>>,
+    /// La rubrique est dépliée. Elle le reste d'un équipement à l'autre.
+    is_shown: bool,
     /// Celui qui est déplié.
     open: Option<ObjectId>,
     /// Il vient de l'être par une autre vue : il se montre.
@@ -63,6 +67,7 @@ impl Properties {
         self.tab = super::Tab::Ports;
         self.enters = Some(Enter::At(line_id(&bundle)));
         self.links.bundles.open = Some(bundle);
+        self.links.bundles.is_shown = true;
         self.links.bundles.reveals = true;
     }
 
@@ -105,11 +110,54 @@ impl Properties {
             return;
         }
         ui.add_space(ROWS);
-        heading(ui, see.palette, details::BUNDLES);
-        ui.add_space(3.0);
-        for line in &seen.lines {
-            self.bundle(ui, see, &device.1, line, asks);
+        if self.bundles_title(ui, see.palette, &seen.lines) {
+            for line in &seen.lines {
+                self.bundle(ui, see, &device.1, line, asks);
+            }
         }
+    }
+
+    /// « Agrégats 2 », et leurs noms tant que la rubrique est repliée. Rend vrai si elle est dépliée.
+    fn bundles_title(&mut self, ui: &mut Ui, palette: &Palette, lines: &[BundleLine]) -> bool {
+        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), TITLE));
+        let response = ui.interact(rect, Id::unique("Rubrique des agrégats"), Sense::click());
+        self.own.push(response.id);
+        let is_shown = self.links.bundles.is_shown ^ response.clicked();
+        self.links.bundles.is_shown = is_shown;
+        let (count, names) = (lines.len().to_string(), lines.iter().map(|line| &*line.title));
+        let names = names.collect::<Vec<_>>().join(", ");
+        response
+            .widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{} {count}", details::BUNDLES)));
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_expanded(is_shown);
+            if !is_shown {
+                node.set_description(names.clone());
+            }
+        });
+        clip_node(ui, &response);
+        if response.hovered() {
+            palette.hover(ui.painter(), rect.expand2(vec2(8.0, 0.0)));
+        }
+        let put = |text: &str, font, color, left: f32| {
+            let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+            let place = pos2(left, rect.center().y - galley.size().y / 2.0);
+            let right = left + galley.size().x;
+            ui.painter().galley(place, galley, color);
+            right
+        };
+        let right = put(details::BUNDLES, strong(SMALL), palette.ink, rect.left());
+        let right = put(&count, regular(SMALL), palette.second, right + 4.0);
+        if !is_shown {
+            let end = rect.right() - CHEVRON - 4.0;
+            let wide = breadth(ui, &names, regular(SMALL)).min(end - right - BETWEEN);
+            let at = pos2(end - wide, rect.top());
+            let (font, color) = (regular(SMALL), palette.second);
+            written(ui, &names, font, color, at, vec2(wide, TITLE));
+        }
+        let middle = pos2(rect.right() - CHEVRON / 2.0, rect.center().y);
+        chevron(ui, palette.second, middle, is_shown);
+        focus_ring(ui, &response, rect.expand2(vec2(3.0, -1.0)), palette);
+        is_shown
     }
 
     fn bundle(
@@ -184,15 +232,7 @@ impl Properties {
             );
         }
         let middle = pos2(rect.right() - CHEVRON / 2.0, rect.center().y);
-        let (long, wide) = (4.0, 2.0);
-        let points = if is_open {
-            [vec2(-long, -wide), vec2(0.0, wide), vec2(long, -wide)]
-        } else {
-            [vec2(-wide, -long), vec2(wide, 0.0), vec2(-wide, long)]
-        };
-        let points = points.map(|by| middle + by).to_vec();
-        let edge = Stroke::new(1.5, palette.second);
-        ui.painter().add(Shape::line(points, edge));
+        chevron(ui, palette.second, middle, is_open);
         focus_ring(ui, &response, rect.expand2(vec2(5.0, -2.0)), palette);
         if is_open {
             self.unfolded_bundle(ui, see, device, line, asks);
@@ -337,7 +377,7 @@ impl Properties {
             .frame(menu_frame(palette))
             .show(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                scroll_style(ui, palette, 6.0);
+                scroll_aside(ui, palette);
                 let all = details::members(see.session.document(), &line.id);
                 let most = MENU.1 * all.len().min(MENU.2) as f32;
                 let most = most.min(ui.ctx().content_rect().height() - 120.0);
@@ -346,7 +386,8 @@ impl Properties {
                     .min_scrolled_height(most)
                     .show_rows(ui, MENU.1, all.len(), |ui, range| {
                         for one in all.get(range).into_iter().flatten() {
-                            let mut row = Line::new(Role::ListBoxOption, &one.name, MENU.0).on(one.is_in);
+                            let mut row = Line::new(Role::ListBoxOption, &one.name, MENU.0);
+                            row = row.on(one.is_in).aside();
                             row = if one.is_in {
                                 row.with(Glyph::Check)
                             } else {

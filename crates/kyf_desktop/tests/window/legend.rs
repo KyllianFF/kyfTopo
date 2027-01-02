@@ -1,6 +1,6 @@
 //! La légende du plan (planche 2H), dans l'application entière.
 
-use super::display::{bar_button, plain, press, set, show, undo, with};
+use super::display::{plain, press, set, show, undo, with};
 use super::modify::{at, click, focused};
 use super::ports::{id, key, places, put, view};
 use super::properties::{DRAWER, alt_enter};
@@ -24,16 +24,35 @@ const SIZES: [[f32; 2]; 5] = [
     [3440.0, 1440.0],
 ];
 
-/// La coche dans le menu, puis ferme le menu.
+/// Son bouton dans le pied, s'il y a la place.
+fn in_foot(window: &Window) -> Option<egui_kittest::Node<'_>> {
+    let foot = area(window, FOOT);
+    let mut all = window.query_all_by_role_and_label(Role::Button, NAME);
+    all.find(|node| foot.contains_rect(node.rect()))
+}
+
+/// Par son bouton du pied, ou par la coche du menu « Affichage » s'il n'y est pas.
 pub(crate) fn open_legend(window: &mut Window) {
-    show(window);
-    press(window, NAME);
-    key(window, Key::Escape);
+    match in_foot(window).map(|node| node.rect().center()) {
+        Some(place) => click(window, place, Modifiers::NONE),
+        None => {
+            show(window);
+            press(window, NAME);
+            key(window, Key::Escape);
+        }
+    }
     settle(window);
 }
 
+/// Le bouton de son titre, sur le plan.
+fn heading(window: &Window) -> egui_kittest::Node<'_> {
+    let own = area(window, NAME);
+    let mut all = window.query_all_by_role_and_label(Role::Button, NAME);
+    all.find(|node| own.contains_rect(node.rect())).unwrap()
+}
+
 pub(crate) fn title(window: &mut Window) {
-    let place = bar_button(window, NAME).unwrap().rect().center();
+    let place = heading(window).rect().center();
     click(window, place, Modifiers::NONE);
     settle(window);
 }
@@ -82,9 +101,14 @@ fn own_vlan(window: &mut Window, count: u16) {
 
 /// Fermée au départ. L'ouvrir ne change ni le schéma, ni ses étapes, ni la vue.
 #[test]
-fn elle_s_ouvre_du_menu_sans_toucher_au_schema() {
-    for is_locked in [false, true] {
-        let mut window = plain([1280.0, 800.0]);
+fn elle_s_ouvre_du_pied_sans_toucher_au_schema() {
+    for (size, is_locked) in [
+        ([1280.0, 800.0], false),
+        ([1280.0, 800.0], true),
+        ([470.0, 540.0], false),
+        ([470.0, 540.0], true),
+    ] {
+        let mut window = plain(size);
         window.state_mut().session_mut().freeze(is_locked);
         settle(&mut window);
         assert!(!is_shown(&window, NAME));
@@ -95,6 +119,12 @@ fn elle_s_ouvre_du_menu_sans_toucher_au_schema() {
         let session = window.state().session();
         assert_eq!((session.version(), session.view()), (version, before));
         assert!(!session.can_undo());
+        if size[0] < 620.0 {
+            // Étroite, elle arrive pliée.
+            assert!(!has(&window, "Cuivre"));
+            title(&mut window);
+        }
+        let session = window.state().session();
         for text in [
             "Cuivre",
             "Fibre multimode",
@@ -108,12 +138,20 @@ fn elle_s_ouvre_du_menu_sans_toucher_au_schema() {
         for one in Legend::of(session.document()).vlans {
             assert!(has(&window, &one.line()), "{}", one.line());
         }
-        // Le menu dit qu'elle se montre, et la retire.
+        // Son bouton, ou la ligne du menu, dit qu'elle se montre, et la retire. Elle n'est jamais aux deux endroits.
+        let is_in_foot = in_foot(&window).is_some();
+        assert_eq!(is_in_foot, size[0] >= 620.0);
         show(&mut window);
+        let ticks = window.query_all_by_role_and_label(Role::MenuItemCheckBox, NAME);
+        assert_eq!(ticks.count(), usize::from(!is_in_foot));
+        if is_in_foot {
+            key(&mut window, Key::Escape);
+        }
         let tick = |window: &Window| {
-            let mut all = window.query_all_by_label(NAME);
-            let own = all.find(|node| node.accesskit_node().role() == Role::MenuItemCheckBox);
-            let own = own.unwrap();
+            let own = in_foot(window).unwrap_or_else(|| {
+                let mut all = window.query_all_by_role_and_label(Role::MenuItemCheckBox, NAME);
+                all.next().unwrap()
+            });
             (own.accesskit_node().toggled(), own.rect().center())
         };
         let (is_on, place) = tick(&window);
@@ -156,7 +194,7 @@ fn elle_se_plie_et_arrive_pliee_dans_une_fenetre_etroite() {
     assert!(shut.width() < 110.0 && shut.height() < 40.0, "{shut:?}");
     assert!(!has(&window, "Cuivre"));
     // Au clavier aussi.
-    bar_button(&window, NAME).unwrap().focus();
+    heading(&window).focus();
     window.run();
     key(&mut window, Key::Enter);
     settle(&mut window);
@@ -174,12 +212,12 @@ fn elle_se_plie_et_arrive_pliee_dans_une_fenetre_etroite() {
 fn tout_voir_la_laisse_libre() {
     for size in SIZES {
         let mut window = plain(size);
-        let bars = [STEPS, "Outils"].map(|name| area(&window, name));
+        let bars = [FOOT, "Outils"].map(|name| area(&window, name));
         open_legend(&mut window);
         if size[0] < 620.0 {
             title(&mut window);
         }
-        assert_eq!([STEPS, "Outils"].map(|name| area(&window, name)), bars);
+        assert_eq!([FOOT, "Outils"].map(|name| area(&window, name)), bars);
         let names: Vec<String> = window
             .state()
             .session()
@@ -237,7 +275,10 @@ fn longue_elle_defile_et_ne_couvre_pas_le_bas() {
                 legend.height() <= size[1] / 2.0 + 1.0,
                 "{size:?} {what} {legend:?}"
             );
-            assert!(legend.top() >= area(window, STEPS).bottom(), "{size:?} {what}");
+            assert!(
+                legend.top() >= area(window, TITLE_BAR).bottom(),
+                "{size:?} {what}"
+            );
         };
         check(&window, "dix");
         // Au clavier : le bouton s'amène en vue, ouvre la liste entière, et garde le clavier.
@@ -251,7 +292,7 @@ fn longue_elle_defile_et_ne_couvre_pas_le_bas() {
         let fewer = window.get_by_label("Voir moins").rect();
         assert!(area(&window, NAME).contains_rect(fewer), "{size:?} {fewer:?}");
         // Les flèches, depuis son titre.
-        bar_button(&window, NAME).unwrap().focus();
+        heading(&window).focus();
         window.run();
         // Sorti de la partie visible, un nœud n'a plus de place.
         let top = |window: &Window| {
@@ -276,7 +317,7 @@ fn elle_laisse_leur_place_aux_autres_panneaux() {
     for (size, drawer) in [
         ([900.0, 700.0], 0.0),
         ([1280.0, 800.0], 0.0),
-        ([1280.0, 800.0], 340.0),
+        ([1280.0, 800.0], 360.0),
         ([3440.0, 1440.0], 460.0),
     ] {
         let mut window = plain(size);
@@ -338,7 +379,7 @@ fn le_tiroir_et_la_legende_tiennent_ensemble() {
             let what = format!("{size:?} {name} {legend:?} {drawer:?}");
             assert!(is_shown(&window, DRAWER) && is_shown(&window, NAME), "{what}");
             assert!(!legend.intersects(drawer), "{what}");
-            assert!(legend.top() >= area(&window, STEPS).bottom(), "{what}");
+            assert!(legend.top() >= area(&window, TITLE_BAR).bottom(), "{what}");
             if is_shown(&window, "Outils") {
                 assert!(!legend.intersects(area(&window, "Outils")), "{what}");
             }
@@ -410,8 +451,8 @@ fn resize(window: &mut Window, size: [f32; 2]) {
 /// Elle se plie dès l'image où le tiroir arrive, s'il reste moins de 320 au plan. D'un équipement à l'autre, elle ne bouge pas.
 #[test]
 fn elle_se_plie_avec_le_tiroir_et_n_en_bouge_plus() {
-    // 320 au plan, la légende, le tiroir et leurs marges : 964.
-    for (width, folds) in [(900.0, true), (963.0, true), (964.0, false), (1280.0, false)] {
+    // 320 au plan, la légende, le tiroir et leurs marges : 984.
+    for (width, folds) in [(900.0, true), (983.0, true), (984.0, false), (1280.0, false)] {
         let mut window = plain([width, 700.0]);
         open_legend(&mut window);
         let own = id(&window, "SW-Core");
@@ -610,7 +651,7 @@ fn rien_n_y_est_magenta_sans_le_clavier() {
         rings.count()
     };
     assert_eq!(count(&window), 0);
-    bar_button(&window, NAME).unwrap().focus();
+    heading(&window).focus();
     window.run();
     assert_eq!(count(&window), 1);
 }

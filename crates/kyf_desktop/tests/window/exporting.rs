@@ -7,7 +7,9 @@ use kyf_app::exporting::texts;
 use kyf_app::exporting::{Format, Unwritten, Writer, writer};
 use std::sync::Condvar;
 
-const EXPORT: &str = "Exporter…";
+const EXPORT: &str = "Exporter";
+/// La même chose, dans le menu de kyfTopo.
+const LINE: &str = "Exporter…";
 const CHOOSE: &str = "Choisir le dossier…";
 const CANCEL: &str = "Annuler";
 const TITLE: &str = "Exporter le schéma";
@@ -57,14 +59,10 @@ fn ready(bench: &mut Bench) {
     bench.window.run();
 }
 
-/// Par le bouton de la barre, ou par « ··· » s'il n'y est pas.
+/// Par le bouton de l'en-tête, ou par le menu de kyfTopo s'il n'y est pas.
 pub(super) fn begin(bench: &mut Bench) {
-    bench.window.run();
-    if !has(&bench.window, EXPORT) {
-        bench.window.get_by_label("Autres commandes").click();
-        bench.window.run();
-    }
-    bench.window.get_by_label(EXPORT).click();
+    let name = in_header(&mut bench.window, EXPORT, LINE);
+    bench.window.get_by_label(name).click();
     ready(bench);
 }
 
@@ -125,7 +123,8 @@ fn exporter_au_clavier_sans_rien_changer_au_schema() {
         bench.window.state().session().document().clone(),
     );
     let version = bench.window.state().session().version();
-    bench.window.get_by_label(EXPORT).focus();
+    let name = in_header(&mut bench.window, EXPORT, LINE);
+    bench.window.get_by_label(name).focus();
     bench.window.run();
     bench.key(Modifiers::NONE, Key::Enter);
     ready(&mut bench);
@@ -1054,9 +1053,10 @@ fn rien_ne_s_exporte_depuis_l_accueil() {
     assert!(bench.window.state().is_home());
     assert_eq!(bench.window.state().tabs().all().len(), 1);
     assert!(!has(&bench.window, EXPORT));
-    bench.window.get_by_label("Autres commandes").click();
+    bench.window.get_by_label("Menu de kyfTopo").click();
     bench.window.run();
-    assert!(has(&bench.window, "Lab de TP") && !has(&bench.window, EXPORT));
+    assert!(has(&bench.window, "Lab de TP"));
+    assert!(!has(&bench.window, EXPORT) && !has(&bench.window, LINE));
     bench.key(Modifiers::NONE, Key::Escape);
     bench.key(CONTROL | Modifiers::SHIFT, Key::E);
     bench.window.run();
@@ -1255,8 +1255,11 @@ fn le_fond_n_est_qu_aux_images() {
         press(&mut bench, card);
         ready(&mut bench);
         assert_eq!(has(&bench.window, clear), is_there, "{card}");
+        // Le pied a son bouton « Légende » : il n'est pas de l'export.
+        let foot = area(&bench.window, FOOT);
         for later in ["Cartouche", "Légende"] {
-            assert!(!has(&bench.window, later), "{card}");
+            let mut all = bench.window.query_all_by_label(later);
+            assert!(all.all(|node| foot.contains_rect(node.rect())), "{card} {later}");
         }
     }
 }

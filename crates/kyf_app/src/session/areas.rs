@@ -188,6 +188,7 @@ impl Session {
             place.contains(own.min) && place.contains(own.max)
         };
         let areas = self.sheet.areas().iter().filter(inside);
+        let areas = areas.filter(|area| !self.hides(area.id.as_str()));
         areas.map(|area| area.id.clone()).collect()
     }
 
@@ -228,6 +229,7 @@ impl Session {
         let Some(place) = self.area(id).map(rect) else {
             return;
         };
+        self.uncover([id]);
         self.look_closer(&place);
         self.select_only([id.clone()]);
     }
@@ -358,6 +360,9 @@ impl Session {
         let mut still = vec![false; shown.len()];
         let mut frames = Vec::new();
         for area in self.sheet.areas() {
+            if self.hides(area.id.as_str()) {
+                continue;
+            }
             let rank = self.plan.areas.get(&area.id).copied();
             let is_same = rank
                 .and_then(|rank| shown.get(rank))
@@ -391,6 +396,10 @@ impl Session {
     pub(super) fn entire_title(&self, point: Point) -> Option<(Rect, &str)> {
         let near = Rect::square(self.view.to_plan(point), 0.0);
         let titles = self.plan.index.candidates(&near);
+        let titles = titles.filter(|rank| {
+            let owner = self.plan.ties.owner(*rank);
+            owner.is_none_or(|own| !self.is_beyond(own))
+        });
         let titles = titles.filter_map(|rank| match &self.scene().items.get(rank)?.shape {
             Shape::Title(title) => Some((self.view.title(title, true)?, title)),
             _ => None,
@@ -427,6 +436,7 @@ impl Session {
         });
         // Les plus petites sont les dernières.
         let found = found.filter_map(|rank| self.owner(rank));
+        let found = found.filter(|target| !self.is_fixed(*target));
         found.filter(|target| matches!(target, Target::Area(_))).last()
     }
 

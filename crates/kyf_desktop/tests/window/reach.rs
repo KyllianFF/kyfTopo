@@ -81,7 +81,7 @@ fn check(window: &Window, scene: &str) -> Vec<String> {
 fn chaque_element_se_trouve_a_sa_place() {
     type Act = fn(&mut Window);
     let scenes: [(&str, &[&str], Act); 7] = [
-        ("repos", &["Ajouter", SEARCH, "Annuler", "Accueil"], |_| {}),
+        ("repos", &["Ajouter", SEARCH, "Annuler", "Mes schémas"], |_| {}),
         (
             "catalogue",
             &["Ajouter : Switch administrable", "Famille : Tous"],

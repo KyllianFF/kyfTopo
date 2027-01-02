@@ -15,6 +15,10 @@ impl Session {
         let area = Rect::from_points(view.to_plan(place.min), view.to_plan(place.max));
         let ranks = self.plan.index.candidates(&area);
         let items = ranks.filter(|rank| !self.revealed.covered.contains(rank));
+        let items = items.filter(|rank| {
+            let owner = self.plan.ties.owner(*rank);
+            owner.is_none_or(|own| !self.is_beyond(own))
+        });
         let items = items.filter_map(|rank| self.scene().items.get(rank));
         let all = items.chain(self.revealed.items.iter().map(|(item, _)| item));
         all.filter_map(move |item| {
@@ -52,7 +56,8 @@ impl Session {
         wanted
     }
 
-    /// Vrai si cet objet est en train de bouger, ou vient de bouger : le plan le montre encore à son ancienne place.
+    /// Vrai si cet objet est en train de bouger, ou vient de bouger : le plan le montre encore à son ancienne place. Vrai aussi si un
+    /// voisinage le cache.
     pub fn is_moving(&self, id: &ObjectId) -> bool {
         let target: Option<Target> = self.plan.target(id.as_str());
         target.is_some_and(|target| self.aside.contains(&target))

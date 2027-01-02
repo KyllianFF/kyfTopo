@@ -1,8 +1,8 @@
 //! Le nom, le débit, la coupure et les VLAN des ports.
 
 use crate::{done, id, idle, list, office, port, refused, set_ports, speed, trunk, vlan};
-use kyf_edit::{Command, PortSetting, Refusal, VlanSetting, vlan_owner};
-use kyf_model::{MAX_SHORT_TEXT, PortMode, PortVlans};
+use kyf_edit::{Command, PortSetting, Refusal, VlanSetting, vlan_owner, vlans_after};
+use kyf_model::{Document, MAX_DETAIL, MAX_SHORT_TEXT, PortMode, PortVlans};
 
 fn rename(port: &str, name: &str) -> Command {
     Command::RenamePort {
@@ -36,6 +36,33 @@ fn un_port_change_de_nom() {
         refused(&start, &rename("p9", "x")),
         Refusal::UnknownPort { .. }
     ));
+}
+
+/// La description s'écrit et s'efface ; ce que le port note d'autre reste.
+#[test]
+fn la_description_d_un_port_laisse_le_reste() {
+    let start = office();
+    let note = |text: &str| set_ports("b", "p1", PortSetting::Description(text.to_owned()));
+    let after = done(&start, &note(" Vers la\nbaie "));
+    let own = port(&after, "b", "p1").details.as_deref().cloned().unwrap();
+    assert_eq!(own.description, "Vers la baie");
+    assert_eq!(done(&after, &note("")), start);
+    idle(&start, &note(" "));
+    done(&start, &note(&"é".repeat(MAX_DETAIL)));
+    let most = Refusal::DetailTooLong { most: MAX_DETAIL };
+    assert_eq!(refused(&start, &note(&"é".repeat(MAX_DETAIL + 1))), most);
+
+    let mut devices = after.devices().to_vec();
+    let device = devices.iter_mut().find(|device| device.id == id("b")).unwrap();
+    let mut all = device.interfaces.iter_mut();
+    let same = all.find(|port| port.id == id("p1")).unwrap();
+    let mut more = own;
+    more.macs = vec!["02:00:5e:10:00:01".to_owned()];
+    same.details = kyf_model::noted(more);
+    let known = Document::new("", devices, start.links().to_vec()).unwrap();
+    let after = done(&known, &note(""));
+    let own = port(&after, "b", "p1").details.as_deref().cloned().unwrap();
+    assert!(own.description.is_empty() && own.macs.len() == 1);
 }
 
 #[test]
@@ -155,4 +182,60 @@ fn les_vlan_d_un_port_en_agregat_se_reglent_sur_l_agregat() {
     // Le reste d'un port reste à lui.
     let off = done(&start, &set_ports("a", "p1", PortSetting::Disabled(true)));
     assert_eq!(off.aggregates(), start.aggregates());
+}
+
+/// Un VLAN tagué de plus garde tout le reste, même l'écriture d'une liste ; et il ne s'écrit pas deux fois.
+#[test]
+fn un_vlan_tague_s_ajoute_sans_rien_retirer() {
+    let start = office();
+    let own = |document: &kyf_model::Document| port(document, "b", "p1").vlans.clone().unwrap();
+    let also = |number| vlans("p1", VlanSetting::AlsoTagged(vlan(number).unwrap()));
+    let access = done(&start, &vlans("p1", VlanSetting::Access(vlan(10))));
+    let tagged = done(&access, &also(99));
+    assert_eq!(own(&tagged).mode, PortMode::Trunk);
+    assert_eq!(
+        (own(&tagged).untagged, own(&tagged).tagged),
+        (vlan(10), list("99"))
+    );
+    // Non tagué, il y passe déjà.
+    idle(&tagged, &also(10));
+    let some = done(&start, &vlans("p1", VlanSetting::Tagged(list("10-20,30,40"))));
+    idle(&some, &also(15));
+    let more = done(&some, &also(25));
+    assert_eq!(own(&more).tagged.unwrap().to_string(), "10-20,25,30,40");
+    assert_eq!(
+        own(&done(&some, &also(4094))).tagged.unwrap().to_string(),
+        "10-20,30,40,4094"
+    );
+    // Un port en accès garde sa liste : elle compte de nouveau, et le VLAN déjà dedans suffit.
+    let back = done(&some, &vlans("p1", VlanSetting::Access(vlan(7))));
+    let again = own(&done(&back, &also(30)));
+    assert_eq!((again.mode, again.untagged), (PortMode::Trunk, vlan(7)));
+    assert_eq!(again.tagged.unwrap().to_string(), "10-20,30,40");
+}
+
+/// Une liste pleine le reste : rien ne s'en efface pour faire de la place.
+#[test]
+fn une_liste_pleine_ne_perd_rien() {
+    let full: Vec<String> = (1..=kyf_model::MAX_VLAN_RANGES)
+        .map(|rank| (rank * 2).to_string())
+        .collect();
+    let start = done(
+        &office(),
+        &vlans("p1", VlanSetting::Tagged(list(&full.join(",")))),
+    );
+    idle(&start, &vlans("p1", VlanSetting::AlsoTagged(vlan(4001).unwrap())));
+}
+
+/// Sans liste, un trunk porte peut-être tout : un VLAN de plus ne le réduit pas à lui seul.
+#[test]
+fn un_trunk_sans_liste_ne_se_reduit_pas() {
+    for mode in [PortMode::Trunk, PortMode::Hybrid] {
+        let before = PortVlans {
+            mode,
+            ..PortVlans::default()
+        };
+        let after = vlans_after(Some(&before), &VlanSetting::AlsoTagged(vlan(99).unwrap()));
+        assert_eq!(after, Some(before));
+    }
 }

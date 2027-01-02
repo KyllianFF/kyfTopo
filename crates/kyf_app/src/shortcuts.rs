@@ -49,6 +49,8 @@ pub enum Key {
     F2,
     /// La touche Menu.
     Menu,
+    /// F6.
+    F6,
     /// F10.
     F10,
     /// F12.
@@ -164,6 +166,7 @@ impl Chord {
             Key::Escape => text += "Échap",
             Key::F2 => text += "F2",
             Key::Menu => text += "Menu",
+            Key::F6 => text += "F6",
             Key::F10 => text += "F10",
             Key::F12 => text += "F12",
             Key::Tab => text += "Tab",
@@ -267,6 +270,14 @@ pub enum Action {
     Settings,
     /// Montrer le plan seul, en plein écran. À la fenêtre.
     Present,
+    /// Montrer le voisinage de l'équipement choisi, ou revenir à toute la page : la fenêtre s'en charge.
+    Neighbours,
+    /// Ouvrir ou fermer la légende : la fenêtre s'en charge.
+    Legend,
+    /// Mener le clavier à la partie suivante de la fenêtre. À la fenêtre, et depuis un champ aussi.
+    NextRegion,
+    /// La partie précédente, de même.
+    PreviousRegion,
 }
 
 impl Action {
@@ -403,7 +414,7 @@ const fn file(
     }
 }
 
-/// Tous les raccourcis. Aucun n'agit dans un champ, sauf Échap, F12, Ctrl+F, et ceux des fichiers et des onglets : ce qui s'écrit est alors
+/// Tous les raccourcis. Aucun n'agit dans un champ, sauf Échap, F6, F12, Ctrl+F, et ceux des fichiers et des onglets : ce qui s'écrit est alors
 /// d'abord gardé.
 pub const ALL: &[Shortcut] = &[
     Shortcut {
@@ -656,6 +667,34 @@ pub const ALL: &[Shortcut] = &[
         repeats: false,
     },
     Shortcut {
+        action: Action::Neighbours,
+        chords: &[sign('n')],
+        name: "Voisinage",
+        tip: "Voisinage (N)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Legend,
+        chords: &[sign('l')],
+        name: "Légende",
+        tip: "Légende (L)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::NextRegion,
+        chords: &[Chord::key(Key::F6)],
+        name: "Partie suivante de la fenêtre",
+        tip: "Partie suivante de la fenêtre (F6)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::PreviousRegion,
+        chords: &[Chord::new(Mods::SHIFT, Key::F6)],
+        name: "Partie précédente de la fenêtre",
+        tip: "Partie précédente de la fenêtre (Maj+F6)",
+        repeats: false,
+    },
+    Shortcut {
         action: Action::Measures,
         chords: &[Chord::key(Key::F12)],
         name: "Mesures",
@@ -813,6 +852,8 @@ mod tests {
         assert_eq!(action(Mods::SHIFT, Key::Char('+')), Some(Action::ZoomIn));
         assert_eq!(action(Mods::NONE, Key::Char('z')), Some(Action::Area));
         assert_eq!(action(Mods::NONE, Key::Char('t')), Some(Action::Text));
+        assert_eq!(action(Mods::NONE, Key::Char('n')), Some(Action::Neighbours));
+        assert_eq!(action(Mods::SHIFT, Key::Char('L')), Some(Action::Legend));
         assert_eq!(action(Mods::NONE, Key::Char('x')), None);
     }
 

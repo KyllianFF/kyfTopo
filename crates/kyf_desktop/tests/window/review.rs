@@ -66,7 +66,8 @@ pub(crate) fn wait(window: &mut Window) {
 
 /// Le bouton, à la souris.
 fn press(window: &mut Window) {
-    let place = window.get_by_role_and_label(Role::Button, REVIEW).rect();
+    let name = review_name(window, Role::Button).unwrap();
+    let place = window.get_by_role_and_label(Role::Button, &name).rect();
     click(window, place.center(), Modifiers::NONE);
     window.run();
 }
@@ -74,15 +75,16 @@ fn press(window: &mut Window) {
 /// L'ouvre au clavier, même sous « ··· ».
 #[track_caller]
 pub(crate) fn enter(window: &mut Window) {
-    if window.query_by_role_and_label(Role::Button, REVIEW).is_some() {
-        window.get_by_role_and_label(Role::Button, REVIEW).focus();
+    if let Some(name) = review_name(window, Role::Button) {
+        window.get_by_role_and_label(Role::Button, &name).focus();
         window.run();
         key(window, Key::Enter);
     } else {
-        window.get_by_label("Autres commandes").focus();
+        window.get_by_label("Menu de kyfTopo").focus();
         window.run();
         key(window, Key::Enter);
-        window.get_by_role_and_label(Role::MenuItem, REVIEW).focus();
+        let name = review_name(window, Role::MenuItem).unwrap();
+        window.get_by_role_and_label(Role::MenuItem, &name).focus();
         window.run();
         key(window, Key::Enter);
     }
@@ -370,7 +372,10 @@ fn les_raccourcis_ne_changent_pas_le_schema() {
                 assert!(Arc::ptr_eq(&before, &document(&window)), "{size:?}");
             }
             key(&mut window, Key::F2);
-            assert!(window.query_by_role(Role::TextInput).is_none(), "{size:?} F2");
+            let fields = window.query_all_by_role(Role::TextInput);
+            let fields = fields.filter_map(|node| node.accesskit_node().label());
+            // Celui de l'en-tête est toujours là.
+            assert!(fields.into_iter().all(|name| name == SEARCH), "{size:?} F2");
             for press in [Key::Z, Key::Y] {
                 let before = document(&window);
                 window.key_press_modifiers(Modifiers::COMMAND, press);
@@ -455,15 +460,19 @@ fn suppr_sur_la_croix_ne_supprime_rien() {
     assert!(Arc::ptr_eq(&before, &document(&window)));
 }
 
-/// Échap la ferme et rend le clavier au bouton qui l'ouvre, ou à « ··· » quand il y est rangé.
+/// Échap la ferme et rend le clavier au bouton qui l'ouvre, ou au menu de kyfTopo quand il y est rangé.
 #[test]
 fn echap_rend_le_clavier_au_bouton() {
-    for (size, opener) in [
-        ([470.0, 540.0], "Autres commandes"),
-        ([900.0, 700.0], REVIEW),
-        ([1280.0, 800.0], REVIEW),
+    // Avec les boutons de la fenêtre, à 470, « Revue » n'a plus sa place dans l'en-tête.
+    for (size, is_ours, opener) in [
+        ([470.0, 540.0], false, REVIEW),
+        ([470.0, 540.0], true, "Menu de kyfTopo"),
+        ([900.0, 700.0], true, REVIEW),
+        ([1280.0, 800.0], true, REVIEW),
     ] {
         let mut window = sized(size, planche());
+        window.state_mut().draw_window(is_ours);
+        settle(&mut window);
         enter(&mut window);
         on_list(&window);
         key(&mut window, Key::ArrowDown);
@@ -472,7 +481,12 @@ fn echap_rend_le_clavier_au_bouton() {
         key(&mut window, Key::Escape);
         settle(&mut window);
         assert!(!is_shown(&window, REVIEW), "{size:?}");
-        assert_eq!(focused(&window).as_deref(), Some(opener), "{size:?}");
+        let opener = if opener == REVIEW {
+            review_name(&window, Role::Button)
+        } else {
+            Some(opener.to_owned())
+        };
+        assert_eq!(focused(&window), opener, "{size:?}");
         // Ce qui est choisi le reste : Échap n'a fait qu'une chose.
         assert_eq!(window.state().session().selection().iter().count(), selection);
     }
@@ -503,7 +517,9 @@ fn etroite_un_point_a_la_fois() {
     assert!(!is_off(&window, "Point précédent") && is_off(&window, "Point suivant"));
     let panel = area(&window, REVIEW);
     let all = window.ctx.content_rect();
-    assert_eq!((panel.width(), panel.bottom()), (all.width(), all.bottom()));
+    // Posée sur le pied.
+    let foot = area(&window, FOOT);
+    assert_eq!((panel.width(), panel.bottom()), (all.width(), foot.top()));
 }
 
 /// Un réseau juste, relié deux fois à Internet : rien à signaler, et tout est vérifié.
@@ -603,11 +619,10 @@ fn nudge(window: &mut Window) {
     session.play(&Command::Move { objects, by }).unwrap();
 }
 
-/// Fermée, elle ne calcule rien. Ouverte, une rafale de changements ne lance qu'un calcul, et le point choisi le reste.
+/// Une rafale de changements ne lance qu'un calcul, et le point choisi le reste. Fermée, elle attend une seconde.
 #[test]
 fn une_rafale_ne_lance_qu_un_calcul() {
     let mut window = sized([1280.0, 800.0], planche());
-    window.run_steps(60);
     assert_eq!(window.state().review().runs(), 0);
     enter(&mut window);
     assert_eq!(window.state().review().runs(), 1);
@@ -622,9 +637,139 @@ fn une_rafale_ne_lance_qu_un_calcul() {
     assert_eq!(window.state().review().runs(), 2);
     assert_eq!(chosen(&window).map(|point| point.len()), Some(last.len()));
     press(&mut window);
+    for _ in 0..8 {
+        nudge(&mut window);
+        window.run_steps(5);
+    }
+    window.run_steps(50);
+    assert_eq!(window.state().review().runs(), 2, "pas avant une seconde");
+    count(&mut window);
+    assert_eq!(window.state().review().runs(), 3);
+}
+
+/// Attend que le nombre de son bouton soit bien celui de ce schéma.
+#[track_caller]
+fn count(window: &mut Window) -> usize {
+    let start = Instant::now();
+    loop {
+        window.run_steps(5);
+        match window.state().review().points() {
+            Some(points) if points.is_sure => return points.count,
+            _ => assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "le nombre n'arrive pas"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Le nombre de son bouton : il se sait sans l'ouvrir, et l'ouvrir ne refait pas le calcul.
+#[test]
+fn le_nombre_se_sait_sans_l_ouvrir() {
+    let mut window = sized([1280.0, 800.0], planche());
+    assert_eq!(window.state().review().points(), None);
+    assert_eq!(count(&mut window), 3);
+    assert_eq!(window.state().review().runs(), 1);
+    press(&mut window);
+    // Sans attendre : la liste est là dès la première image.
+    window.run();
+    assert_eq!(said(&window).len(), 3);
+    wait(&mut window);
+    assert_eq!(window.state().review().runs(), 1);
+    // Ouverte, son propre calcul donne le nombre.
     nudge(&mut window);
+    window.step();
+    let points = window.state().review().points().unwrap();
+    assert_eq!(
+        (points.count, points.is_sure),
+        (3, false),
+        "l'ancien nombre attend"
+    );
+    wait(&mut window);
+    assert_eq!(count(&mut window), 3);
+    assert_eq!(window.state().review().runs(), 2);
+}
+
+/// Déjà calculée, la revue se dit quand même en s'ouvrant.
+#[test]
+fn ouverte_apres_coup_la_revue_se_dit() {
+    let alone = Document::new("Seul", vec![plain("SW-1")], Vec::new()).unwrap();
+    let mut window = sized([1280.0, 800.0], alone);
+    assert_eq!(count(&mut window), 0);
+    enter(&mut window);
+    let wanted = texts::said(&review(&document(&window)));
+    let said = super::add::message(&window);
+    assert!(said.contains(&wanted), "{said}");
+}
+
+/// Un point ignoré ne se compte plus, tout de suite. Annulé, la revue fermée, il se compte de nouveau.
+#[test]
+fn le_nombre_laisse_ce_que_l_on_ignore() {
+    let mut window = sized([1280.0, 800.0], planche());
+    enter(&mut window);
+    let point = window.state().review().finding(0, false).unwrap().point;
+    let ignore = Command::SetIgnored(vec![point]);
+    window.state_mut().session_mut().play(&ignore).unwrap();
+    window.step();
+    assert_eq!(window.state().review().points().unwrap().count, 2);
+    assert_eq!(count(&mut window), 2);
+    press(&mut window);
+    window.state_mut().session_mut().undo().unwrap();
+    assert_eq!(count(&mut window), 3);
+}
+
+/// Chaque schéma a le sien. Revenir à un onglet le montre aussitôt, sans rien refaire.
+#[test]
+fn chaque_onglet_a_son_nombre() {
+    let mut window = sized([1280.0, 800.0], planche());
+    assert_eq!(count(&mut window), 3);
+    start_model(&mut window, Sample::Siege);
+    let own = review(&document(&window)).findings.len();
+    assert_eq!(count(&mut window), own);
+    let runs = window.state().review().runs();
+    let first = window.query_all_by_role(Role::Tab).find(|tab| {
+        tab.accesskit_node()
+            .label()
+            .is_some_and(|name| name.contains("onglet 1 sur"))
+    });
+    first.unwrap().click_accesskit();
+    window.run();
+    let points = window.state().review().points().unwrap();
+    assert_eq!((points.count, points.is_sure), (3, true));
+    window.run_steps(90);
+    assert_eq!(window.state().review().runs(), runs);
+    // Vide, un schéma n'a rien à vérifier.
+    put(
+        &mut window,
+        Document::new("Vide", Vec::new(), Vec::new()).unwrap(),
+    );
+    window.run_steps(90);
+    assert_eq!(window.state().review().points(), None);
+}
+
+/// Un calcul qui dure ne retient ni la fenêtre, ni sa fermeture, et l'ancien nombre reste, marqué.
+#[test]
+fn le_nombre_ne_retient_pas_la_fenetre() {
+    fn endless(document: &Arc<Document>) -> Review {
+        // Le premier état se compte ; le suivant ne finit pas de tout l'essai.
+        static FIRST: AtomicUsize = AtomicUsize::new(0);
+        if FIRST.fetch_add(1, Ordering::SeqCst) > 0 {
+            std::thread::sleep(Duration::from_secs(20));
+        }
+        review(document)
+    }
+    let mut window = sized([1280.0, 800.0], planche());
+    window.state_mut().review_with(endless);
+    assert_eq!(count(&mut window), 3);
+    nudge(&mut window);
+    let start = Instant::now();
     window.run_steps(90);
     assert_eq!(window.state().review().runs(), 2);
+    let points = window.state().review().points().unwrap();
+    assert_eq!((points.count, points.is_sure), (3, false));
+    drop(window);
+    assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
 }
 
 /// Le calcul d'un essai attend qu'on le lâche.
@@ -1365,12 +1510,14 @@ fn unfold(window: &mut Window) {
 
 /// Le clavier sur ce qui ouvre ou ferme la revue : il ne manque qu'Entrée.
 fn aim(window: &mut Window, line: &str) {
-    if window.query_by_role_and_label(Role::Button, REVIEW).is_some() {
-        window.get_by_role_and_label(Role::Button, REVIEW).focus();
+    if let Some(name) = review_name(window, Role::Button) {
+        window.get_by_role_and_label(Role::Button, &name).focus();
     } else {
-        window.get_by_label("Autres commandes").focus();
+        window.get_by_label("Menu de kyfTopo").focus();
         window.run();
         key(window, Key::Enter);
+        let review = review_name(window, Role::MenuItem).filter(|_| line == REVIEW);
+        let line = review.as_deref().unwrap_or(line);
         window.get_by_role_and_label(Role::MenuItem, line).focus();
     }
     window.run();

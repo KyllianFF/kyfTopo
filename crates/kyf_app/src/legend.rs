@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 /// Son titre, et le nom de sa case.
 pub const NAME: &str = "Légende";
 /// Dans le menu « Affichage », quand le schéma ne se modifie pas.
-pub const LOCKED: &str = "Lecture seule\u{a0}: seule la légende se change.";
+pub const LOCKED: &str = "Lecture seule\u{a0}: ce qui s'écrit et la forme des câbles ne se changent pas.";
 /// Quand le plan n'a aucun câble.
 pub const EMPTY: &str = "Aucun câble sur ce plan.";
 /// En face de « T » et de « U ».

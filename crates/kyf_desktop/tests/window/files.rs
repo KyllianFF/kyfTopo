@@ -473,9 +473,9 @@ impl Bench {
     #[track_caller]
     fn go_home(&mut self) {
         self.until("le bouton de l'accueil", |window| {
-            window.query_by_label("Accueil").is_some()
+            window.query_by_label("Mes schémas").is_some()
         });
-        self.window.get_by_label("Accueil").click();
+        self.window.get_by_label("Mes schémas").click();
     }
 
     /// Laisse partir le dernier brouillon. La fenêtre dit qu'il n'y en a plus dès qu'elle demande de le retirer : seul le dossier dit
@@ -674,7 +674,10 @@ fn read(path: &Path) -> Document {
 /// Les noms accessibles des onglets, de gauche à droite.
 fn tabs(window: &Window) -> Vec<String> {
     let nodes = window.root().children_recursive();
-    let tabs = nodes.filter(|node| node.accesskit_node().role() == Role::Tab);
+    // Les pages, dans le pied, sont aussi des onglets.
+    let header = area(window, TITLE_BAR);
+    let tabs =
+        nodes.filter(|node| node.accesskit_node().role() == Role::Tab && header.contains_rect(node.rect()));
     tabs.filter_map(|node| node.accesskit_node().label()).collect()
 }
 
@@ -1270,9 +1273,9 @@ fn un_bandeau_ne_cache_pas_un_equipement() {
     animate(&bench, 0.1);
     let first = bench.window.state().session().document().devices()[0].clone();
     let top = |bench: &Bench| bench.window.state().session().place(&first.id).unwrap().min.y;
-    // Juste sous les barres : là où le bandeau viendra.
+    // Juste sous l'en-tête : là où le bandeau viendra.
     let raise = |bench: &mut Bench| {
-        let by = 100.0 - top(bench);
+        let by = 56.0 - top(bench);
         bench.window.state_mut().session_mut().pan_by(0.0, by);
         settle(&mut bench.window);
     };
@@ -1359,7 +1362,8 @@ fn sans_hauteur_la_legende_ne_s_ouvre_pas_plus_tard() {
         ("Propriétés", false),
         ("Propriétés", true),
     ] {
-        let mut bench = Bench::with(builder(Theme::Light, [470.0, 540.0], 1.0), Sample::Empty);
+        // Plus basse que ce que l'application demande : Windows, lui, peut l'imposer.
+        let mut bench = Bench::with(builder(Theme::Light, [470.0, 470.0], 1.0), Sample::Empty);
         let path = bench.file("Siege.kyftopo", template(0));
         bench.open(&[&path]);
         bench.cut.store(true, Ordering::Relaxed);
@@ -1495,7 +1499,7 @@ fn la_bulle_d_un_onglet_enregistre() {
     let nodes = |window: &Window| {
         let mut nodes = window.root().children_recursive();
         nodes
-            .find(|node| node.accesskit_node().role() == Role::Tab)
+            .find(|node| node.accesskit_node().role() == Role::Tab && node.rect().top() < 40.0)
             .unwrap()
             .rect()
     };
@@ -1650,6 +1654,136 @@ fn fermer_un_onglet_sans_fichier_retire_son_message() {
     assert!(shows(&bench.window, "Rouvrir") && !shows(&bench.window, SAVE_AS));
     bench.window.get_by_label("Rouvrir").click();
     bench.until("rouvrir", |window| shown(window) == "A (reprise)");
+}
+
+/// Un onglet qui porte déjà une alerte fait taire « Enregistré à… » : les deux se contrediraient.
+#[test]
+fn une_alerte_fait_taire_l_etat_du_fichier() {
+    let says_state = |window: &Window| {
+        let bar = area(window, TITLE_BAR);
+        let mut labels = window.query_all_by_role(Role::Label);
+        labels.any(|node| bar.contains(node.rect().center()))
+    };
+    for is_locked in [false, true] {
+        let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Empty);
+        let path = bench.file("Protege.kyftopo", template(0));
+        bench.folder.lock("Protege.kyftopo", is_locked);
+        bench.open(&[&path]);
+        settle(&mut bench.window);
+        assert_eq!(says_state(&bench.window), !is_locked);
+        bench.folder.lock("Protege.kyftopo", false);
+    }
+}
+
+/// L'en-tête dit « Pas encore de fichier » en entier, brouillon gardé ou non : sa place ne change pas.
+#[test]
+fn l_en_tete_dit_en_entier_qu_il_n_y_a_pas_de_fichier() {
+    let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Siege);
+    bench.change();
+    bench.until("le brouillon", |window| {
+        window.state().tabs().shown().unwrap().keeping().has_copy()
+    });
+    settle(&mut bench.window);
+    let bar = area(&bench.window, TITLE_BAR);
+    let shapes = bench.window.output().shapes.iter();
+    let mut texts = shapes.filter_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(text) if bar.contains(text.visual_bounding_rect().center()) => Some(text),
+        _ => None,
+    });
+    let text = texts
+        .find(|text| text.galley.text().starts_with("Pas encore"))
+        .unwrap();
+    assert_eq!(text.galley.text(), "Pas encore de fichier");
+    assert!(!text.galley.elided);
+}
+
+/// Le brouillon se garde, puis une écriture échoue : rien ne bouge dans l'en-tête sous la souris. Ailleurs, l'onglet montre son mot.
+#[test]
+fn l_etat_du_fichier_ne_deplace_rien_sous_la_souris() {
+    let places = |window: &Window| -> Vec<egui::Rect> {
+        let bar = area(window, TITLE_BAR);
+        let all = window.root().children_recursive();
+        let all = all.filter(|node| {
+            matches!(
+                node.accesskit_node().role(),
+                Role::Button | Role::Tab | Role::TextInput
+            )
+        });
+        let all = all.map(|node| node.rect());
+        all.filter(|place| bar.contains(place.center())).collect()
+    };
+    let mut moves = [0; 2];
+    for width in [
+        700.0, 820.0, 900.0, 1000.0, 1100.0, 1180.0, 1280.0, 1400.0, 1920.0,
+    ] {
+        for has_file in [false, true] {
+            let mut bench = Bench::with(builder(Theme::Light, [width, 800.0], 1.0), Sample::Siege);
+            if has_file {
+                let path = bench.file("A.kyftopo", Sample::Siege.document());
+                bench.open(&[&path]);
+                bench.stuck.store(true, Ordering::Relaxed);
+            }
+            settle(&mut bench.window);
+            let undo = bench.window.get_by_label("Annuler").rect().center();
+            bench.window.hover_at(undo);
+            bench.window.run();
+            let before = places(&bench.window);
+            bench.change();
+            bench.until("l'état", |window| {
+                let tab = window.state().tabs().shown().unwrap();
+                if has_file {
+                    matches!(state(window), State::Trouble(_))
+                } else {
+                    tab.keeping().has_copy()
+                }
+            });
+            bench.window.hover_at(undo);
+            settle(&mut bench.window);
+            assert_eq!(places(&bench.window), before, "{width} {has_file}");
+            bench.window.event(Event::PointerGone);
+            settle(&mut bench.window);
+            moves[usize::from(has_file)] += usize::from(places(&bench.window) != before);
+        }
+    }
+    // Sans fichier, rien ne change de place, même sans la souris.
+    assert!(moves[0] == 0 && moves[1] > 0, "{moves:?}");
+}
+
+/// Au doigt, il n'y a plus de souris sur la barre une fois levé : « Annuler » reste sous le second appui, et « + » n'y vient pas.
+#[test]
+fn un_second_appui_du_doigt_retrouve_annuler() {
+    let mut moves = 0;
+    for width in [790.0, 810.0, 1230.0] {
+        let mut bench = Bench::with(builder(Theme::Light, [width, 800.0], 1.0), Sample::Siege);
+        let path = bench.file("A.kyftopo", Sample::Siege.document());
+        bench.open(&[&path]);
+        bench.stuck.store(true, Ordering::Relaxed);
+        settle(&mut bench.window);
+        let undo = |window: &Window| window.get_by_label("Annuler").rect();
+        let before = undo(&bench.window);
+        bench.window.hover_at(before.center());
+        bench.window.run();
+        bench.change();
+        bench.change();
+        bench.until("l'échec", |window| matches!(state(window), State::Trouble(_)));
+        let count = bench.window.state().tabs().all().len();
+        for tap in 0..2 {
+            for event in [
+                button(PointerButton::Primary, before.center(), true),
+                button(PointerButton::Primary, before.center(), false),
+                Event::PointerGone,
+            ] {
+                bench.window.event(event);
+                bench.window.step();
+            }
+            bench.window.run_steps(5);
+            assert_eq!(undo(&bench.window), before, "{width} {tap}");
+            assert_eq!(bench.window.state().tabs().all().len(), count, "{width} {tap}");
+        }
+        bench.window.run_steps(60);
+        moves += usize::from(undo(&bench.window) != before);
+    }
+    assert!(moves > 0, "le mot d'alerte ne prend pas de place");
 }
 
 /// Critère 30.
@@ -2199,13 +2333,14 @@ fn la_rangee_tient_a_toutes_les_tailles() {
             assert_eq!(all.len(), count);
             let shown = window.state().tabs().shown().unwrap().work();
             let rank = window.state().tabs().rank(shown).unwrap();
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(size[0], 36.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(size[0], 40.0));
             let nodes: Vec<_> = window.root().children_recursive().collect();
             let mut places: Vec<egui::Rect> = Vec::new();
             let mut is_seen = false;
             for node in &nodes {
                 let own = node.accesskit_node();
-                if own.role() != Role::Tab {
+                // Les pages, dans le pied, sont aussi des onglets.
+                if own.role() != Role::Tab || node.rect().top() > size[1] / 2.0 {
                     continue;
                 }
                 let label = own.label().unwrap();
@@ -2226,12 +2361,20 @@ fn la_rangee_tient_a_toutes_les_tailles() {
                 .filter(|node| node.accesskit_node().role() == Role::Button)
                 .map(|node| node.rect())
                 .collect();
-            // En étroit, avec plusieurs onglets, « Nouveau schéma » est dans la liste des autres.
+            // La liste des autres est là s'il en manque. Sans la place de son bouton, « Nouveau schéma » est dans le menu de kyfTopo.
             let has_list = places.len() < count;
-            let has_plus = size[0] >= 620.0 || count == 1;
+            let has_plus = extra.len() > usize::from(has_list);
+            assert!(has_plus || size[0] < 620.0, "{size:?} {count}");
             let expected = usize::from(has_list) + usize::from(has_plus);
             assert_eq!(extra.len(), expected, "{size:?} {count}");
             places.extend(extra);
+            drop(nodes);
+            if !has_plus {
+                in_header(&mut window, "Nouveau schéma", "Nouveau schéma");
+                window.get_by_role_and_label(Role::MenuItem, "Nouveau schéma");
+                window.key_press(Key::Escape);
+                window.run();
+            }
             for (rank, one) in places.iter().enumerate() {
                 assert!(screen.expand(1.0).contains_rect(*one), "{size:?} {count} {one:?}");
                 for two in &places[rank + 1..] {
@@ -2965,13 +3108,13 @@ mod images {
             }),
             ("10-menu-fichier", |bench| {
                 three(bench);
-                bench.window.get_by_label("Autres commandes").click();
+                bench.window.get_by_label("Menu de kyfTopo").click();
             }),
             ("11-modeles", |bench| {
                 three(bench);
                 bench.go_home();
                 bench.window.run();
-                bench.window.get_by_label("Autres commandes").click();
+                bench.window.get_by_label("Menu de kyfTopo").click();
             }),
             ("12-beaucoup-d-onglets", |bench| {
                 for name in [
@@ -3290,9 +3433,9 @@ fn bandeau_tiroir_et_ports_dans_tous_les_ordres_rendent_la_vue() {
                             });
                         }
                         Drawer => {
-                            let by = 900.0 - 340.0 - 12.0 - 24.0 - 26.0 - at(&bench).x;
+                            let by = 900.0 - 360.0 - 12.0 - 24.0 - 26.0 - at(&bench).x;
                             let drawer = bench.window.state_mut().drawer_mut();
-                            drawer.open(340.0);
+                            drawer.open(360.0);
                             drawer.slide(egui::vec2(by, 0.0), false);
                         }
                         Ports => {
@@ -3349,7 +3492,7 @@ fn l_etat_du_fichier_se_lit_en_entier() {
         bench.until("le brouillon", |window| {
             window.state().tabs().shown().unwrap().keeping().has_copy()
         });
-        bench.window.get_by_label("Autres commandes").click();
+        bench.window.get_by_label("Menu de kyfTopo").click();
         bench.window.run();
         let said = "Pas encore de fichier, brouillon gardé";
         let row = bench.window.get_by_label(said).rect();

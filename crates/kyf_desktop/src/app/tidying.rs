@@ -2,7 +2,7 @@
 
 use super::App;
 use crate::banner;
-use crate::bar::{BETWEEN, Bars, EDGE, State};
+use crate::bar::{BETWEEN, Bars, EDGE};
 use crate::theme::Palette;
 use crate::tidying::{Answer, End};
 use eframe::egui::{Context, Popup, Ui};
@@ -27,8 +27,8 @@ impl App {
 
     /// Prend le résultat du calcul, s'il vient d'arriver.
     fn take_tidied(&mut self, ctx: &Context) {
-        // Un geste ou une question passe d'abord : l'aperçu l'interromprait.
-        if self.asks() || self.tools.is_busy() {
+        // Un geste, une question ou un menu ouvert passe d'abord : l'aperçu l'interromprait.
+        if self.asks() || self.tools.is_busy() || Popup::is_any_open(ctx) {
             return;
         }
         // Le schéma a changé pendant le calcul : il reprend sur ce qu'il est devenu.
@@ -47,7 +47,6 @@ impl App {
                     return;
                 }
                 let before = ctx.memory(|memory| memory.focused());
-                Popup::close_all(ctx);
                 self.leave_plan(ctx);
                 if preview.holds(self.session()) {
                     self.tidying.open(*preview, before);
@@ -82,27 +81,8 @@ impl App {
         self.compute(ui.ctx());
         banner::say(ui, None);
         let is_asking = self.asks();
-        let bars = Bars::new(ui, self.open.session());
+        let bars = Bars::new(ui);
         let answer = self.tidying.show(ui, palette, &bars, is_asking);
-        let state = State {
-            session: self.open.session(),
-            tool: self.tools.tool(),
-            adds: false,
-            links: false,
-            relates: false,
-            word: self.tools.word(),
-            traces: false,
-            pattern: self.tools.pattern(),
-            writes: false,
-            note: self.tools.note_kind(),
-            reviews: false,
-            leaves_review: false,
-            types: false,
-            legend: false,
-            pages: false,
-            leaves_pages: false,
-        };
-        bars.show_still(ui, palette, &state);
         if is_asking {
             self.notices.wait(ui);
         } else {
@@ -113,7 +93,8 @@ impl App {
             let (pressed, _) = self.notices.show(ui, palette, None, None, room);
             self.answer_message(pressed, ui.ctx());
         }
-        self.show_title(ui, palette, false, None);
+        self.show_foot(ui, palette, &bars);
+        self.show_title(ui, palette, true, None);
         match answer {
             Some(Answer::Keep) => {
                 match self.tidying.keep(self.open.session_mut()) {

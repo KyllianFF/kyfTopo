@@ -85,6 +85,24 @@ mod follow;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/foot.rs"]
+mod foot;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/general.rs"]
+mod general;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/heading.rs"]
+mod heading;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/ignoring.rs"]
 mod ignoring;
 #[allow(
@@ -117,6 +135,14 @@ mod natural;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/neighbours.rs"]
+mod neighbours;
+#[path = "window/network.rs"]
+mod network;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/notes.rs"]
 mod notes;
 #[allow(
@@ -141,8 +167,20 @@ mod port_addresses;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/port_keys.rs"]
+mod port_keys;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/port_list.rs"]
 mod port_list;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/port_open.rs"]
+mod port_open;
 #[allow(
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
@@ -181,8 +219,20 @@ mod relations;
 )]
 #[path = "window/review.rs"]
 mod review;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/settled.rs"]
+mod settled;
 #[path = "window/spoken.rs"]
 mod spoken;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/stays.rs"]
+mod stays;
 #[allow(
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
@@ -201,6 +251,18 @@ mod swap;
 )]
 #[path = "window/tidying.rs"]
 mod tidying;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/under_mouse.rs"]
+mod under_mouse;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/vlan_filter.rs"]
+mod vlan_filter;
 #[allow(
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
@@ -281,10 +343,10 @@ fn settle(window: &mut Window) {
 }
 
 /// Les îlots, là où ils sont.
-const ISLANDS: [&str; 3] = [TITLE_BAR, STEPS, "Outils"];
-/// La barre de titre, et l'îlot d'Annuler, de Rétablir et de la page.
-const TITLE_BAR: &str = "Barre de titre";
-const STEPS: &str = "Étapes et page";
+const ISLANDS: [&str; 3] = [TITLE_BAR, FOOT, "Outils"];
+/// L'en-tête et le pied.
+const TITLE_BAR: &str = "En-tête";
+const FOOT: &str = "Pied de page";
 
 /// Les îlots, et la petite barre de l'équipement choisi si elle est là : tout ce qui n'est pas le plan.
 fn bars(window: &Window) -> Vec<egui::Rect> {
@@ -292,7 +354,7 @@ fn bars(window: &Window) -> Vec<egui::Rect> {
     let small = small.map(|_| "Équipement choisi");
     ISLANDS
         .into_iter()
-        .chain(["Commandes", "Recherche"])
+        .chain(["Recherche"])
         .chain(small)
         .filter(|name| is_shown(window, name))
         .map(|name| area(window, name))
@@ -331,8 +393,23 @@ fn seek(window: &mut Window) {
     assert!(fields.any(|field| field.accesskit_node().is_focused()));
 }
 
-/// Le nom de la loupe et de son champ, et de celui du catalogue.
+/// Le nom de la recherche, champ ou loupe, puis de celle du catalogue.
 const SEARCH: &str = "Chercher un équipement";
+const CATALOG_SEARCH: &str = "Chercher un équipement à ajouter";
+
+/// Ce bouton de l'en-tête, ou sa ligne dans le menu de kyfTopo s'il n'y a pas la place : le menu s'ouvre alors. Rend son nom.
+#[track_caller]
+fn in_header(window: &mut Window, button: &'static str, line: &'static str) -> &'static str {
+    window.run();
+    if window.query_by_role_and_label(Role::Button, button).is_some() {
+        return button;
+    }
+    window
+        .get_by_role_and_label(Role::Button, "Menu de kyfTopo")
+        .click();
+    window.run();
+    line
+}
 
 /// Ouvre ce modèle dans un onglet de plus, depuis un schéma vide.
 #[track_caller]
@@ -341,6 +418,32 @@ fn start_model(window: &mut Window, sample: Sample) {
     window.run();
     let card = format!("Partir du modèle « {} »", sample.name());
     window.get_by_label(&card).click();
+    window.run();
+}
+
+/// Ce que dit « Revue », dans l'en-tête ou le menu : son nom, et le nombre de points s'il est su. `None` : ce rôle ne le dit pas.
+fn review_name(window: &Window, role: Role) -> Option<String> {
+    let all = window.query_all_by_role(role);
+    let mut all = all.filter_map(|node| node.accesskit_node().label());
+    all.find(|name| name == "Revue" || name.starts_with("Revue, "))
+}
+
+/// Attend que le nombre de la Revue soit su : il se compte une seconde après le dernier changement, et réveille la fenêtre.
+fn rest(window: &mut Window) {
+    let start = Instant::now();
+    while !window
+        .state()
+        .review()
+        .points()
+        .is_some_and(|points| points.is_sure)
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "le nombre n'arrive pas"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        window.step();
+    }
     window.run();
 }
 
@@ -564,8 +667,8 @@ fn chaque_bouton_et_chaque_equipement_a_un_nom() {
     window.key_press(Key::F12);
     window.run();
     let nodes: Vec<_> = window.root().children_recursive().collect();
-    // Un nœud par équipement à l'écran, et ceux de la fenêtre.
-    assert!((2000..2080).contains(&nodes.len()), "{} nœuds", nodes.len());
+    // Un nœud par équipement à l'écran, et ceux de la fenêtre : l'en-tête, les outils, le pied et les mesures.
+    assert!((2000..2110).contains(&nodes.len()), "{} nœuds", nodes.len());
     for node in &nodes {
         let node = node.accesskit_node();
         if matches!(
@@ -577,7 +680,7 @@ fn chaque_bouton_et_chaque_equipement_a_un_nom() {
     }
     for name in [
         "Tout voir",
-        "Autres commandes",
+        "Menu de kyfTopo",
         "Lancer l'essai",
         "Copier les mesures",
     ] {
@@ -589,6 +692,7 @@ fn chaque_bouton_et_chaque_equipement_a_un_nom() {
 fn rien_ne_se_redessine_au_repos() {
     for sample in [Sample::Siege, Sample::Generated(500)] {
         let mut window = window(sample);
+        rest(&mut window);
         for closer in [true, true, false] {
             window.state_mut().session_mut().zoom_step(closer);
             settle(&mut window);
@@ -785,7 +889,11 @@ fn tout_voir_montre_les_2000_equipements_entre_les_barres() {
         let window = build(builder(Theme::Light, size, density), Sample::Generated(2000));
         let squares = squares(&window);
         assert_eq!(squares.len(), 2000);
-        let between = egui::Rect::from_min_max(pos2(12.0, 60.0), pos2(size[0] - 12.0, size[1] - 60.0));
+        let (header, tools) = (area(&window, TITLE_BAR), area(&window, "Outils"));
+        let between = egui::Rect::from_min_max(
+            pos2(12.0, header.bottom() + 12.0),
+            pos2(size[0] - 12.0, tools.top()),
+        );
         for square in squares {
             assert!(between.contains_rect(square), "{square:?} hors de {between:?}");
             assert!(square.width() * density >= 1.99, "{square:?}");
@@ -1100,6 +1208,7 @@ fn frames(window: &Window) -> Vec<(String, egui::Color32, egui::Color32, egui::C
 #[test]
 fn survoler_un_vlan_garde_son_cable_et_palit_les_autres_etiquettes() {
     let mut window = around_core(true, 1.0);
+    rest(&mut window);
     let before = frames(&window);
     assert_eq!(before.len(), 11);
     let plan = theme::background(&window.ctx);
@@ -1144,6 +1253,7 @@ fn survoler_un_vlan_garde_son_cable_et_palit_les_autres_etiquettes() {
 #[test]
 fn le_survol_ecrit_ce_qui_attend_puis_l_enleve() {
     let mut window = window(Sample::Generated(500));
+    rest(&mut window);
     animate(&mut window);
     // Un équipement dont le survol révèle des étiquettes.
     let mut found = None;
@@ -1190,7 +1300,8 @@ fn le_survol_ecrit_ce_qui_attend_puis_l_enleve() {
 #[test]
 fn une_bulle_donne_toute_la_liste_et_reste_dans_la_fenetre() {
     for size in [[470.0, 540.0], [900.0, 700.0]] {
-        for corner in [vec2(0.5, 0.5), vec2(0.1, 0.85), vec2(0.95, 0.4)] {
+        // Au plus bas et au bord, sans passer sous les outils.
+        for corner in [vec2(0.5, 0.5), vec2(0.1, 0.8), vec2(0.95, 0.4)] {
             let mut window = build(builder(Theme::Light, size, 1.0), Sample::Siege);
             let document = kyf_app::samples::bundles().unwrap();
             let session = window.state_mut().session_mut();
@@ -1427,9 +1538,9 @@ fn le_menu_propose_les_modeles_et_les_ouvre_dans_un_onglet() {
     for (rank, sample) in Sample::MODELS.into_iter().enumerate() {
         // Le plan n'a plus ce menu : il est à l'accueil, à toutes les largeurs.
         assert!(window.query_by_role_and_label(Role::Button, "Modèles").is_none());
-        window.get_by_label("Accueil").click();
+        window.get_by_label("Mes schémas").click();
         window.run();
-        window.get_by_label("Autres commandes").click();
+        window.get_by_label("Menu de kyfTopo").click();
         window.run();
         for one in Sample::MODELS {
             let row = window.get_by_role_and_label(Role::MenuItem, one.name()).rect();
@@ -1499,6 +1610,7 @@ fn delay(window: &Window) -> Duration {
 #[test]
 fn survoler_souleve_l_icone_et_palit_le_reste() {
     let mut window = around_core(true, 1.0);
+    rest(&mut window);
     let (rest, letters) = (pictures(&window), names(&window));
     let place = rest
         .iter()
@@ -2066,7 +2178,7 @@ mod images {
                 save(&mut window, name("recherche"));
                 window.key_press(Key::Enter);
                 window.run();
-                window.get_by_label("Autres commandes").click();
+                window.get_by_label("Menu de kyfTopo").click();
                 window.run();
                 save(&mut window, name("choisi"));
             }
@@ -2077,9 +2189,9 @@ mod images {
                 }
             }
             let mut window = build(builder(theme, [470.0, 540.0], 1.0).wgpu(), Sample::Siege);
-            window.get_by_label("Accueil").click();
+            window.get_by_label("Mes schémas").click();
             window.run();
-            window.get_by_label("Autres commandes").click();
+            window.get_by_label("Menu de kyfTopo").click();
             window.run();
             save(&mut window, format!("menu-{tone}"));
             for (name, zoom) in [("COEUR-2", 1.0), ("COEUR-2", 4.0), ("FW-2", 1.5), ("FW-1", 4.0)] {

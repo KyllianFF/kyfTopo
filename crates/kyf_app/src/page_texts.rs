@@ -42,10 +42,10 @@ pub const LEAVE: &str = "Retirer de cette page";
 /// Le retirer de toutes.
 pub const ERASE: &str = "Retirer du schéma";
 
-/// Ce que dit un lecteur d'écran du bouton des pages : « Page Étage 1, 3 sur 4, liste ».
-pub fn spoken_button(document: &Document, page: usize) -> String {
+/// Ce que dit un lecteur d'écran de l'onglet d'une page : « Étage 1, page 3 sur 4 ».
+pub fn spoken_tab(document: &Document, page: usize) -> String {
     let name = page_name(document, page);
-    format!("Page {name}, {} sur {}, liste", page + 1, document.page_count())
+    format!("{name}, page {} sur {}", page + 1, document.page_count())
 }
 
 /// Ce qu'il dit d'une ligne de la liste.

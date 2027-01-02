@@ -71,7 +71,7 @@ impl App {
             self.answer_message(pressed, ui.ctx());
         }
         let mut chosen = Vec::new();
-        let mut menu = |ui: &mut Ui| home::more(ui, palette, &mut chosen);
+        let mut menu = |ui: &mut Ui, _| home::more(ui, palette, &mut chosen);
         self.show_title(ui, palette, false, Some(&mut menu));
         for ask in asks.into_iter().chain(chosen) {
             if !matches!(ask, Ask::Peek(_)) {

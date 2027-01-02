@@ -39,8 +39,8 @@ pub const NONE_TEXT: &str =
     "Un schéma est un fichier ordinaire, rangé où vous voulez. Il apparaîtra ici une fois ouvert.";
 /// Sa dernière ligne.
 pub const DROP: &str = "Ou déposez un fichier dans cette fenêtre.";
-/// La bulle du signe qui mène ici.
-pub const BACK: &str = "Accueil. Le schéma reste ouvert";
+/// La bulle du bouton qui mène ici.
+pub const BACK: &str = crate::bar_texts::HOME_TIP;
 
 /// Sous le nom d'un schéma sans fichier.
 pub const NO_FILE: &str = "Pas encore de fichier";

@@ -1,10 +1,10 @@
 //! Le menu « Affichage » (planche 2H) : ce qui s'écrit sur le plan, et la forme des câbles. Il reste ouvert, pour comparer.
 
-use crate::bar::{Ask, BETWEEN, EDGE, ISLAND, State};
-use crate::relations::Pick;
+use crate::bar::{Ask, EDGE, FOOTER};
 use crate::sheet::{Sheet, said};
+use crate::strip::HEIGHT as TABS;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
-use crate::widgets::{Glyph, HEIGHT, Line, announce, clip_node, focus_ring, menu_rule, menu_title};
+use crate::widgets::{Glyph, HEIGHT, announce, clip_node, focus_ring, menu_rule, menu_title};
 use eframe::egui::{
     self, Color32, Context, EventFilter, FocusDirection, Id, Key, Modifiers, Rect, Response, ScrollArea,
     Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
@@ -13,7 +13,7 @@ use kyf_app::ViewSetting;
 use kyf_app::display::{self as words, Level, SHAPES};
 use kyf_app::legend;
 use kyf_app::model::{CableShape, LabelSettings};
-use kyf_app::relations::{self, listing};
+use kyf_app::relations;
 use kyf_app::session::Session;
 use kyf_app::session::relations::Relations;
 
@@ -47,29 +47,23 @@ struct Last {
     said: String,
 }
 
-/// Le menu, sur son bouton. Rend ce qui est choisi.
-pub fn menu(button: &Response, palette: &Palette, state: &State<'_>) -> Option<Ask> {
-    sheet().on(button, palette, |ui, width| content(ui, palette, state, width))?
-}
-
-/// Le même, par « ··· » : voir [`Sheet::low`].
-pub fn low(
-    ui: &Ui,
-    button: &Response,
-    palette: &Palette,
-    state: &State<'_>,
-    opens: Option<bool>,
-) -> Option<Ask> {
-    sheet().low(ui, button, palette, opens, |ui, width| {
-        content(ui, palette, state, width)
+/// Le menu, sur son bouton. `legend` : si elle se montre, quand son bouton n'a pas la place dans le pied. Rend ce qui est demandé.
+pub fn menu(button: &Response, palette: &Palette, session: &Session, legend: Option<bool>) -> Option<Ask> {
+    sheet().on(button, palette, |ui, width| {
+        content(ui, palette, session, legend, width)
     })?
 }
 
-fn content(ui: &mut Ui, palette: &Palette, state: &State<'_>, width: f32) -> Option<Ask> {
+fn content(
+    ui: &mut Ui,
+    palette: &Palette,
+    session: &Session,
+    legend: Option<bool>,
+    width: f32,
+) -> Option<Ask> {
     let takes = sheet().takes(ui);
-    // Ce que la barre du bas et les marges laissent de la fenêtre.
-    let most = ui.ctx().content_rect().height() - ISLAND - 2.0 * EDGE - 4.0 * BETWEEN;
-    let session = state.session;
+    // Ce que l'en-tête, le pied et les marges laissent de la fenêtre.
+    let most = ui.ctx().content_rect().height() - TABS - FOOTER - 2.0 * EDGE;
     let document = session.document();
     let (labels, shape) = (document.labels(), document.cabling().shape);
     let changes = session.changes();
@@ -130,9 +124,11 @@ fn content(ui: &mut Ui, palette: &Palette, state: &State<'_>, width: f32) -> Opt
         if changes {
             said(ui, palette, words::OWN_SHAPE, width, None);
         }
-        menu_rule(ui, palette, width);
-        if tick(ui, palette, legend::NAME, state.legend, width).clicked() {
-            picked = Some(Ask::Legend(!state.legend));
+        if let Some(is_shown) = legend {
+            menu_rule(ui, palette, width);
+            if tick(ui, palette, legend::NAME, is_shown, width).clicked() {
+                picked = Some(Ask::Legend(!is_shown));
+            }
         }
         if !changes {
             menu_rule(ui, palette, width);
@@ -290,12 +286,7 @@ fn related(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Opt
     let picked = rank.and_then(|rank| relations::SHOWS.get(rank));
     let picked = picked.map(|(one, _)| Ask::Relations(*one));
     said(ui, palette, &relations::here(session), width, None);
-    if session.changes() {
-        return picked;
-    }
-    // Le bouton « Relation » n'est pas là : leur liste s'ouvre d'ici.
-    let line = Line::new(Role::MenuItem, listing::OPEN_ALL, width).show(ui, palette);
-    picked.or_else(|| line.clicked().then_some(Ask::Relation(Pick::All)))
+    picked
 }
 
 /// Les trois formes.

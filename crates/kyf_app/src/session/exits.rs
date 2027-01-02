@@ -133,6 +133,7 @@ impl Session {
 
     /// Choisit ces objets sur la page que l'on vient d'ouvrir, et les amène à l'écran.
     pub fn arrive(&mut self, objects: &[ObjectId], insets: Insets) {
+        self.uncover(objects);
         self.select_only(objects.iter().cloned());
         if let Some(first) = self.selection().first().cloned() {
             self.move_keyboard(&first);

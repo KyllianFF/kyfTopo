@@ -1,6 +1,7 @@
 //! Un équipement dans le tiroir : « Général » et « Réseau ».
 
 use super::{device_named, port_named, quoted};
+use crate::addresses;
 use kyf_model::{Device, DeviceSize, Document, ObjectId, fold, one_line};
 use std::collections::HashSet;
 use std::net::IpAddr;
@@ -18,6 +19,8 @@ pub struct DeviceDetails<'a> {
     pub size: DeviceSize,
     /// L'adresse de gestion, telle qu'écrite.
     pub address: Option<&'a str>,
+    /// Celle de l'en-tête.
+    pub main: Option<MainAddress>,
     /// Les ports qui ont une adresse, dans l'ordre de l'équipement.
     pub port_addresses: Vec<PortAddress<'a>>,
     /// « Ports 28 ».
@@ -28,6 +31,36 @@ pub struct DeviceDetails<'a> {
     pub address_note: Option<String>,
     /// Sous les adresses des ports, s'il y en a.
     pub ports_note: Option<&'static str>,
+}
+
+/// L'adresse de l'en-tête : celle de gestion, sinon celle que montre le plan. S'il y en a plusieurs, la première.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MainAddress {
+    /// Telle qu'écrite, masque compris.
+    pub text: String,
+    /// La même sans son masque, à copier. `None` : « DHCP », ou un texte qui ne se lit pas.
+    pub bare: Option<String>,
+}
+
+impl MainAddress {
+    fn of(text: &str) -> Option<Self> {
+        let line = one_line(text);
+        let parts = line.split([',', ';']).map(str::trim);
+        let first = parts.into_iter().find(|part| !part.is_empty())?;
+        let reads = |text: &str| addresses::read(text).is_ok();
+        let mut words = first.split_whitespace();
+        // `10.0.0.1 255.255.255.0` est une seule adresse ; `10.0.0.1 10.0.0.2`, deux.
+        let text = if !reads(first) && words.clone().all(reads) {
+            words.next().unwrap_or(first)
+        } else {
+            first
+        };
+        let end = text.find(|sign: char| sign == '/' || sign.is_whitespace());
+        Some(Self {
+            text: text.to_owned(),
+            bare: reads(text).then(|| text[..end.unwrap_or(text.len())].to_owned()),
+        })
+    }
 }
 
 /// L'adresse d'un port.
@@ -83,6 +116,9 @@ pub fn device<'a>(document: &'a Document, id: &ObjectId) -> Option<DeviceDetails
         locked: device.locked,
         size: device.size,
         address,
+        main: address
+            .or_else(|| device.shown_address())
+            .and_then(MainAddress::of),
         port_addresses,
         ports: device.interfaces.len(),
         addresses: different.len(),
@@ -133,5 +169,33 @@ pub fn address_doubt(text: &str) -> Option<String> {
             (prefix > most).then(|| format!("/{} : le préfixe va de 0 à {most}.", quoted(written)))
         }
         Some((_, None)) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn l_adresse_de_l_en_tete_se_copie_sans_son_masque() {
+        for (written, text, bare) in [
+            ("10.0.99.13/24", "10.0.99.13/24", Some("10.0.99.13")),
+            (" 10.0.99.13 ", "10.0.99.13", Some("10.0.99.13")),
+            (
+                "10.0.99.13 255.255.255.0",
+                "10.0.99.13 255.255.255.0",
+                Some("10.0.99.13"),
+            ),
+            ("2001:db8:99::1/64", "2001:db8:99::1/64", Some("2001:db8:99::1")),
+            ("; 10.0.0.1/24, 10.0.0.2/24", "10.0.0.1/24", Some("10.0.0.1")),
+            ("10.0.0.1 10.0.0.2", "10.0.0.1", Some("10.0.0.1")),
+            ("DHCP", "DHCP", None),
+            ("10.0.0.300", "10.0.0.300", None),
+        ] {
+            let own = MainAddress::of(written).map(|own| (own.text, own.bare));
+            let expected = Some((text.to_owned(), bare.map(str::to_owned)));
+            assert_eq!(own, expected, "{written}");
+        }
+        assert_eq!(MainAddress::of(" , "), None);
     }
 }

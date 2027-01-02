@@ -1,7 +1,7 @@
 //! Le menu des vues (planche 2P) : tout le plan, ou un VLAN que l'on suit. Choisir une vue ne change ni le schéma ni son fichier.
 
 use crate::band::pill;
-use crate::bar::{Ask, BETWEEN, EDGE, ISLAND};
+use crate::bar::{Ask, EDGE, FOOTER};
 use crate::sheet::{Sheet, said};
 use crate::strip::HEIGHT as TABS;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
@@ -12,9 +12,8 @@ use crate::widgets::{
 use eframe::egui::{
     Align2, Context, Id, Rect, Response, ScrollArea, Sense, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
-use kyf_app::addressing::texts::OPEN as OPEN_ADDRESSING;
 use kyf_app::details::OPEN_VLANS;
-use kyf_app::following::{Known, texts};
+use kyf_app::following::{Known, beside, texts};
 use kyf_app::model::VlanId;
 use kyf_app::plan::Version;
 use kyf_app::session::Session;
@@ -33,8 +32,8 @@ const RING: f32 = 4.0;
 /// À partir de tant de VLAN, on les cherche.
 const SEARCHED: usize = 13;
 
-/// Sous la liste : un filet et les deux dernières lignes.
-const BELOW: f32 = 7.0 + 2.0 * ROW;
+/// Sous la liste : un filet et la dernière ligne.
+const BELOW: f32 = 7.0 + ROW;
 
 fn sheet() -> Sheet {
     Sheet {
@@ -64,25 +63,14 @@ pub fn known(ctx: &Context, session: &Session) -> Arc<Vec<Known>> {
     known
 }
 
-/// Le menu, sur son bouton. Rend la vue choisie.
-pub fn menu(button: &Response, palette: &Palette, session: &Session) -> Option<Ask> {
-    sheet().on(button, palette, |ui, width| content(ui, palette, session, width))?
-}
-
-/// Le même, par « ··· » dans la barre de titre, quand son bouton n'a pas la place : voir [`Sheet::low`].
-pub fn low(
-    ui: &Ui,
-    button: &Response,
-    palette: &Palette,
-    session: &Session,
-    opens: Option<bool>,
-) -> Option<Ask> {
-    sheet().low(ui, button, palette, opens, |ui, width| {
-        content(ui, palette, session, width)
+/// Le menu, sur son bouton. `steps` : « VLAN précédent » et « VLAN suivant » y sont, faute de place dans le pied. Rend la vue choisie.
+pub fn menu(button: &Response, palette: &Palette, session: &Session, steps: bool) -> Option<Ask> {
+    sheet().on(button, palette, |ui, width| {
+        content(ui, palette, session, steps, width)
     })?
 }
 
-fn content(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Option<Ask> {
+fn content(ui: &mut Ui, palette: &Palette, session: &Session, steps: bool, width: f32) -> Option<Ask> {
     let (takes, arrives) = (sheet().takes(ui), arrives(ui));
     let (known, own) = (known(ui.ctx(), session), session.followed());
     let all = Row::physical(own.is_none()).show(ui, palette, width);
@@ -91,6 +79,23 @@ fn content(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Opt
         all.request_focus();
     }
     menu_rule(ui, palette, width);
+    // Sous les noms : une ligne de menu laisse déjà 10 devant son texte.
+    let indent = MARK.0 + MARK.1 - 10.0;
+    if let Some(own) = own.filter(|_| steps) {
+        for (name, is_back) in [(texts::PREVIOUS, true), (texts::NEXT, false)] {
+            let other = beside(&known, own, is_back);
+            let line = Line::new(Role::MenuItem, name, width).indent(indent);
+            let line = if other.is_some() {
+                line
+            } else {
+                line.because(texts::ALONE)
+            };
+            if line.show(ui, palette).clicked() && other.is_some() {
+                picked = Some(Ask::Follow(other));
+            }
+        }
+        menu_rule(ui, palette, width);
+    }
     menu_title(ui, palette, texts::FOLLOW, width);
     if known.is_empty() {
         said(ui, palette, texts::NO_VLAN, width, None);
@@ -105,13 +110,9 @@ fn content(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Opt
         }
     }
     menu_rule(ui, palette, width);
-    // Sous les noms : une ligne de menu laisse déjà 10 devant son texte.
-    let indent = MARK.0 + MARK.1 - 10.0;
-    for (name, ask) in [(OPEN_VLANS, Ask::Vlans), (OPEN_ADDRESSING, Ask::Addressing)] {
-        let line = Line::new(Role::MenuItem, name, width).indent(indent);
-        if line.show(ui, palette).clicked() {
-            picked = Some(ask);
-        }
+    let line = Line::new(Role::MenuItem, OPEN_VLANS, width).indent(indent);
+    if line.show(ui, palette).clicked() {
+        picked = Some(Ask::Vlans);
     }
     if picked.is_some() {
         ui.close();
@@ -169,8 +170,8 @@ fn list(
     (takes, arrives): (bool, bool),
     width: f32,
 ) -> Option<VlanId> {
-    // Ce que laissent la barre de titre, les îlots, et le reste du menu.
-    let taken = TABS + 2.0 * (ISLAND + 2.0 * EDGE) + ui.min_rect().height() + BELOW + 2.0 * BETWEEN;
+    // Ce que laissent l'en-tête, le pied, et le reste du menu.
+    let taken = TABS + FOOTER + 2.0 * EDGE + ui.min_rect().height() + BELOW;
     let most = (ui.ctx().content_rect().height() - taken).min((SEARCHED - 1) as f32 * ROW);
     let most = most.max(3.0 * ROW);
     let mut picked = None;

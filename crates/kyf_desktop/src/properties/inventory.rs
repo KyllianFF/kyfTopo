@@ -2,34 +2,36 @@
 //! « Inventaire ». Plusieurs équipements choisis se règlent ensemble, d'un seul pas.
 
 use super::addresses::title;
-use super::panel::{BODY_PAD, ROWS, Row, See, UNDER_LABEL};
+use super::cable::section;
+use super::panel::{ROWS, Row, See, UNDER_LABEL};
 use super::pieces::{Note, Tone, label};
 use super::{Ask, Enter, Entry, Properties, Typed, entry_id};
 use crate::bar::{drop_down, menu_frame};
 use crate::canvas::signs;
-use crate::theme::{SMALL, TEXT, regular};
+use crate::theme::{Palette, SMALL, TEXT, regular, written as letters};
 use crate::widgets::{
     Button, Field, Glyph, Line, Look, SMALL_HEIGHT, announce, bound, clip_node, enter_field, focus_ring,
 };
 use eframe::egui::{
-    self, Id, Key, Modifiers, Order, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo,
-    accesskit::Role, pos2, vec2,
+    self, Color32, Id, Key, Modifiers, Order, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder,
+    Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use kyf_app::Command;
 use kyf_app::details::{self, Detail, DeviceText, Known, Together};
 use kyf_app::files::Work;
-use kyf_app::model::{ObjectId, Status};
+use kyf_app::model::{Criticality, ObjectId, Status};
 use kyf_app::plan::Version;
+use kyf_scene::font::Face;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Entre deux champs côte à côte, et la part du premier pour le statut et la criticité.
 const BETWEEN: f32 = 8.0;
-const STATUS_SHARE: f32 = 1.25 / 2.25;
-/// De part et d'autre du filet entre deux groupes.
-const AROUND_RULE: f32 = 11.0;
+const STATUS_SHARE: f32 = 1.24 / 2.24;
 /// La description, au moins et au plus. Plus longue, elle défile dans son champ : le statut reste sous la main.
-const DESCRIPTION: std::ops::RangeInclusive<f32> = 64.0..=166.0;
+const DESCRIPTION: std::ops::RangeInclusive<f32> = 48.0..=160.0;
+/// Les notes techniques, de la même façon : elles sont au bout de leur onglet, et ont plus de place.
+const NOTES: std::ops::RangeInclusive<f32> = 84.0..=320.0;
 /// Un signe dans une liste ou un champ : où est son milieu, et où commence le nom.
 const SIGN: (f32, f32) = (19.0, 34.0);
 /// La largeur des listes, puis ce que la coche y prend avant le signe.
@@ -61,7 +63,7 @@ pub(super) struct Inventory {
     back: Option<Entry>,
 }
 
-/// Les numéros que d'autres ont aussi, relus quand le schéma change.
+/// Ce qui étonne dans ces textes : un numéro que d'autres ont aussi, une passerelle hors du sous-réseau. Relu quand le schéma change.
 struct Numbers {
     key: (Work, ObjectId, Version),
     all: HashMap<DeviceText, Note>,
@@ -89,16 +91,64 @@ struct Spot<'a> {
     hint: &'a str,
 }
 
+/// Le signe d'un choix.
+#[derive(Clone, Copy)]
+enum Sign {
+    Status(Status),
+    /// Une, deux ou trois barres pleines, et un tiret quand elle n'est pas précisée. Le mot dit la même chose.
+    Criticality(Option<Criticality>),
+}
+
+/// Les barres de la criticité : leur largeur, leur hauteur, et d'une à l'autre.
+const BAR: f32 = 3.0;
+const BARS: [f32; 3] = [4.0, 8.0, 12.0];
+const NEXT_BAR: f32 = 5.0;
+
+impl Sign {
+    fn paint(self, painter: &egui::Painter, palette: &Palette, ink: Color32, center: Pos2) {
+        let level = match self {
+            Self::Status(status) => return signs::paint(painter, palette, ink, center, status),
+            Self::Criticality(level) => level,
+        };
+        let full = match level {
+            None => {
+                let line = Stroke::new(1.5, ink);
+                painter.hline(center.x - 4.0..=center.x + 4.0, center.y, line);
+                return;
+            }
+            Some(Criticality::Normal) => 1,
+            Some(Criticality::Important) => 2,
+            Some(Criticality::Critical) => 3,
+        };
+        let (left, bottom) = (center.x - NEXT_BAR - BAR / 2.0, center.y + 6.0);
+        for (rank, height) in BARS.into_iter().enumerate() {
+            let at = pos2(left + rank as f32 * NEXT_BAR, bottom - height);
+            let bar = Rect::from_min_size(at, vec2(BAR, height));
+            if rank < full {
+                painter.rect_filled(bar, 0, ink);
+            } else {
+                // Vide, et non pâle : il en manque une, en contraste élevé aussi.
+                painter.rect_stroke(
+                    bar,
+                    0,
+                    Stroke::new(1.0, ink.gamma_multiply(0.7)),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+    }
+}
+
 /// Un choix : son nom, ce qui est retenu, et sa liste.
 struct Pick<'a> {
     name: &'a str,
     /// Ce qui se lit, et son signe.
     shown: &'a str,
-    sign: Option<Status>,
+    sign: Option<Sign>,
     /// Ceux que l'on règle diffèrent.
     differs: bool,
     menu: f32,
-    lines: Vec<(&'a str, Option<Status>, bool)>,
+    lines: Vec<(&'a str, Sign, bool)>,
 }
 
 impl Inventory {
@@ -170,16 +220,6 @@ fn halves(ui: &Ui, share: f32) -> [Rect; 2] {
     [whole.with_max_x(middle), whole.with_min_x(middle + BETWEEN)]
 }
 
-/// Un filet entre deux groupes, sur toute la largeur du tiroir.
-fn divide(ui: &mut Ui, see: &See<'_>) {
-    ui.add_space(AROUND_RULE);
-    let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    let across = rule.expand2(vec2(BODY_PAD.x, 0.0));
-    let line = Stroke::new(1.0, see.palette.rule);
-    ui.painter().hline(across.x_range(), rule.center().y, line);
-    ui.add_space(AROUND_RULE);
-}
-
 impl Properties {
     /// Dans « Général » : la description, le statut et la criticité.
     pub(super) fn noted(&mut self, ui: &mut Ui, see: &See<'_>, device: &ObjectId, asks: &mut Vec<Ask>) {
@@ -195,42 +235,52 @@ impl Properties {
         self.state(ui, see, only, (status, criticality), asks);
     }
 
+    /// Dans « Réseau » : par où il sort, et qui lui donne les noms.
+    pub(super) fn reach(&mut self, ui: &mut Ui, see: &See<'_>, device: &ObjectId, asks: &mut Vec<Ask>) {
+        let Some(own) = see.session.document().device(device) else {
+            return;
+        };
+        for (rank, text) in [DeviceText::Gateway, DeviceText::Dns].into_iter().enumerate() {
+            if rank > 0 {
+                ui.add_space(ROWS);
+            }
+            let value = details::text_of(own, text);
+            self.text(ui, see, device, (text, &value), asks);
+        }
+    }
+
     /// L'onglet « Inventaire ».
     pub(super) fn inventory(&mut self, ui: &mut Ui, see: &See<'_>, device: &ObjectId, asks: &mut Vec<Ask>) {
-        use DeviceText::{AssetTag, Model, Rack, RackUnit, Room, Serial, Site, Vendor, Warranty};
+        use DeviceText::{AssetTag, Model, Notes, Rack, RackUnit, Room, Serial, Site, Vendor, Warranty};
         let Some(own) = see.session.document().device(device) else {
             return;
         };
         self.number(see, device);
         let value = |text| (text, details::text_of(own, text));
-        for (rank, row) in [[Vendor, Model], [Site, Room], [Rack, RackUnit]]
-            .into_iter()
-            .enumerate()
-        {
-            if rank == 1 {
-                for text in [Serial, AssetTag] {
-                    ui.add_space(ROWS);
-                    let (text, value) = value(text);
-                    self.text(ui, see, device, (text, &value), asks);
-                }
-                divide(ui, see);
-                title(ui, see.palette, details::PLACE);
-            }
-            if rank > 0 {
+        // Où il est, puis ce qu'il est. Un champ seul prend toute la largeur.
+        let place: [&[DeviceText]; 2] = [&[Site, Room], &[Rack, RackUnit]];
+        let hardware: [&[DeviceText]; 3] = [&[Vendor, Model], &[Serial], &[AssetTag, Warranty]];
+        for (title_of, rows) in [(details::PLACE, &place[..]), (details::HARDWARE, &hardware[..])] {
+            title(ui, see.palette, title_of);
+            for row in rows {
                 ui.add_space(ROWS);
-            }
-            let (name, places) = (row[0], halves(ui, 0.5));
-            self.beside(
-                ui,
-                (&format!("{name:?}"), places),
-                row.map(value),
-                |this, ui, (text, value)| {
+                let mut show = |this: &mut Self, ui: &mut Ui, text: DeviceText| {
+                    let (text, value) = value(text);
                     this.text(ui, see, device, (text, &value), asks);
-                },
-            );
+                };
+                match row {
+                    [left, right] => {
+                        let places = halves(ui, 0.5);
+                        self.beside(ui, (&format!("{left:?}"), places), [*left, *right], show);
+                    }
+                    _ => row.iter().for_each(|text| show(self, ui, *text)),
+                }
+            }
+            section(ui, see.palette);
         }
-        divide(ui, see);
-        let (text, value) = value(Warranty);
+        title(ui, see.palette, Entry::Detail(Notes).label());
+        ui.add_space(ROWS);
+        let (text, value) = value(Notes);
         self.text(ui, see, device, (text, &value), asks);
     }
 
@@ -280,7 +330,7 @@ impl Properties {
         };
         show(self, ui, (DeviceText::Vendor, vendor));
         notes(ui, [&vendor.1, &None]);
-        divide(ui, see);
+        section(ui, see.palette);
         title(ui, see.palette, details::PLACE);
         ui.add_space(ROWS);
         let row = [(DeviceText::Site, site), (DeviceText::Room, room)];
@@ -293,7 +343,7 @@ impl Properties {
         show(self, &mut half, (DeviceText::Rack, rack));
         ui.advance_cursor_after_rect(half.min_rect());
         notes(ui, [&rack.1, &None]);
-        divide(ui, see);
+        section(ui, see.palette);
         Note::new(Tone::Plain, details::ONE_BY_ONE.to_owned()).show(ui, see.palette);
     }
 
@@ -323,7 +373,7 @@ impl Properties {
         ui: &mut Ui,
         see: &See<'_>,
         devices: &[ObjectId],
-        (status, criticality): (Option<Status>, Option<Option<kyf_app::model::Criticality>>),
+        (status, criticality): (Option<Status>, Option<Option<Criticality>>),
         asks: &mut Vec<Ask>,
     ) {
         let statuses = details::STATUSES.iter();
@@ -332,21 +382,21 @@ impl Properties {
             Pick {
                 name: details::STATUS,
                 shown: status.map_or(details::DIFFERENT, details::status_name),
-                sign: status,
+                sign: status.map(Sign::Status),
                 differs: status.is_none(),
                 menu: STATUS_MENU,
                 lines: statuses
-                    .map(|(own, name)| (*name, Some(*own), status == Some(*own)))
+                    .map(|(own, name)| (*name, Sign::Status(*own), status == Some(*own)))
                     .collect(),
             },
             Pick {
                 name: details::CRITICALITY,
                 shown: criticality.map_or(details::DIFFERENT, details::criticality_name),
-                sign: None,
+                sign: criticality.map(Sign::Criticality),
                 differs: criticality.is_none(),
                 menu: CRITICALITY_MENU,
                 lines: criticalities
-                    .map(|(own, name)| (*name, None, criticality == Some(*own)))
+                    .map(|(own, name)| (*name, Sign::Criticality(*own), criticality == Some(*own)))
                     .collect(),
             },
         ];
@@ -375,10 +425,12 @@ impl Properties {
         let pick = Pick {
             name: details::STATUS,
             shown: details::status_name(own),
-            sign: Some(own),
+            sign: Some(Sign::Status(own)),
             differs: false,
             menu: STATUS_MENU,
-            lines: all.map(|(one, name)| (*name, Some(*one), own == *one)).collect(),
+            lines: all
+                .map(|(one, name)| (*name, Sign::Status(*one), own == *one))
+                .collect(),
         };
         let rank = self.pick(ui, see, &pick)?;
         details::STATUSES.get(rank).map(|(one, _)| *one)
@@ -393,7 +445,7 @@ impl Properties {
         let sign = |ui: &Ui, rect: Rect| {
             if let Some(sign) = pick.sign {
                 let at = pos2(rect.left() + SIGN.0, rect.center().y);
-                signs::paint(ui.painter(), palette, palette.ink, at, sign);
+                sign.paint(ui.painter(), palette, palette.ink, at);
             }
         };
         let indent = pick.sign.map_or(0.0, |_| SIGN.1 - 10.0);
@@ -428,9 +480,9 @@ impl Properties {
         }
         let mut picked = None;
         drop_down(&button, palette, pick.name, |ui| {
-            for (rank, (text, status, is_on)) in pick.lines.iter().enumerate() {
+            for (rank, (text, sign, is_on)) in pick.lines.iter().enumerate() {
                 let width = pick.menu.max(rect.width() - LIST_FRAME);
-                let indent = TICK + status.map_or(0.0, |_| SIGN.1 - 10.0);
+                let indent = TICK + SIGN.1 - 10.0;
                 let line = Line::new(Role::MenuItemRadio, text, width).indent(indent);
                 let line = line.on(*is_on).show(ui, palette);
                 let middle = line.rect.center().y;
@@ -438,11 +490,9 @@ impl Properties {
                     let at = pos2(line.rect.left() + 18.0, middle);
                     Glyph::Check.paint_in(ui.painter(), at, 14.0, palette.on_active);
                 }
-                if let Some(status) = status {
-                    let at = pos2(line.rect.left() + TICK + SIGN.0, middle);
-                    let ink = if *is_on { palette.on_active } else { palette.ink };
-                    signs::paint(ui.painter(), palette, ink, at, *status);
-                }
+                let at = pos2(line.rect.left() + TICK + SIGN.0, middle);
+                let ink = if *is_on { palette.on_active } else { palette.ink };
+                sign.paint(ui.painter(), palette, ink, at);
                 if line.clicked() && !is_on {
                     picked = Some(rank);
                 }
@@ -469,18 +519,24 @@ impl Properties {
         {
             notes.push(Note::new(Tone::Warning, said));
         }
+        let changes = see.session.changes();
+        let own = see.session.document().device(device);
+        let own = own.filter(|_| text == DeviceText::Gateway);
         let spot = Spot {
             device,
             devices: None,
             text,
             value,
-            hint: details::hint(text, see.session.changes()),
+            hint: own.map_or_else(
+                || details::hint(text, changes),
+                |own| details::gateway_hint(own, changes),
+            ),
         };
         self.field(ui, see, spot, notes, asks);
     }
 
     /// Relit qui d'autre a les mêmes numéros, si le schéma a changé. Les phrases d'un autre équipement s'oublient.
-    fn number(&mut self, see: &See<'_>, device: &ObjectId) {
+    pub(super) fn number(&mut self, see: &See<'_>, device: &ObjectId) {
         let key = (see.work, device.clone(), see.session.version());
         if self.inventory.numbers.as_ref().is_some_and(|own| own.key == key) {
             return;
@@ -490,6 +546,12 @@ impl Properties {
             self.inventory.noted = noted;
             self.inventory.notes.clear();
         }
+        let own = see.session.document().device(device);
+        let gateway = own.and_then(|own| {
+            let text = details::text_of(own, DeviceText::Gateway);
+            let said = details::gateway_doubt(own, &text)?;
+            Some((DeviceText::Gateway, Note::new(Tone::Warning, said)))
+        });
         let all = [DeviceText::Serial, DeviceText::AssetTag]
             .into_iter()
             .filter_map(|text| {
@@ -503,7 +565,7 @@ impl Properties {
             });
         self.inventory.numbers = Some(Numbers {
             key,
-            all: all.collect(),
+            all: all.chain(gateway).collect(),
         });
     }
 
@@ -527,7 +589,10 @@ impl Properties {
         }
         let typed = self.typed_in(&field).map(str::to_owned);
         let from = ui.cursor().top();
-        label(ui, see.palette, field.label());
+        // Le titre de la rubrique nomme déjà les notes techniques.
+        if text != DeviceText::Notes {
+            label(ui, see.palette, field.label());
+        }
         // Un champ qui dit « Différents » a de quoi se vider aussi.
         let is_filled = !spot.value.is_empty() || spot.hint == details::DIFFERENT;
         let empty = (spot.devices.is_some() && is_filled && see.session.changes())
@@ -536,10 +601,17 @@ impl Properties {
         if has_keyboard {
             self.inventory.empty = empty;
         }
-        ui.add_space(UNDER_LABEL);
+        if text != DeviceText::Notes {
+            ui.add_space(UNDER_LABEL);
+        }
         let height = if text.is_long() {
             let shown = typed.as_deref().unwrap_or(spot.value);
-            Field::height(ui, shown, ui.available_width(), DESCRIPTION)
+            let range = if text == DeviceText::Notes {
+                NOTES
+            } else {
+                DESCRIPTION
+            };
+            Field::height(ui, shown, ui.available_width(), range)
         } else {
             SMALL_HEIGHT
         };
@@ -549,7 +621,10 @@ impl Properties {
             name: field.label(),
             value: spot.value,
             hint: spot.hint,
-            font: regular(TEXT),
+            font: match text {
+                DeviceText::Gateway | DeviceText::Dns => letters(Face::Mono, TEXT),
+                _ => regular(TEXT),
+            },
             field: field.clone(),
         };
         let arrives = matches!(&self.enters, Some(Enter::Own(own)) if *own == field);
@@ -617,7 +692,7 @@ impl Properties {
     }
 
     /// Ce qui est tapé dans ce champ, s'il a le clavier.
-    fn typed_in(&self, field: &Entry) -> Option<&str> {
+    pub(super) fn typed_in(&self, field: &Entry) -> Option<&str> {
         let active = self.active.as_ref().filter(|active| active.typed.field == *field);
         active.map(|active| &*active.typed.text)
     }

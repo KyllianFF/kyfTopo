@@ -8,7 +8,7 @@ use kyf_edit::{Command, Refusal};
 use kyf_model::ObjectId;
 use std::sync::Arc;
 
-const TEXTS: [DeviceText; 10] = [
+const TEXTS: [DeviceText; 13] = [
     DeviceText::Description,
     DeviceText::Vendor,
     DeviceText::Model,
@@ -19,6 +19,9 @@ const TEXTS: [DeviceText; 10] = [
     DeviceText::Rack,
     DeviceText::RackUnit,
     DeviceText::Warranty,
+    DeviceText::Gateway,
+    DeviceText::Dns,
+    DeviceText::Notes,
 ];
 
 /// Chaque champ qui règle plusieurs objets, laissé vide ou fait d'espaces, ne change rien ; et ce qu'il montre ne compte pas.

@@ -46,7 +46,15 @@ pub(crate) fn alt_enter(window: &mut Window) {
     settle(window);
 }
 
+/// Va à cet onglet. Dans « Réseau », ce que le calcul de l'adressage ajoute déplace la suite : un clic donné avant sa fin tomberait à côté.
 pub(crate) fn tab(window: &mut Window, name: &str) {
+    tab_at_once(window, name);
+    if name == "Réseau" {
+        super::addressing::wait(window);
+    }
+}
+
+pub(crate) fn tab_at_once(window: &mut Window, name: &str) {
     let tab = window.query_all_by_role(Role::Tab).find(|tab| {
         let label = tab.accesskit_node().label().unwrap_or_default();
         label.starts_with(name)
@@ -106,11 +114,22 @@ pub(crate) fn value(window: &Window, name: &str) -> String {
     node.accesskit_node().value().unwrap_or_default()
 }
 
+/// Déplie « Taille sur le plan ».
+pub(crate) fn unfold_size(window: &mut Window, now: &str) {
+    let name = format!("Taille sur le plan : {now}");
+    window
+        .get_by_role_and_label(Role::Button, &name)
+        .click_accesskit();
+    window.run();
+    settle(window);
+}
+
 pub(crate) fn title(window: &Window) -> String {
     let place = window.query_all_by_role(Role::Heading);
     let titles = place.filter_map(|node| node.accesskit_node().label());
-    // Celui de sa rubrique « Relations » n'est pas le sien.
-    let titles = titles.filter(|title| !title.starts_with("Relations"));
+    // Ceux de ses rubriques ne sont pas le sien.
+    let own = ["Câbles", "Relations", "VLAN de ses ports"];
+    let titles = titles.filter(|title| !own.iter().any(|own| title.starts_with(own)));
     titles.collect::<Vec<_>>().join(" | ")
 }
 
@@ -120,8 +139,8 @@ fn un_clic_ouvre_le_tiroir_quand_il_a_la_place() {
     for (size, opens) in [
         ([470.0, 540.0], false),
         ([620.0, 540.0], false),
-        ([791.0, 700.0], false),
-        ([793.0, 700.0], true),
+        ([811.0, 700.0], false),
+        ([817.0, 700.0], true),
         ([1280.0, 800.0], true),
         ([3440.0, 1440.0], true),
     ] {
@@ -139,13 +158,16 @@ fn un_clic_ouvre_le_tiroir_quand_il_a_la_place() {
         assert!(all.contains_rect(own), "{size:?} {own:?}");
         let tools = area(&window, "Outils");
         if size[0] < 620.0 {
-            assert_eq!((own.width(), own.bottom()), (all.width(), all.bottom()));
+            assert_eq!(
+                (own.width(), own.bottom()),
+                (all.width(), area(&window, FOOT).top())
+            );
             assert!(!is_shown(&window, "Outils") && !is_shown(&window, SMALL));
         } else {
-            assert_eq!((own.width(), own.right()), (340.0, all.right() - 12.0));
+            assert_eq!((own.width(), own.right()), (360.0, all.right() - 12.0));
             assert!(!own.intersects(tools), "{size:?} {own:?} {tools:?}");
             let middle = if opens {
-                (size[0] - 352.0) / 2.0
+                (size[0] - 372.0) / 2.0
             } else {
                 size[0] / 2.0
             };
@@ -248,7 +270,7 @@ fn seul_un_clic_l_ouvre_et_il_suit_le_choix() {
 /// Un double clic renomme toujours sur le plan : le tiroir n'arrive pas sous le pointeur entre les deux clics, et le plan ne bouge pas.
 #[test]
 fn un_double_clic_renomme_toujours() {
-    for size in [[793.0, 700.0], [900.0, 700.0], [1280.0, 800.0]] {
+    for size in [[813.0, 700.0], [900.0, 700.0], [1280.0, 800.0]] {
         for name in ["PC-201", "SW-Core", "PC-101"] {
             let mut window = sized(size, Sample::Siege);
             let (place, before) = (at(&window, name), view(&window));
@@ -268,7 +290,7 @@ fn le_plan_laisse_voir_l_equipement() {
     for size in [
         [470.0, 540.0],
         [620.0, 540.0],
-        [793.0, 700.0],
+        [813.0, 700.0],
         [900.0, 700.0],
         [1280.0, 800.0],
     ] {
@@ -388,7 +410,7 @@ fn hors_de_la_vue_l_equipement_revient() {
                 let what = format!("{size:?} {away:?} {by_menu}");
                 let seen = |window: &Window| {
                     let icon = places(window, "SW-Core").0;
-                    let hides = [DRAWER, TITLE_BAR, STEPS, "Commandes", "Outils"];
+                    let hides = [DRAWER, TITLE_BAR, FOOT, "Outils"];
                     let mut hides = hides.into_iter().filter(|name| is_shown(window, name));
                     let is_bare = hides.all(|name| !area(window, name).intersects(icon));
                     is_bare && window.ctx.content_rect().contains_rect(icon)
@@ -466,7 +488,7 @@ fn tout_voir_cadre_au_dessus_du_tiroir() {
     click_on(&mut window, "SW-Core");
     alt_enter(&mut window);
     // Dans un champ, le raccourci ne vise pas le plan.
-    let blank = area(&window, DRAWER).center_bottom() - vec2(0.0, 20.0);
+    let blank = area(&window, DRAWER).left_bottom() + vec2(5.0, -20.0);
     click(&mut window, blank, Modifiers::NONE);
     window.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
     window.run();
@@ -483,6 +505,7 @@ fn tout_voir_cadre_au_dessus_du_tiroir() {
 fn ctrl_z_d_un_champ_intact_ne_touche_que_le_schema() {
     let mut window = wide();
     show(&mut window, "PC-101");
+    unfold_size(&mut window, "Normal");
     window.get_by_role_and_label(Role::RadioButton, "Grand").click();
     window.run();
     tab(&mut window, "Réseau");
@@ -502,6 +525,7 @@ fn ctrl_z_d_un_champ_intact_ne_touche_que_le_schema() {
 fn ctrl_z_menu_affichage_ouvert_ne_defait_qu_une_chose() {
     let mut window = wide();
     show(&mut window, "PC-101");
+    unfold_size(&mut window, "Normal");
     window.get_by_role_and_label(Role::RadioButton, "Grand").click();
     window.run();
     let large = device(&window, "PC-101");
@@ -900,6 +924,13 @@ fn la_taille_et_le_verrou_s_annulent_d_un_pas() {
     let mut window = wide();
     show(&mut window, "SW-Core");
     let before = window.state().session().document().clone();
+    // Repliée, elle dit la taille ; dépliée, elle le reste d'un équipement à l'autre.
+    assert!(
+        window
+            .query_by_role_and_label(Role::RadioButton, "Grand")
+            .is_none()
+    );
+    unfold_size(&mut window, "Normal");
     window.get_by_role_and_label(Role::RadioButton, "Grand").click();
     window.run();
     settle(&mut window);
@@ -916,11 +947,18 @@ fn la_taille_et_le_verrou_s_annulent_d_un_pas() {
         "Description",
         "Statut : En service",
         "Criticité : Non précisée",
-        "Normal",
+        "Ajouter un câble",
     ] {
         key(&mut window, Key::Tab);
         assert_eq!(focused(&window).as_deref(), Some(own));
     }
+    // Une ligne et son nom pour les câbles, « Ajouter » pour les relations, puis la taille.
+    for _ in 0..4 {
+        key(&mut window, Key::Tab);
+    }
+    assert_eq!(focused(&window).as_deref(), Some("Taille sur le plan : Normal"));
+    key(&mut window, Key::Tab);
+    assert_eq!(focused(&window).as_deref(), Some("Normal"));
     key(&mut window, Key::ArrowRight);
     assert_eq!(focused(&window).as_deref(), Some("Grand"));
     assert!(chosen(&window, "Grand"));
@@ -973,8 +1011,13 @@ fn le_clavier_suffit() {
         key(&mut window, Key::ArrowLeft);
     }
     assert_eq!(focused(&window).as_deref(), Some("Général"));
-    // Le nom, la description, le statut, la criticité, la taille.
-    for _ in 0..5 {
+    unfold_size(&mut window, "Normal");
+    window
+        .get_by_role_and_label(Role::Button, "Criticité : Non précisée")
+        .focus();
+    window.run();
+    // « Ajouter » un câble, le câble et son nom, « Ajouter » une relation, le titre de la taille, puis elle.
+    for _ in 0..6 {
         key(&mut window, Key::Tab);
     }
     assert!(
@@ -1009,6 +1052,7 @@ fn le_lecteur_d_ecran_a_tout_ce_qui_se_voit() {
             .query_by_role_and_label(Role::TabPanel, "Général")
             .is_some()
     );
+    unfold_size(&mut window, "Normal");
     assert!(
         window
             .query_by_role_and_label(Role::RadioGroup, "Taille sur le plan")
@@ -1071,7 +1115,7 @@ fn proprietes_est_au_clic_droit_a_toutes_les_tailles() {
     for size in [
         [470.0, 540.0],
         [620.0, 540.0],
-        [791.0, 600.0],
+        [811.0, 600.0],
         [900.0, 700.0],
         [3440.0, 1440.0],
     ] {
@@ -1119,7 +1163,7 @@ fn tiroir_ouvert_la_petite_barre_ne_cache_rien() {
     let (mut whole, mut sign) = (0, 0);
     for size in [
         [620.0, 540.0],
-        [793.0, 600.0],
+        [813.0, 600.0],
         [900.0, 700.0],
         [1280.0, 800.0],
         [3440.0, 1440.0],
@@ -1155,10 +1199,10 @@ fn tiroir_ouvert_la_petite_barre_ne_cache_rien() {
     assert!(whole > 0 && sign > 0, "{whole} {sign}");
 }
 
-/// Verrouillé : le type se lit en entier, et le mot laisse sa place au cadenas.
+/// Verrouillé : le type se lit en entier, et le cadenas le dit en haut, à gauche des boutons.
 #[test]
 fn verrouille_ne_coupe_pas_le_type() {
-    for (name, says) in [("SW-Etage1", false), ("PC-101", true)] {
+    for name in ["SW-Etage1", "PC-101"] {
         let mut window = wide();
         show(&mut window, name);
         window.get_by_label("Actions sur l'équipement").click();
@@ -1178,7 +1222,14 @@ fn verrouille_ne_coupe_pas_le_type() {
             })
             .collect();
         assert!(drawn.contains(&kind), "{kind} {drawn:?}");
-        assert_eq!(drawn.contains(&"Verrouillé".to_owned()), says, "{name}");
+        // Au survol du cadenas, son mot.
+        let more = window.get_by_label("Actions sur l'équipement").rect();
+        window.event(Event::PointerMoved(more.center() - vec2(28.0, 0.0)));
+        window.run_steps(60);
+        let drawn = window.output().shapes.iter().any(
+            |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Verrouillé"),
+        );
+        assert!(drawn, "{name}");
     }
 }
 
@@ -1350,8 +1401,8 @@ mod images {
             for size in [
                 [470.0, 540.0],
                 [620.0, 540.0],
-                [791.0, 600.0],
-                [793.0, 600.0],
+                [811.0, 600.0],
+                [813.0, 600.0],
                 [900.0, 700.0],
                 [1280.0, 800.0],
                 [3440.0, 1440.0],

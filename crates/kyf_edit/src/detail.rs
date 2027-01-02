@@ -10,14 +10,14 @@ impl DeviceText {
     /// Caractères de ce texte, au plus.
     pub const fn most(self) -> usize {
         match self {
-            Self::Description => MAX_LONG_DETAIL,
+            Self::Description | Self::Notes => MAX_LONG_DETAIL,
             _ => MAX_DETAIL,
         }
     }
 
     /// Vrai s'il a plusieurs lignes.
     pub const fn is_long(self) -> bool {
-        matches!(self, Self::Description)
+        matches!(self, Self::Description | Self::Notes)
     }
 
     /// Ce qui en est gardé : sans signe caché, sur une ligne s'il est court.
@@ -42,6 +42,9 @@ impl DeviceText {
             Self::Rack => &details.rack,
             Self::RackUnit => &details.rack_unit,
             Self::Warranty => &details.warranty,
+            Self::Gateway => &details.gateway,
+            Self::Dns => &details.dns,
+            Self::Notes => &details.notes,
         }
     }
 
@@ -57,6 +60,9 @@ impl DeviceText {
             Self::Rack => &mut details.rack,
             Self::RackUnit => &mut details.rack_unit,
             Self::Warranty => &mut details.warranty,
+            Self::Gateway => &mut details.gateway,
+            Self::Dns => &mut details.dns,
+            Self::Notes => &mut details.notes,
         }
     }
 }

@@ -54,7 +54,8 @@ fn un_point_de_la_revue_mene_a_sa_page() {
     window.state_mut().session_mut().play(&add).unwrap().unwrap();
     settle(&mut window);
     assert_eq!(window.state().session().page(), 1);
-    press(&mut window, "Revue");
+    let review = review_name(&window, Role::Button).unwrap();
+    press(&mut window, &review);
     let start = Instant::now();
     while !window.state().review().is_settled(window.state().session()) {
         assert!(start.elapsed() < Duration::from_secs(60), "la revue n'arrive pas");

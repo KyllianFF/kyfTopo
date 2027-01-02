@@ -414,6 +414,8 @@ impl Session {
     }
 
     fn leave(&mut self) {
+        // Un voisinage ne vaut que pour sa page, qui se retrouvera telle qu'avant lui.
+        self.leave_near();
         self.pages.stamp += 1;
         let left = self.looked();
         // Une page encore jamais dessinée n'a rien à retenir de plus que ce qu'elle avait.
@@ -480,16 +482,21 @@ impl Session {
 
     /// Reprend une page là où on l'avait laissée, à la taille de maintenant.
     fn look_from(&mut self, look: Option<Look>) {
-        let (now, room) = (self.size, self.room);
         let Some(look) = look else {
             self.frame = None;
             if !self.is_undrawn {
-                self.fit(room);
+                self.fit(self.room);
             }
             return;
         };
-        (self.size, self.frame) = (look.size, look.frame);
-        self.set_view(look.view);
+        self.look_back(look.view, look.size, look.frame);
+    }
+
+    /// Reprend une vue prise quand la zone de dessin avait cette taille.
+    pub(super) fn look_back(&mut self, view: View, size: Point, frame: Option<Frame>) {
+        let (now, room) = (self.size, self.room);
+        (self.size, self.frame) = (size, frame);
+        self.set_view(view);
         self.reframe(now.x, now.y, room, false);
         self.size = now;
     }
@@ -515,6 +522,7 @@ impl Session {
         if let (Some(new), Some(source)) = (new, turn.like) {
             // Elle montre la même chose, dessinée pareil et vue du même endroit.
             let left = if source == self.pages.here {
+                self.leave_near();
                 Some(self.looked())
             } else {
                 self.pages.left.get(&source).cloned()

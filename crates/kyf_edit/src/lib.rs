@@ -42,7 +42,7 @@ pub use kyf_model::Counted;
 pub use notes::{NOTE_WIDTHS, NoteCommand, is_written};
 pub use pages::{PageCommand, Paged, page_name, plan_on};
 pub use paste::{Clip, Unique};
-pub use port::{port_use, vlan_owner};
+pub use port::{port_use, vlan_owner, vlans_after};
 pub use ports::{
     PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, port_of, ports,
     reconnect_ports,
@@ -414,6 +414,12 @@ pub enum DeviceText {
     RackUnit,
     /// La fin de sa garantie.
     Warranty,
+    /// Sa passerelle par défaut.
+    Gateway,
+    /// Ses serveurs DNS, en texte libre.
+    Dns,
+    /// Ce qu'il faut savoir de lui, sur plusieurs lignes.
+    Notes,
 }
 
 /// Un réglage d'un port.
@@ -423,6 +429,8 @@ pub enum PortSetting {
     Disabled(bool),
     /// Son débit ; `None` : il n'en dit plus.
     Speed(Option<Speed>),
+    /// Ce que l'on en note, sur une ligne ; vide : rien.
+    Description(String),
     /// Ses VLAN. Dans un agrégat, c'est l'agrégat qui change, pour tous ses ports : voir [`vlan_owner`].
     Vlans(VlanSetting),
 }
@@ -442,6 +450,9 @@ pub enum VlanSetting {
     Untagged(Option<VlanId>),
     /// Les VLAN tagués seuls. Un port sans réglage, ou en accès, passe en trunk : sinon ils ne compteraient pas.
     Tagged(Option<VlanList>),
+    /// Ce VLAN tagué en plus des autres. Un port sans réglage, ou en accès, passe en trunk. Rien ne change s'il le porte déjà, tagué ou
+    /// non, ou si sa liste n'a plus de place.
+    AlsoTagged(VlanId),
     /// Le VLAN voix seul. Il ne compte qu'en accès ; le mode ne change pas.
     Voice(Option<VlanId>),
     /// En accès, avec l'un de ces VLAN ou les deux. Avec la voix seule, chacun garde son mode, comme [`Self::Voice`].

@@ -441,7 +441,10 @@ fn une_declaration_en_cours_se_garde_ou_se_dit_perdue() {
         ("la croix", |window| {
             press(window, Role::Button, "Fermer les VLAN du schéma")
         }),
-        ("la revue", |window| press(window, Role::Button, "Revue")),
+        ("la revue", |window| {
+            let name = review_name(window, Role::Button).unwrap();
+            press(window, Role::Button, &name);
+        }),
         ("les propriétés", |window| {
             click(window, egui::pos2(300.0, 420.0), Modifiers::NONE);
             click_on(window, "SW-Core");
@@ -527,13 +530,11 @@ fn en_lecture_seule_la_liste_se_lit() {
     }
 }
 
-/// Ce que dit le bandeau.
-fn band(window: &Window) -> Option<String> {
-    let own = window.state().session().followed()?;
-    let start = format!("VLAN {own}, ");
-    let all = window.query_all_by(|node| node.label().is_some_and(|label| label.starts_with(&start)));
-    let mut all = all.filter_map(|node| node.accesskit_node().label());
-    is_shown(window, "VLAN suivi").then(|| all.next())?
+/// Ce que le pied dit du VLAN suivi.
+fn followed(window: &Window) -> Option<String> {
+    let name = super::follow::view_name(window);
+    let own = name.strip_prefix("Vue\u{a0}: ").map(str::to_owned);
+    own.filter(|own| own.starts_with("VLAN "))
 }
 
 /// « Voir où il passe » ferme le panneau et montre le VLAN. Ce n'est pas modifier : en lecture seule aussi.
@@ -563,14 +564,14 @@ fn voir_ou_il_passe_suit_le_vlan() {
             assert_eq!((session.document(), session.version()), (&before, version));
             assert!(!is_shown(&window, PANEL) && is_open(&window), "{size:?}");
             assert!(
-                band(&window).unwrap().starts_with("VLAN 20, Serveurs"),
+                followed(&window).unwrap().starts_with("VLAN 20, Serveurs"),
                 "{size:?}"
             );
         }
     }
 }
 
-/// Le nom qui se tapait s'écrit d'abord, et le bandeau le dit.
+/// Le nom qui se tapait s'écrit d'abord, et le pied le dit.
 #[test]
 fn voir_ou_il_passe_garde_le_nom_tape() {
     let mut window = panel([1280.0, 800.0]);
@@ -579,7 +580,7 @@ fn voir_ou_il_passe_garde_le_nom_tape() {
     press(&mut window, Role::TextInput, &field(20));
     retype(&mut window, "Machines");
     press(&mut window, Role::Button, SEE);
-    assert!(band(&window).unwrap().starts_with("VLAN 20, Machines"));
+    assert!(followed(&window).unwrap().starts_with("VLAN 20, Machines"));
     one_step(&mut window, &before);
 }
 
@@ -645,7 +646,7 @@ fn le_menu_des_vues_garde_sa_derniere_ligne() {
     }
 }
 
-/// Renommer, recolorer ou retirer le VLAN que l'on suit : le bandeau reste juste. Plus rien ne le nomme : la vue physique.
+/// Renommer, recolorer ou retirer le VLAN que l'on suit : le pied reste juste. Plus rien ne le nomme : la vue physique.
 #[test]
 fn le_vlan_suivi_change_ou_disparait() {
     let mut window = panel([1280.0, 800.0]);
@@ -656,7 +657,7 @@ fn le_vlan_suivi_change_ou_disparait() {
     press(&mut window, Role::TextInput, &field(20));
     retype(&mut window, "Machines");
     key(&mut window, Key::Enter);
-    assert!(band(&window).unwrap().starts_with("VLAN 20, Machines"));
+    assert!(followed(&window).unwrap().starts_with("VLAN 20, Machines"));
     press(&mut window, Role::RadioButton, "Rouge");
     let tint = |window: &Window| {
         let session = window.state().session();
@@ -666,13 +667,13 @@ fn le_vlan_suivi_change_ou_disparait() {
     undo(&mut window);
     assert_ne!(tint(&window), red);
     press(&mut window, Role::Button, REMOVE);
-    assert!(band(&window).unwrap().starts_with("VLAN 20, sans nom"));
+    assert!(followed(&window).unwrap().starts_with("VLAN 20, sans nom"));
     for _ in 0..2 {
         window.state_mut().session_mut().undo().unwrap();
     }
     settle(&mut window);
     assert_eq!(document(&window), start);
-    assert!(band(&window).unwrap().starts_with("VLAN 20, Serveurs"));
+    assert!(followed(&window).unwrap().starts_with("VLAN 20, Serveurs"));
 
     // Aucun câble ne porte le 77.
     window.state_mut().session_mut().follow(Some(number(77)));
@@ -680,7 +681,7 @@ fn le_vlan_suivi_change_ou_disparait() {
     unfold(&mut window, 77);
     press(&mut window, Role::Button, REMOVE);
     assert_eq!(window.state().session().followed(), None);
-    assert!(!is_shown(&window, "VLAN suivi"));
+    assert_eq!(followed(&window), None);
 }
 
 /// Un schéma vide, en lecture seule : la croix garde le clavier, et Échap ferme.

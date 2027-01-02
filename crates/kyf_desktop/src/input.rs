@@ -47,6 +47,7 @@ pub fn key(key: egui::Key, physical: Option<egui::Key>, modifiers: egui::Modifie
         egui::Key::Escape => Key::Escape,
         egui::Key::Menu => Key::Menu,
         egui::Key::F2 => Key::F2,
+        egui::Key::F6 => Key::F6,
         egui::Key::F10 => Key::F10,
         egui::Key::F12 => Key::F12,
         _ if !modifiers.command => return None,
@@ -90,6 +91,38 @@ pub fn spend_space(ctx: &egui::Context) {
             all.remove(rank);
         }
     });
+}
+
+/// Tenue avec Alt ou Ctrl, Entrée ou Espace n'est pas un clic : egui en ferait un sur le bouton qui a le clavier, « Annuler » ou « Désactiver ».
+/// Un champ garde les siennes. Vrai si c'est Alt+Entrée, sauf là où `answers` y répond déjà. À appeler avant tout le reste.
+pub fn spend_chords(ctx: &egui::Context, answers: impl Fn(egui::Id) -> bool) -> bool {
+    let focused = ctx.memory(|memory| memory.focused());
+    let Some(focused) = focused.filter(|_| !ctx.text_edit_focused()) else {
+        return false;
+    };
+    let answers = answers(focused);
+    let mut asks = false;
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            let Event::Key {
+                key: key @ (egui::Key::Enter | egui::Key::Space),
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            let is_own = *key == egui::Key::Enter && modifiers.alt && !modifiers.command;
+            if !modifiers.alt && !modifiers.command || is_own && answers {
+                return true;
+            }
+            asks |= is_own && !repeat;
+            false
+        });
+    });
+    asks
 }
 
 /// Une ligne de menu vient d'être choisie : si c'est par Entrée, cette touche ne ferme pas le champ qui s'ouvre. Ce qui est tapé ensuite

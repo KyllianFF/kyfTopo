@@ -225,7 +225,7 @@ fn annuler_se_grise_aussi() {
     key(&mut window, Key::Delete);
     settle(&mut window);
     let undo = |window: &Window| {
-        let steps = area(window, STEPS);
+        let steps = area(window, FOOT);
         let all = window.query_all_by_role(Role::Button);
         let mut all = all.filter(|node| steps.contains_rect(node.rect()));
         !all.next().unwrap().accesskit_node().is_disabled()
@@ -298,7 +298,7 @@ fn regarder_reste_possible() {
     window.run();
     open_legend(&mut window);
     assert!(is_shown(&window, "Légende"));
-    let export = window.get_by_label("Exporter…");
+    let export = window.get_by_role_and_label(Role::Button, "Exporter");
     assert!(!export.accesskit_node().is_disabled());
 }
 

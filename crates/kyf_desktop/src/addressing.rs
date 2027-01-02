@@ -9,7 +9,7 @@ mod reader;
 mod rows;
 mod table;
 
-use crate::bar::{BETWEEN, Bars, EDGE, MEDIUM};
+use crate::bar::{Bars, EDGE, FOOTER, MEDIUM};
 use crate::drawer::{Room, low};
 use crate::review::edits;
 use crate::strip::HEIGHT as TABS;
@@ -26,11 +26,11 @@ use std::sync::Arc;
 
 /// Sa largeur, au plus : une ligne plus longue se suit mal des yeux.
 const WIDEST: f32 = 1600.0;
-/// Sa hauteur sous la barre du bas : la part de la fenêtre, puis au moins et au plus.
+/// Sa hauteur sous la barre des outils : la part de la fenêtre, puis au moins et au plus.
 const HIGH: (f32, f32, f32) = (0.44, 240.0, 460.0);
 /// De quoi montrer sept lignes du tableau.
 const SEVEN: f32 = 326.0;
-/// Moins haute, la fenêtre n'a pas la place du plan, de la barre du bas et de lui : il la couvre.
+/// Moins haute, la fenêtre n'a pas la place du plan, de la barre des outils et de lui : il la couvre.
 const SHORT: f32 = 520.0;
 /// À partir de cette largeur, la plage ouverte est à côté du tableau.
 const BESIDE: f32 = 1160.0;
@@ -41,7 +41,7 @@ pub struct Place {
     rect: Rect,
     /// Ce qu'il prend en bas quand il n'a pas toute la hauteur, sa marge comprise.
     reserve: f32,
-    /// Sur toute la largeur, à la place de la barre du bas.
+    /// Sur toute la largeur, à la place de la barre des outils.
     is_below: bool,
     /// Deux lignes par plage.
     is_narrow: bool,
@@ -71,9 +71,9 @@ impl Place {
         // Sept lignes, si le plan garde plus de la moitié de la fenêtre.
         let seven = SEVEN.min(0.47 * all.height());
         let height = (share * all.height()).max(seven).round().clamp(least, most);
-        let bottom = all.bottom() - EDGE;
+        let bottom = all.bottom() - FOOTER - EDGE;
         let top = if is_full {
-            all.top() + bars.top() - EDGE + BETWEEN
+            all.top() + bars.top()
         } else {
             bottom - height
         };
@@ -181,6 +181,8 @@ pub struct Panel {
     is_pressed: bool,
     /// Une adresse vient d'être choisie : le clavier lui reste.
     returns: bool,
+    /// Il s'ouvre sur cette adresse de cet équipement, dès que le calcul la connaît.
+    sought: Option<(ObjectId, IpAddr)>,
 }
 
 /// Le nom du tableau pour egui, puis celui du détail et du champ.
@@ -207,7 +209,7 @@ impl Panel {
         self.place.is_some()
     }
 
-    /// Sa place dans une fenêtre étroite, comme celle du tiroir. `None` s'il est sous la barre du bas, ou fermé.
+    /// Sa place dans une fenêtre étroite, comme celle du tiroir. `None` s'il est sous la barre des outils, ou fermé.
     pub fn room(&self) -> Option<Room> {
         let place = self.place.filter(|place| place.is_below)?;
         Some(Room {
@@ -217,7 +219,7 @@ impl Panel {
         })
     }
 
-    /// De combien il pousse la barre du bas.
+    /// De combien il pousse la barre des outils.
     pub fn raises(&self) -> f32 {
         let place = self.place.filter(|place| !place.is_below);
         place.map_or(0.0, |place| place.reserve)
@@ -273,6 +275,47 @@ impl Panel {
         (self.is_open, self.enters, self.rings) = (true, Some(Enter::Table), rings);
     }
 
+    /// Va à l'adresse de cet équipement : sa plage s'ouvre, et sa ligne est choisie. Le plan ne bouge pas.
+    pub fn seek(&mut self, device: ObjectId, address: IpAddr) {
+        self.sought = Some((device, address));
+    }
+
+    /// La cherche dans ce qui se montre. `is_last` : rien de plus récent ne viendra.
+    fn find(&mut self, is_last: bool) {
+        let Some(((device, address), own)) = self.sought.clone().zip(self.shown.clone()) else {
+            return;
+        };
+        let outside = own.ranges.len();
+        // Sinon dans ce qui n'est dans aucune plage.
+        let rows = own.range_of(address).into_iter();
+        let rows = rows.chain((rows_of(&own) > outside).then_some(outside));
+        let mut found = rows.filter_map(|row| {
+            let opened = if row < outside {
+                Opened::Range(row)
+            } else {
+                Opened::Outside
+            };
+            let rank = own.lines(opened).into_iter().position(|line| {
+                let spot = own.spot(line);
+                line.is_stop() && spot.address == Some(address) && spot.device == Some(&device)
+            });
+            Some((row, rank?))
+        });
+        let found = found.next().filter(|_| self.text.trim().is_empty());
+        if found.is_some() || is_last {
+            self.sought = None;
+        }
+        let Some((row, rank)) = found else { return };
+        self.stand(row);
+        self.refresh();
+        // Il est déjà choisi sur le plan.
+        let _ = self.choose(rank);
+        self.table.reveal(row);
+        if !self.views().1 {
+            self.enters = Some(Enter::Detail);
+        }
+    }
+
     /// Le ferme.
     pub fn close(&mut self) {
         (self.is_open, self.is_full, self.enters) = (false, false, None);
@@ -280,12 +323,13 @@ impl Panel {
 
     /// Un clic ailleurs : le clavier y reste.
     pub fn stay_out(&mut self) {
-        self.enters = None;
+        (self.enters, self.sought) = (None, None);
     }
 
     fn forget(&mut self) {
         (self.row, self.range, self.is_inside, self.line, self.mark) = (0, None, false, None, None);
         (self.shown, self.lines, self.enters) = (None, None, None);
+        self.sought = None;
         (self.is_full, self.searches) = (false, false);
         self.table.reset();
         self.detail.reset();
@@ -327,6 +371,7 @@ impl Panel {
             self.said = texts::FAILED.to_owned();
         }
         self.refresh();
+        self.find(!self.is_late(session));
     }
 
     /// Un résultat vient d'arriver, ou de partir avec son schéma : retrouve la plage où l'on en était.

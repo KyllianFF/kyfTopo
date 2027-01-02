@@ -847,10 +847,17 @@ fn la_barre_tient_a_toutes_les_tailles() {
 fn zoomer_ne_change_pas_la_forme_de_la_barre_pour_rien() {
     let (mut changes, mut steps) = (0, 0);
 
-    for sample in [Sample::Siege, Sample::Template(Template::DataCenter)] {
+    let samples = [Sample::Siege, Sample::Template(Template::DataCenter)];
+    // De plusieurs départs : d'un seul, le compte change du simple au triple selon la place des barres.
+    for (sample, start) in samples
+        .into_iter()
+        .flat_map(|own| [0.9, 1.0, 1.1].map(|start| (own, start)))
+    {
         let mut window = build(builder(Theme::Light, [470.0, 540.0], 1.0), sample);
         let links = window.state().session().document().links();
         let links: Vec<_> = links.iter().map(|link| link.id.clone()).collect();
+        let session = window.state_mut().session_mut();
+        session.zoom_to(session.view().zoom * start, Point::new(235.0, 246.0));
         let view = view(&window);
         for id in links {
             let session = window.state_mut().session_mut();
@@ -873,9 +880,9 @@ fn zoomer_ne_change_pas_la_forme_de_la_barre_pour_rien() {
             }
         }
     }
-    // Sans cette retenue, vingt-sept.
+    // Sans cette retenue, plus d'un cran sur dix.
     assert!(
-        steps > 300 && changes <= 5,
+        steps > 1200 && changes * 30 <= steps,
         "{changes} changements en {steps} crans"
     );
 }

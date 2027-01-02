@@ -4,7 +4,7 @@ use crate::{done, id, idle, ids, office, refused};
 use kyf_edit::{Command, Detail, DeviceText, Refusal};
 use kyf_model::{Criticality, DeviceDetails, Document, MAX_DETAIL, MAX_LONG_DETAIL, Status, noted};
 
-pub(crate) const TEXTS: [DeviceText; 10] = [
+pub(crate) const TEXTS: [DeviceText; 13] = [
     DeviceText::Description,
     DeviceText::Vendor,
     DeviceText::Model,
@@ -15,6 +15,9 @@ pub(crate) const TEXTS: [DeviceText; 10] = [
     DeviceText::Rack,
     DeviceText::RackUnit,
     DeviceText::Warranty,
+    DeviceText::Gateway,
+    DeviceText::Dns,
+    DeviceText::Notes,
 ];
 
 fn set(objects: &str, detail: Detail) -> Command {

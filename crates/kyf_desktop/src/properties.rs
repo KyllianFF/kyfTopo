@@ -8,24 +8,31 @@ pub mod all;
 mod bundles;
 mod cable;
 mod front;
+mod grant;
+mod head;
 mod inventory;
+mod opened;
 pub mod panel;
 pub(crate) mod pieces;
 mod port_fields;
+mod port_row;
 mod ports;
 pub mod related;
 mod relation;
 mod spare;
 mod union;
+mod vlan_filter;
 pub mod vlans;
 mod voice;
+mod wires;
 
 pub use cable::Deed;
 
 use crate::bar::Bars;
 use crate::drawer::{self, Room};
 use crate::drawings::Drawings;
-use crate::widgets::catch_up_in;
+use crate::input;
+use crate::widgets::{catch_up_in, enter_field_in};
 use eframe::egui::{Context, Event, Id, Key, Pos2, Rect, Ui, Vec2, vec2};
 use kyf_app::Command;
 use kyf_app::addressing::Offer;
@@ -34,7 +41,8 @@ use kyf_app::files::Work;
 use kyf_app::model::{DeviceSize, ObjectId, one_line};
 use kyf_app::plan::Version;
 use kyf_app::session::Session;
-use kyf_app::shortcuts::Action;
+use kyf_app::shortcuts::{self, Action, Chord};
+use std::collections::HashSet;
 
 /// Sa hauteur, en bas, quand plusieurs objets sont choisis : l'en-tête et une phrase.
 const SHORT: f32 = 98.0;
@@ -146,6 +154,23 @@ impl Active {
     }
 }
 
+/// Ctrl+A.
+fn takes_all(event: &Event) -> bool {
+    let Event::Key {
+        key,
+        physical_key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    let key = input::key(*key, *physical_key, *modifiers);
+    let line = key.and_then(|key| shortcuts::find(Chord::new(input::mods(*modifiers), key)));
+    line.is_some_and(|line| line.action == Action::SelectAll)
+}
+
 /// Ce que devient une saisie.
 enum Done {
     /// Elle s'écrit.
@@ -184,6 +209,8 @@ pub enum Ask {
         by_key: bool,
     },
     Do(Action),
+    /// Mettre l'équipement au milieu de la vue.
+    Center(ObjectId),
     Lock(bool),
     Size(DeviceSize),
     /// Aller à cet autre équipement.
@@ -207,9 +234,16 @@ pub enum Ask {
     Give(ObjectId, Option<ObjectId>, Offer),
     /// Noter cette relation, ajoutée depuis l'équipement.
     Relate(Command),
+    /// Donner un VLAN à des ports, et ce qu'il faut en dire une fois fait.
+    Grant(Command, String),
     /// Ne choisir que cette relation. `by_key` : le clavier va à elle dans le tiroir.
     Choose {
         relation: ObjectId,
+        by_key: bool,
+    },
+    /// Ne choisir que ce câble, de la même façon.
+    Cable {
+        cable: ObjectId,
         by_key: bool,
     },
     /// Revenir à la revue.
@@ -292,8 +326,16 @@ struct Press {
 /// Le tiroir, d'une image à l'autre. Rien n'en est gardé d'un lancement à l'autre.
 #[derive(Default)]
 pub struct Properties {
-    /// Il se voit dès que quelque chose est choisi.
+    /// Il se voit, sauf si sa place est prise. Rien de choisi le ferme : seul un clic ou une demande le rouvre, jamais un équipement que l'on
+    /// déplace, que l'on pose ou que l'on colle.
     is_open: bool,
+    /// On vient de le demander : il s'ouvre même si ce qui est choisi change à cette image.
+    is_asked: bool,
+    /// Ce que l'on a en main prend sa place : il revient pour ce qu'il montrait, et pour rien d'autre.
+    is_covered: bool,
+    /// Le schéma regardé, et ceux que l'on a quittés le tiroir ouvert : il y attend.
+    work: Option<Work>,
+    left: HashSet<Work>,
     /// L'utilisateur l'a fermé : un clic ne le rouvre plus.
     is_refused: bool,
     /// Sa place est prise : il attend, ouvert ou fermé comme il était.
@@ -319,6 +361,8 @@ pub struct Properties {
     waits: bool,
     /// Le plan doit peut-être lui faire place.
     slides: bool,
+    /// Un geste a mis là ce qui est choisi : le plan ne bouge pas dessous.
+    is_put: bool,
     /// Sa place vient de changer : la fenêtre n'a pas encore déplacé la vue pour sa nouvelle taille.
     is_new: bool,
     /// Le corps repart du haut.
@@ -329,17 +373,22 @@ pub struct Properties {
     offset: f32,
     /// Quand il a commencé à monter du bas.
     opened: Option<f64>,
+    heading: head::Heading,
     network: addresses::Network,
     spares: spare::Spares,
     ports: ports::Ports,
     inventory: inventory::Inventory,
     links: cable::Links,
     related: related::Related,
+    wired: wires::Wired,
+    granted: grant::Granted,
     picture: Option<(String, Drawings)>,
     /// On y est venu d'un point de la revue, pour ce que l'on montre : « Revue » y revient.
     from_review: bool,
     /// Ses boutons, ses onglets et ses champs, à la dernière image.
     own: Vec<Id>,
+    /// Le dernier clic dedans : le suivant, au même endroit, ne doit pas toucher autre chose.
+    guard: crate::guard::Guard,
 }
 
 impl Properties {
@@ -369,6 +418,7 @@ impl Properties {
             || self.ports.is_naming()
             || self.links.is_naming()
             || self.related.is_typing()
+            || self.granted.is_typing()
     }
 
     /// Vrai si le clavier est dans un champ où rien n'est tapé : Ctrl+Z est alors pour le schéma.
@@ -378,6 +428,31 @@ impl Properties {
             || self.ports.rests(ctx)
             || self.links.rests(ctx)
             || self.related.rests(ctx)
+            || self.granted.rests(ctx)
+    }
+
+    /// Vrai si le filtre des ports peut remettre ce que Ctrl+Z vient d'y défaire : Ctrl+Y est alors pour lui.
+    pub fn redoes(&self, ctx: &Context) -> bool {
+        self.ports.redoes(ctx)
+    }
+
+    /// Ctrl+A dans l'onglet Ports choisit ses ports, pas les équipements du plan. Dans un champ, il choisit le texte. À donner avant le plan.
+    /// `is_beside` : le dernier clic était dans le tiroir.
+    pub fn take_all(&mut self, ctx: &Context, is_beside: bool) {
+        let focused = ctx.memory(|memory| memory.focused());
+        let zone = self.own.get(self.ports.zone.clone()).unwrap_or_default();
+        let is_here = match focused {
+            Some(focused) => zone.contains(&focused),
+            None => is_beside && !zone.is_empty(),
+        };
+        if ctx.text_edit_focused() || !is_here {
+            return;
+        }
+        ctx.input_mut(|input| {
+            let count = input.events.len();
+            input.events.retain(|event| !takes_all(event));
+            self.ports.takes_all |= input.events.len() < count;
+        });
     }
 
     /// Vrai si le dernier champ quitté avait changé, que cela se soit écrit ou non.
@@ -388,6 +463,7 @@ impl Properties {
     /// L'ouvre, à toute taille. `enters` : le clavier va à son premier champ.
     pub fn open(&mut self, enters: bool) {
         (self.is_open, self.is_refused, self.waits) = (true, false, false);
+        self.is_asked = true;
         self.enters = enters.then_some(Enter::First);
         // Demandé : aucun second clic n'est attendu.
         self.calm = 0.0;
@@ -409,8 +485,11 @@ impl Properties {
     /// Le ferme : un clic ne le rouvrira plus. La saisie doit être gardée avant.
     pub fn close(&mut self) {
         (self.is_open, self.is_refused, self.waits) = (false, true, false);
+        self.is_asked = false;
+        self.left.clear();
         (self.active, self.enters, self.from_review) = (None, None, false);
-        (self.ports.form, self.related.form) = (None, None);
+        (self.ports.form, self.related.form, self.granted.form) = (None, None, None);
+        self.heading.is_open = false;
         self.links.close();
     }
 
@@ -424,6 +503,7 @@ impl Properties {
     pub fn give_up_form(&mut self) -> bool {
         self.links.give_up()
             || self.give_up_relation()
+            || self.give_up_grant()
             || self.ports.form.take_if(|form| form.is_named()).is_some()
     }
 
@@ -505,6 +585,12 @@ impl Properties {
         if self.inventory.close() {
             return true;
         }
+        if std::mem::take(&mut self.heading.is_open) {
+            // Rien n'est tapé : le nom se referme quand même, et le tiroir reste.
+            self.active.take_if(|active| active.typed.field == Entry::Title);
+            self.enters = Some(Enter::At(head::name_id()));
+            return true;
+        }
         let is_bare = |active: &mut Active| {
             matches!(active.typed.field, Entry::PortAddress(_))
                 && active.value.is_empty()
@@ -515,7 +601,7 @@ impl Properties {
             return true;
         }
         let Some(active) = self.active.take_if(|active| !active.is_intact()) else {
-            if self.fold_union() || self.fold_relation() {
+            if self.fold_union() || self.fold_relation() || self.fold_grant() {
                 return true;
             }
             let back = (self.tab == Tab::Ports).then(|| self.ports.escape()).flatten();
@@ -569,9 +655,13 @@ impl Properties {
         }
     }
 
-    /// Le clavier reste dans ce champ, son texte choisi. Le champ des ports choisis se referme : c'est fait.
+    /// Le clavier reste dans ce champ, son texte choisi. Le champ des ports choisis se referme, et le nom de l'en-tête aussi : c'est fait.
     pub fn stay(&mut self, field: Entry) {
         self.enters = Some(match field {
+            Entry::Title => {
+                self.heading.is_open = false;
+                Enter::At(head::name_id())
+            }
             Entry::PortsAccess(_) | Entry::PortsBoth(..) | Entry::PortsTrunk(_) => {
                 (self.ports.bulk, self.ports.is_done) = (None, false);
                 let is_trunk = matches!(field, Entry::PortsTrunk(_));
@@ -579,22 +669,6 @@ impl Properties {
             }
             field => Enter::Own(field),
         });
-    }
-
-    /// Où il tiendrait pour ce qui est choisi : l'onglet Ports est plus large.
-    pub fn place(&self, ui: &Ui, bars: &Bars) -> Room {
-        self.room_for(ui, bars, None)
-    }
-
-    fn room_for(&self, ui: &Ui, bars: &Bars, low: Option<f32>) -> Room {
-        // Les ports ne se montrent que pour un seul.
-        let is_one = self.target.as_ref().is_none_or(|target| target.devices.len() < 2);
-        let width = if self.tab == Tab::Ports && low.is_none() && is_one {
-            drawer::wide(ui.max_rect().width())
-        } else {
-            drawer::WIDTH
-        };
-        Room::new(ui, bars, width, low)
     }
 
     /// Au début d'une image : décide s'il se voit, où, et ce qu'il montre. Rend la saisie à écrire si son champ s'en va.
@@ -605,8 +679,20 @@ impl Properties {
         (work, session): (Option<Work>, &Session),
         hands: Hands,
     ) -> Option<Typed> {
-        let now = ui.input(|input| input.time);
-        if self.waits {
+        let (now, is_pressed) = ui.input(|input| (input.time, input.pointer.any_pressed()));
+        let is_asked = std::mem::take(&mut self.is_asked);
+        if let Some(work) = work.filter(|work| self.work != Some(*work)) {
+            let waited = self.left.remove(&work);
+            if let Some(before) = self.work.replace(work) {
+                if self.is_open && !is_asked {
+                    self.left.insert(before);
+                }
+                // Ouvert, il suit ce qui était déjà choisi dans l'autre schéma.
+                self.is_open |= waited;
+            }
+        }
+        // Un appui commence un autre geste, peut-être un déplacement : il reprend l'attente à son compte.
+        if self.waits && !is_pressed {
             if now >= self.calm {
                 self.waits = false;
                 self.is_open |= !clicked(session).is_empty();
@@ -623,9 +709,16 @@ impl Properties {
             (self.waits, self.press) = (false, None);
             self.said.clear();
         }
+        let covered = self.target.clone().filter(|_| self.is_covered);
         let before = self.target.clone().filter(|_| self.room.is_some());
         if !hands.is_busy || is_elsewhere {
             self.target = work.and_then(|work| target(work, session));
+        }
+        // Rien à montrer : il se ferme pour de bon. Ce que l'on déplace ou pose ensuite ne le ramène pas.
+        let is_idle = !hands.is_busy && !self.is_aside && work.is_some();
+        let is_other = covered.is_some() && covered != self.target;
+        if is_idle && !is_asked && (self.target.is_none() || is_other) {
+            self.is_open = false;
         }
         if is_elsewhere {
             // Le clavier allait à un champ de l'autre schéma.
@@ -636,20 +729,19 @@ impl Properties {
             .target
             .as_ref()
             .is_some_and(|target| target.cables > 0 && target.lines().is_empty());
-        let room = self.room_for(ui, bars, is_short.then_some(SHORT));
-        // Étroite, la fenêtre serait à moitié couverte à chaque clic : sans rien de choisi, il se ferme.
-        let is_idle = !hands.is_busy && !hands.carries && !self.is_aside;
-        if session.selection().is_empty() && !room.opens_alone && is_idle {
-            self.is_open = false;
-        }
+        let room = Room::new(ui, bars, drawer::WIDTH, is_short.then_some(SHORT));
         let has_room = !self.is_aside && (room.opens_alone || !hands.carries);
         let is_shown = self.is_open && self.target.is_some() && has_room;
+        self.is_covered = self.is_open && self.target.is_some() && !self.is_aside && !has_room;
         let was = std::mem::replace(&mut self.room, is_shown.then_some(room));
+        let is_put = !hands.is_busy && std::mem::take(&mut self.is_put);
+        self.is_put |= hands.carries;
         if !is_shown {
             self.opened = None;
             self.own.clear();
         } else if before != self.target || was != self.room {
-            (self.slides, self.is_new) = (true, was != self.room);
+            // Il se voyait déjà : on vient de mettre là ce qu'il montre.
+            (self.slides, self.is_new) = (was.is_none() || !is_put, was != self.room);
             self.resets |= before != self.target;
         }
         // Passer à autre chose oublie d'où l'on venait.
@@ -660,7 +752,13 @@ impl Properties {
         if !is_shown || before != self.target {
             // Aller ailleurs abandonne la question : rien n'est encore créé.
             (self.links.form, self.related.form) = (None, None);
+            self.heading.is_open = false;
         }
+        // Aller aux VLAN du schéma met le tiroir de côté : ce que l'on donnait attend son retour.
+        let target = self.target.as_ref().filter(|_| self.is_open);
+        let device = target.and_then(|own| Some((own.work, own.only()?)));
+        self.granted.follows(device);
+        self.ports.follows(device);
         let is_gone = |work: Work, objects: &[ObjectId]| {
             let own = self.target.as_ref().filter(|_| is_shown);
             own.is_none_or(|own| own.work != work || own.written() != objects)
@@ -726,7 +824,9 @@ impl Properties {
             return;
         };
         let is_still = at.is_some_and(|at| (at - press.at).length() <= STILL);
-        if click.moves || click.holds || !is_still || press.version != session.version() {
+        let is_put = click.moves || !is_still || press.version != session.version();
+        if is_put || click.holds {
+            self.is_put |= is_put;
             return;
         }
         let seen = clicked(session);
@@ -795,10 +895,28 @@ impl Properties {
         Some(active)
     }
 
+    /// F2, sur le nom de l'en-tête : il s'écrit là. Partout ailleurs, F2 reste au plan.
+    fn opens_name(&mut self, ctx: &Context) {
+        let is_asked = |event: &Event| matches!(event, Event::Key { key: Key::F2, pressed: true, modifiers, .. } if !modifiers.any());
+        let is_opened = ctx.input_mut(|input| {
+            let rank = input.events.iter().position(is_asked);
+            rank.map(|rank| input.events.remove(rank)).is_some()
+        });
+        let id = self.target.as_ref().and_then(|own| Some((own.work, own.only()?)));
+        if let Some((work, device)) = id.filter(|_| is_opened) {
+            // Le champ a le clavier dès maintenant : ce qui est tapé à cette même image est pour lui, pas pour le plan.
+            enter_field_in(ctx, entry_id(work, device, &Entry::Title), "", true);
+            self.enters = Some(Enter::Own(Entry::Title));
+        }
+    }
+
     /// Les touches qui quittent un champ et le clic à côté, avant que le plan ne les voie. Rend ce qui se passe ensuite, avec la saisie à
     /// écrire s'il y en a une.
     pub fn listen(&mut self, ctx: &Context) -> Option<(Option<Typed>, Option<Entry>, Then)> {
         let focused = ctx.memory(|memory| memory.focused())?;
+        if focused == head::name_id() && self.room.is_some() {
+            self.opens_name(ctx);
+        }
         let active = self.active.as_mut();
         let active = active.filter(|active| active.id() == focused);
         let (is_field, rect) = (active.is_some(), active.as_ref().map(|active| active.rect));
@@ -897,7 +1015,7 @@ pub struct Click {
     pub room: Room,
 }
 
-/// Où tiendrait un tiroir de la largeur d'habitude : celui de la revue.
+/// Où tiendrait un tiroir : celui des propriétés comme celui de la revue.
 pub fn room(ui: &Ui, bars: &Bars) -> Room {
     Room::new(ui, bars, drawer::WIDTH, None)
 }

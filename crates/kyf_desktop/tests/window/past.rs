@@ -3,7 +3,7 @@
 use super::*;
 
 /// La hauteur des onglets : l'écran des versions commence dessous, le plan passe aussi derrière.
-const STRIP: f64 = 36.0;
+const STRIP: f64 = 40.0;
 
 const BACK: &str = "Revenir à cette version";
 
@@ -45,7 +45,7 @@ fn is_grey(window: &Window, name: &str) -> bool {
 
 /// Ouvre l'écran par le menu, et attend toutes ses lignes, comptées.
 fn open_history(bench: &mut Bench, count: usize) {
-    bench.window.get_by_label("Autres commandes").click();
+    bench.window.get_by_label("Menu de kyfTopo").click();
     bench.window.run();
     bench.window.get_by_label("Versions précédentes…").click();
     bench.until("les versions", |window| {
@@ -136,6 +136,28 @@ fn du_travail_a_l_ancienne_version_et_retour() {
     // L'état d'avant le retour est gardé à son tour.
     open_history(&mut bench, 3);
     assert!(shows(&bench.window, "Avant un retour à une version"));
+}
+
+/// Une version se regarde en entier, même depuis un voisinage, que l'on retrouve ensuite.
+#[test]
+fn une_version_se_regarde_en_entier() {
+    let mut bench = Bench::with(builder(Theme::Light, [960.0, 640.0], 1.0), Sample::Empty);
+    worked(&mut bench);
+    let session = bench.window.state_mut().session_mut();
+    let core = session
+        .document()
+        .devices()
+        .iter()
+        .find(|own| own.name == "SW-Core");
+    session.select(core.map(|own| own.id.clone()));
+    session.turn_near(kyf_app::session::Insets::default()).unwrap();
+    bench.window.run();
+    open_history(&mut bench, 2);
+    look(&mut bench, 1);
+    assert!(bench.window.state().session().neighbours().is_none());
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.run();
+    assert!(bench.window.state().session().neighbours().is_some());
 }
 
 /// Regarder une version, puis « Maintenant » ou Échap : le schéma revient, avec son dernier travail et à sa place.
@@ -328,7 +350,7 @@ fn rien_ne_bouge_quand_les_equipements_arrivent() {
 fn sans_fichier_pas_de_versions() {
     let Hall { mut bench, .. } = hall();
     bench.key(CONTROL, Key::N);
-    bench.window.get_by_label("Autres commandes").click();
+    bench.window.get_by_label("Menu de kyfTopo").click();
     bench.window.run();
     let line = bench.window.get_by_label("Versions précédentes…");
     let node = line.accesskit_node();

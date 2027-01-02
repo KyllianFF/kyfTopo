@@ -48,7 +48,7 @@ fn name_it(window: &mut Window, name: &str) {
 }
 
 /// Une zone autour du premier étage.
-fn around(window: &mut Window, name: &str) -> Area {
+pub(crate) fn around(window: &mut Window, name: &str) -> Area {
     let ids = FLOOR.map(|name| id(window, name));
     window.state_mut().session_mut().select_only(ids);
     settle(window);
@@ -71,7 +71,7 @@ fn place(window: &Window, name: &str) -> egui::Rect {
 }
 
 /// Où prendre cette zone : sur son bord gauche, entre deux poignées.
-fn grip(window: &Window, name: &str) -> egui::Pos2 {
+pub(crate) fn grip(window: &Window, name: &str) -> egui::Pos2 {
     let place = place(window, name);
     pos2(place.left(), place.top() + 0.7 * place.height())
 }
@@ -563,7 +563,12 @@ fn la_touche_qui_ouvre_un_champ_ne_le_referme_pas_et_n_y_ecrit_rien() {
         settle(window);
     };
     let pages: fn(&mut Window) = |window| {
-        point_at(window, Role::Button, "Page Page 1, 1 sur 1, liste");
+        window
+            .get_by_role_and_label(Role::Tab, "Page 1, page 1 sur 1")
+            .focus();
+        window.step();
+        push_key(window, Key::ArrowDown, "");
+        settle(window);
         point_at(window, Role::Button, "Actions de la page, Page 1");
     };
     let core: fn(&mut Window) = |window| {
@@ -576,19 +581,15 @@ fn la_touche_qui_ouvre_un_champ_ne_le_referme_pas_et_n_y_ecrit_rien() {
         (zone, Role::MenuItem, "Salle", "Nom de la zone", "Salle"),
         (menu, Role::MenuItem, "Renommer", "Nom de la zone", "Étage 1"),
         (pages, Role::MenuItem, "Renommer", "Nom de la page", "Page 1"),
-        (|_| {}, Role::Button, "Ajouter", "Chercher un équipement", ""),
-        (
-            |_| {},
-            Role::Button,
-            "Chercher un équipement",
-            "Chercher un équipement",
-            "",
-        ),
+        (|_| {}, Role::Button, "Ajouter", CATALOG_SEARCH, ""),
+        // La loupe, là où l'en-tête n'a pas la place du champ.
+        (|_| {}, Role::Button, SEARCH, SEARCH, ""),
         (core, Role::Button, "Propriétés", "Nom", "SW-Core"),
     ];
     for (open, role, name, field, before) in all {
         for pressed in [Key::Enter, Key::Space] {
-            let mut window = sized(Theme::Light, [1280.0, 800.0]);
+            let wide = if name == SEARCH { 620.0 } else { 1280.0 };
+            let mut window = sized(Theme::Light, [wide, 800.0]);
             open(&mut window);
             give(&mut window, role, name);
             push_key(&mut window, pressed, "");

@@ -14,6 +14,7 @@ use kyf_app::model::{MAX_PAGES, ObjectId};
 use kyf_app::page_name;
 use kyf_app::page_texts as texts;
 use kyf_app::session::Session;
+use kyf_ui::echo;
 
 /// Largeur de la liste.
 const WIDTH: f32 = 250.0;
@@ -84,7 +85,10 @@ pub fn inside(
     width: f32,
 ) -> Option<Option<Page>> {
     let menu = ui.layer_id().id;
-    let before = inside_height(ui.ctx(), menu)?;
+    let before = inside_height(ui.ctx(), menu);
+    // Le menu et la liste sont la même couche : le second clic d'un double sur sa ligne n'ajoute pas de page.
+    echo::shows(ui.ctx(), menu, before.map(|_| inside_id(menu)));
+    let before = before?;
     let back = Line::new(Role::MenuItem, texts::ALSO, width)
         .with(Glyph::Back)
         .stays();

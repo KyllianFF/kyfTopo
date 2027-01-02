@@ -293,7 +293,7 @@ pub struct Tag {
 }
 
 impl Tag {
-    /// Où elle se pose. `free` : le plan, sans les barres du haut.
+    /// Où elle se pose. `free` : le plan, sans l'en-tête.
     pub fn of(ui: &Ui, free: Rect, session: &Session, tools: &Tools) -> Option<Self> {
         let (device, text) = tools.cable_start(session)?;
         let (icon, mut name) = places(session, &device, ui.max_rect().min)?;

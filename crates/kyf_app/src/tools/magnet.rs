@@ -1,6 +1,7 @@
 //! Où tombe un équipement déplacé : aligné sur un autre, sinon sur la grille.
 
-use kyf_model::{Document, ObjectId};
+use crate::session::Session;
+use kyf_model::ObjectId;
 use kyf_scene::Point;
 use std::collections::HashSet;
 
@@ -22,10 +23,11 @@ pub struct Landing {
 }
 
 impl Magnets {
-    /// Tous les équipements du document, sauf ceux qui bougent.
-    pub fn new(document: &Document, moving: &HashSet<&ObjectId>) -> Self {
-        let others = document.devices().iter();
+    /// Tous les équipements que l'on voit de la page, sauf ceux qui bougent : rien ne s'aligne sur ce que cache un voisinage.
+    pub fn new(session: &Session, moving: &HashSet<&ObjectId>) -> Self {
+        let others = session.sheet().devices().iter();
         let others = others.filter(|device| !moving.contains(&device.id));
+        let others = others.filter(|device| !session.hides(device.id.as_str()));
         let mut by_x: Vec<Point> = others
             .map(|device| Point::new(device.position.x, device.position.y))
             .collect();

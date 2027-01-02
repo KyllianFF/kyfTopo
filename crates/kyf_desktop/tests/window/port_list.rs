@@ -7,9 +7,14 @@ use super::properties::{
     DRAWER, alt_enter, device, enter, is_open, retype, said, sized, tab, undo, value, wide,
 };
 use super::*;
-use kyf_app::model::{Aggregate, Document, Interface, MAX_INTERFACES, PortMode, PortVlans, Speed, VlanList};
+use egui::accesskit::Toggled;
+use kyf_app::Command;
+use kyf_app::model::{
+    Aggregate, Document, End, Interface, Link, MAX_INTERFACES, Medium, PortMode, PortVlans, Speed, VlanId,
+    VlanList,
+};
 use kyf_app::session::Session;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 type Act = fn(&mut Window);
 
@@ -57,22 +62,29 @@ fn options(window: &Window, name: &str) -> Vec<egui::Rect> {
 
 /// La ligne de ce port : la dernière des deux, la façade est au-dessus.
 #[track_caller]
-fn row(window: &Window, name: &str) -> egui::Rect {
+pub(crate) fn row(window: &Window, name: &str) -> egui::Rect {
     let all = options(window, name);
     all.into_iter()
         .max_by(|a, b| a.top().total_cmp(&b.top()))
         .unwrap()
 }
 
-fn cell(window: &Window, name: &str) -> egui::Rect {
+pub(crate) fn cell(window: &Window, name: &str) -> egui::Rect {
     let all = options(window, name);
     all.into_iter()
         .min_by(|a, b| a.top().total_cmp(&b.top()))
         .unwrap()
 }
 
-fn press_at(window: &mut Window, place: egui::Pos2) {
+pub(crate) fn press_at(window: &mut Window, place: egui::Pos2) {
     click(window, place, Modifiers::NONE);
+    window.run();
+    settle(window);
+}
+
+/// Choisit un port sur la façade : Ctrl+clic.
+fn pick_at(window: &mut Window, place: egui::Pos2) {
+    click(window, place, Modifiers::COMMAND);
     window.run();
     settle(window);
 }
@@ -80,11 +92,35 @@ fn press_at(window: &mut Window, place: egui::Pos2) {
 /// Déplie ce port, d'un clic sur son nom.
 pub(crate) fn unfold(window: &mut Window, name: &str) {
     bring(window, name);
+    press_row(window, name);
+    // Ses réglages sont peut-être sous le bord.
+    let group = format!("Port {name}");
+    for turn in 0..3 {
+        let group =
+            window.query_by(|own| own.role() == Role::Group && own.label().as_deref() == Some(&*group));
+        let Some(group) = group else { return };
+        // Plus hauts que le tiroir, c'est leur début qui compte.
+        let fields: Vec<_> = group.query_all_by_role(Role::TextInput).collect();
+        let button = group.query_all_by_role(Role::Button).last();
+        if let Some(own) = [button, fields.last().copied(), fields.first().copied()][turn] {
+            own.scroll_to_me();
+        }
+        window.run();
+        settle(window);
+    }
+}
+
+/// Un clic sur le nom de ce port, dans la liste, là où il est.
+pub(crate) fn press_row(window: &mut Window, name: &str) {
     let row = row(window, name);
-    press_at(window, row.left_center() + vec2(50.0, 0.0));
+    press_at(window, row.left_top() + vec2(30.0, 14.0));
 }
 
 pub(crate) fn press(window: &mut Window, name: &str) {
+    if !has_button(window, name) {
+        // Tant que la souris est sur les lignes, la bande des ports choisis n'a que son premier rang.
+        off_rows(window);
+    }
     let own = |window: &Window| {
         let all = window.query_all_by_role(Role::Button);
         let mut own = all.filter(|node| node.accesskit_node().label().as_deref() == Some(name));
@@ -116,7 +152,7 @@ fn has_button(window: &Window, name: &str) -> bool {
 }
 
 /// Un équipement seul, avec ce nombre de ports.
-fn large(window: &mut Window, count: usize) {
+pub(crate) fn large(window: &mut Window, count: usize) {
     let core = device(window, "SW-Core");
     let mut own = core.clone();
     own.interfaces = (0..count)
@@ -134,15 +170,27 @@ fn large(window: &mut Window, count: usize) {
 
 /// Fait défiler la liste jusqu'à ce que cette ligne soit entière sous les yeux. Seules celles que l'on voit se dessinent.
 #[track_caller]
-fn bring(window: &mut Window, name: &str) {
-    for _ in 0..400 {
+pub(crate) fn bring(window: &mut Window, name: &str) {
+    for turn in 0..400 {
         let drawer = area(window, DRAWER);
         let seen = drawer.with_min_y(drawer.top() + 95.0);
-        if options(window, name)
-            .iter()
-            .any(|row| row.width() > 200.0 && seen.contains_rect(*row))
-        {
-            return;
+        let is_seen = |window: &Window| {
+            let rows = options(window, name);
+            // Un cadre se coupe au bord du tiroir : trop bas, la ligne ne se voit qu'en partie.
+            rows.iter()
+                .any(|row| row.width() > 200.0 && row.height() >= 29.0 && seen.contains_rect(*row))
+        };
+        if is_seen(window) {
+            // Le défilement finit sa course.
+            settle(window);
+            if is_seen(window) {
+                return;
+            }
+        }
+        if turn == 0 {
+            // Elle est peut-être plus haut.
+            to_top(window);
+            continue;
         }
         window.event(Event::PointerMoved(pos2(
             drawer.left() + 60.0,
@@ -160,9 +208,8 @@ fn bring(window: &mut Window, name: &str) {
     unreachable!("{name} ne se voit pas");
 }
 
-/// Coche ce port dans la liste.
 /// Remonte en haut du tiroir, où est la façade.
-fn to_top(window: &mut Window) {
+pub(crate) fn to_top(window: &mut Window) {
     let drawer = area(window, DRAWER);
     window.event(Event::PointerMoved(drawer.center()));
     window.event(Event::MouseWheel {
@@ -175,6 +222,15 @@ fn to_top(window: &mut Window) {
     settle(window);
 }
 
+/// La souris quitte les lignes, pour l'en-tête du tiroir.
+pub(crate) fn off_rows(window: &mut Window) {
+    let drawer = area(window, DRAWER);
+    window.event(Event::PointerMoved(drawer.left_top() + vec2(4.0, 4.0)));
+    window.run();
+    settle(window);
+}
+
+/// Coche ce port dans la liste.
 pub(crate) fn check(window: &mut Window, name: &str) {
     bring(window, name);
     let place = row(window, name).left_center() + vec2(8.0, 0.0);
@@ -186,7 +242,7 @@ fn back(window: &Window) -> Document {
 }
 
 /// Le schéma, avec cet agrégat de SW-Core.
-fn bundle(window: &mut Window, name: &str, members: &[&str], vlans: Option<PortVlans>) {
+pub(crate) fn bundle(window: &mut Window, name: &str, members: &[&str], vlans: Option<PortVlans>) {
     let own = device(window, "SW-Core");
     let ports = members.iter().map(|name| port(window, name).id).collect();
     let mut one = Aggregate::new(ObjectId::new("po"), own.id, name, ports);
@@ -219,7 +275,8 @@ fn l_onglet_montre_les_ports_leur_lien_leur_etat_et_leurs_vlan() {
     assert!(shown(&window, "23 libres · 5 trunks"));
     assert_eq!(options(&window, "1/2").len(), 2, "une case et une ligne");
     let (cell, line) = (cell(&window, "1/2"), row(&window, "1/2"));
-    assert_eq!((cell.height(), line.height()), (22.0, 27.0));
+    assert_eq!((cell.height(), line.height()), (22.0, 47.0), "relié : deux rangs");
+    assert_eq!(row(&window, "1/6").height(), 29.0, "libre : un seul");
     let said: Vec<String> = window
         .query_all_by_role(Role::ListBoxOption)
         .filter_map(|node| node.accesskit_node().label())
@@ -234,14 +291,14 @@ fn l_onglet_montre_les_ports_leur_lien_leur_etat_et_leurs_vlan() {
     }
     assert!(of("Port 1/6,").contains("libre"));
     let drawn = super::port_addresses::drawn(&window);
-    for text in ["10,20,30,40,99", "FW-1 · x1", "Trunk", "10G", "—"] {
+    for text in ["10,20,30,40,99", "FW-1", "x1", "Trunk", "Libre"] {
         assert!(drawn.iter().any(|own| own == text), "{text}");
     }
-    // Plus large que les autres onglets, sans jamais prendre la barre du bas.
-    assert_eq!(area(&window, DRAWER).width(), 460.0);
+    // La même largeur que les autres onglets.
+    assert_eq!(area(&window, DRAWER).width(), 360.0);
     tab(&mut window, "Général");
     settle(&mut window);
-    assert_eq!(area(&window, DRAWER).width(), 340.0);
+    assert_eq!(area(&window, DRAWER).width(), 360.0);
 }
 
 /// Un clic sur l'autre bout y va, et le tiroir suit.
@@ -262,7 +319,11 @@ fn un_port_se_regle_et_chaque_geste_s_annule_d_un_coup() {
     ports(&mut window, "SW-Core");
     unfold(&mut window, "1/6");
     type Read = fn(&Window) -> String;
-    let steps: [(&str, &str, Read); 4] = [
+    let steps: [(&str, &str, Read); 5] = [
+        ("Description", "Vers la baie B, prise 12", |window| {
+            let own = device(window, "SW-Core").interfaces[5].details.clone();
+            own.map(|own| own.description.clone()).unwrap_or_default()
+        }),
         ("Nom du port", "1/99", |window| {
             let own = device(window, "SW-Core");
             own.interfaces[5].name.clone()
@@ -426,6 +487,10 @@ fn un_port_relie_ne_se_retire_pas_et_dit_pourquoi() {
     ] {
         unfold(&mut window, name);
         let start = back(&window);
+        // Sous une façade qui reste, les réglages d'un port relié dépassent parfois.
+        window.get_by_role_and_label(Role::Button, REMOVE).scroll_to_me();
+        window.run();
+        settle(&mut window);
         let button = window.get_by_role_and_label(Role::Button, REMOVE);
         let node = button.accesskit_node();
         assert!(node.is_disabled(), "{name}");
@@ -594,10 +659,7 @@ fn une_saisie_se_garde_la_ou_elle_a_commence() {
         ("équipement", |window| click_on(window, "FW-1")),
         ("tiroir", |window| press(window, "Fermer les propriétés")),
         ("fermeture", ask_to_close),
-        ("port", |window| {
-            let place = row(window, "1/2").left_center() + vec2(50.0, 0.0);
-            press_at(window, place);
-        }),
+        ("port", |window| unfold(window, "1/2")),
         ("mode", |window| {
             let place = window.get_by_role_and_label(Role::RadioButton, "Hybride").rect();
             press_at(window, place.center());
@@ -638,10 +700,10 @@ fn les_ports_choisis_se_reglent_ensemble() {
     let start = back(&window);
     ports(&mut window, "SW-Core");
     check(&mut window, "1/6");
-    // Une case de la façade choisit aussi.
+    // Ctrl+clic sur la façade choisit aussi.
     to_top(&mut window);
     let place = cell(&window, "1/7").center();
-    press_at(&mut window, place);
+    pick_at(&mut window, place);
     assert!(shown(&window, "2 ports choisis"));
     press(&mut window, "Accès VLAN…");
     assert_eq!(focused(&window).as_deref(), Some("En accès, dans le VLAN"));
@@ -954,6 +1016,8 @@ fn la_croix_garde_le_clavier_dans_la_liste_filtree() {
     let mut window = wide();
     ports(&mut window, "SW-Core");
     check(&mut window, "1/6");
+    // La liste a défilé pour la bande, et le filtre avec elle.
+    to_top(&mut window);
     enter(&mut window, FILTER);
     letters(&mut window, "fw");
     settle(&mut window);
@@ -997,6 +1061,7 @@ fn la_bande_des_ports_choisis_reste_sous_les_yeux() {
         let mut window = sized(size, Sample::Siege);
         ports(&mut window, "SW-Core");
         check(&mut window, "1/28");
+        off_rows(&mut window);
         let drawer = area(&window, DRAWER);
         let button = |window: &Window, name: &str| {
             let all = window.query_all_by_role(Role::Button);
@@ -1051,6 +1116,8 @@ fn le_filtre_garde_les_ports_choisis_et_le_dit() {
     let mut window = wide();
     ports(&mut window, "SW-Core");
     check(&mut window, "1/6");
+    // La liste a défilé pour la bande, et le filtre avec elle.
+    to_top(&mut window);
     enter(&mut window, FILTER);
     letters(&mut window, "fw");
     settle(&mut window);
@@ -1062,7 +1129,7 @@ fn le_filtre_garde_les_ports_choisis_et_le_dit() {
         .get_by_role_and_label(Role::CheckBox, "Tous les ports")
         .rect();
     press_at(&mut window, all.center());
-    assert!(shown(&window, "3 ports choisis, 1 hors du filtre"));
+    assert!(shown(&window, "3 ports choisis, dont 2 reliés, 1 hors du filtre"));
     enter(&mut window, FILTER);
     letters(&mut window, "zzz");
     assert!(shown(&window, "Aucun port ne correspond."));
@@ -1075,6 +1142,33 @@ fn le_filtre_garde_les_ports_choisis_et_le_dit() {
     assert!(!is_open(&window));
 }
 
+/// Combien de fois plus de temps prend une image dans l'onglet Ports que dans « Général », puis une lettre dans le filtre. Des rapports, et
+/// non des durées : le plan, lui, est le même des deux côtés, et une machine chargée ralentit les deux pareil.
+fn slower(window: &mut Window) -> (f64, f64) {
+    let taken = |window: &mut Window, count: u32, act: &dyn Fn(&mut Window)| {
+        let start = Instant::now();
+        act(window);
+        start.elapsed().as_secs_f64() / f64::from(count)
+    };
+    let images = |window: &mut Window| (0..10).for_each(|_| window.step());
+    let [mut general, mut image, mut letter] = [f64::INFINITY; 3];
+    // La plus courte de plusieurs, à tour de rôle : un arrêt de la machine ne compte pas.
+    for _ in 0..6 {
+        tab(window, "Général");
+        settle(window);
+        general = general.min(taken(window, 10, &images));
+        tab(window, "Ports");
+        enter(window, FILTER);
+        settle(window);
+        image = image.min(taken(window, 10, &images));
+        letter = letter.min(taken(window, 4, &|window| letters(window, "1/40")));
+        key(window, Key::Escape);
+        settle(window);
+    }
+    eprintln!("général {general:.6} s, ports {image:.6} s, lettre {letter:.6} s");
+    (image / general, letter / general)
+}
+
 /// 4 096 ports, le plus que le modèle accepte : seules les lignes que l'on voit se dessinent, et une image reste courte.
 #[test]
 fn une_liste_de_4096_ports_reste_fluide() {
@@ -1084,18 +1178,8 @@ fn une_liste_de_4096_ports_reste_fluide() {
     assert!(drawn < 40, "{drawn}");
     let add = window.get_by_role_and_label(Role::Button, ADD);
     assert!(add.accesskit_node().is_disabled());
-    enter(&mut window, FILTER);
-    let start = Instant::now();
-    for _ in 0..30 {
-        window.step();
-    }
-    let each = start.elapsed() / 30;
-    assert!(each < Duration::from_millis(40), "{each:?}");
-    let start = Instant::now();
-    letters(&mut window, "1/40");
-    let each = start.elapsed() / 4;
-    assert!(each < Duration::from_millis(120), "{each:?}");
-    key(&mut window, Key::Escape);
+    let (image, letter) = slower(&mut window);
+    assert!(image < 4.0 && letter < 10.0, "{image} {letter}");
     key(&mut window, Key::ArrowDown);
     settle(&mut window);
     key(&mut window, Key::End);
@@ -1107,6 +1191,538 @@ fn une_liste_de_4096_ports_reste_fluide() {
     );
     let last = row(&window, "1/4095");
     assert!(area(&window, DRAWER).contains_rect(last), "{last:?}");
+}
+
+/// 4 096 ports reliés à des équipements aux longs noms : les hauteurs se savent sans tout composer, et la dernière ligne se trouve.
+#[test]
+fn une_liste_de_4096_ports_relies_reste_fluide() {
+    let mut window = wide();
+    wired(&mut window, MAX_INTERFACES, |rank| match rank % 4 {
+        0 => format!("IMPRIMANTE-COULEUR-COMPTABILITE-ETAGE-2-AILE-NORD-{rank}"),
+        _ => format!("PC-{rank}"),
+    });
+    let (image, letter) = slower(&mut window);
+    assert!(image < 2.0 && letter < 3.0, "{image} {letter}");
+    key(&mut window, Key::ArrowDown);
+    settle(&mut window);
+    key(&mut window, Key::End);
+    settle(&mut window);
+    assert!(focused(&window).unwrap().starts_with("Port 1/4095,"));
+    let last = row(&window, "1/4095");
+    assert!(area(&window, DRAWER).contains_rect(last), "{last:?}");
+}
+
+/// SW-Core seul avec ses voisins : un câble par port, et le nom de chaque voisin.
+fn wired(window: &mut Window, count: usize, names: impl Fn(usize) -> String) {
+    let mut core = device(window, "SW-Core");
+    let id = |start: &str, rank: usize| ObjectId::new(format!("{start}{rank}"));
+    let port = |rank| {
+        let mut port = Interface::new(id("p", rank), format!("1/{rank}"));
+        let list = [
+            "10",
+            "10,20,30,40,50-58,99,120",
+            "",
+            "1,3,5,7,9,11,13,15,17,19,21,23,25,27,29",
+        ];
+        port.vlans = Some(PortVlans {
+            mode: if rank % 4 == 2 {
+                PortMode::Access
+            } else {
+                PortMode::Trunk
+            },
+            untagged: VlanId::new(10),
+            tagged: VlanList::parse(list[rank % 4]),
+            voice: VlanId::new(30).filter(|_| rank % 8 == 2),
+        });
+        port
+    };
+    core.interfaces = (0..count).map(port).collect();
+    let end = |device: ObjectId, port: ObjectId| End {
+        device,
+        interface: Some(port),
+    };
+    let links = (0..count).map(|rank| {
+        let ends = (
+            end(core.id.clone(), id("p", rank)),
+            end(id("o", rank), id("e", rank)),
+        );
+        Link::new(id("l", rank), ends.0, ends.1, Medium::default())
+    });
+    let links = links.collect();
+    let others = (0..count).map(|rank| {
+        let mut other = core.clone();
+        (other.id, other.name) = (id("o", rank), names(rank));
+        other.interfaces = vec![Interface::new(id("e", rank), "TenGigabitEthernet1/0/12")];
+        other
+    });
+    let devices = std::iter::once(core.clone()).chain(others).collect();
+    let document = Document::new("Reliés", devices, links).unwrap();
+    let document = document.with_vlans(back(window).vlans().to_vec()).unwrap();
+    *window.state_mut().session_mut() = Session::new(document);
+    settle(window);
+    ports(window, "SW-Core");
+}
+
+/// Ce qui est écrit dans cette ligne, et où.
+fn written_in(window: &Window, row: egui::Rect) -> Vec<(String, egui::Rect, bool)> {
+    let shapes = window.output().shapes.iter();
+    let texts = shapes.filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) => {
+            let place = text.galley.rect.translate(text.pos.to_vec2());
+            Some((text.galley.text().to_owned(), place, text.galley.elided))
+        }
+        _ => None,
+    });
+    texts
+        .filter(|(_, place, _)| row.contains(place.center()))
+        .collect()
+}
+
+/// Un nom d'en face s'écrit en entier, sur autant de rangs qu'il faut. La hauteur sue d'avance est celle que la ligne prend, aux longueurs où
+/// un texte commence à se plier aussi.
+#[test]
+fn un_nom_d_en_face_ne_se_coupe_jamais() {
+    for size in [[470.0, 1600.0], [1280.0, 1600.0]] {
+        for start in [1, 10, 20, 30, 40, 60] {
+            let mut window = sized(size, Sample::Siege);
+            let name = |rank: usize| {
+                let word = "Baie-Nord ".repeat(8);
+                word.chars()
+                    .take(start + rank)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+                    + "W"
+            };
+            wired(&mut window, 20, name);
+            let drawer = area(&window, DRAWER);
+            let mut seen = 0;
+            for rank in 0..20 {
+                let port = format!("1/{rank}");
+                let Some(row) = options(&window, &port)
+                    .into_iter()
+                    .find(|row| row.width() > 200.0)
+                else {
+                    continue;
+                };
+                if row.bottom() > drawer.bottom() - 40.0 {
+                    continue;
+                }
+                seen += 1;
+                let texts = written_in(&window, row);
+                let far = texts.iter().find(|(text, ..)| *text == name(rank));
+                assert!(far.is_some_and(|(_, _, is_cut)| !is_cut), "{size:?} {texts:?}");
+                let mode = if rank % 4 == 2 { "Accès" } else { "Trunk" };
+                for word in ["TenGigabitEthernet1/0/12", mode] {
+                    assert!(
+                        texts.iter().any(|(text, ..)| text == word),
+                        "{size:?} {port} {texts:?}"
+                    );
+                }
+                let bottom = texts
+                    .iter()
+                    .map(|(_, place, _)| place.bottom())
+                    .fold(0.0, f32::max);
+                let under = row.bottom() - bottom;
+                assert!((3.0..9.0).contains(&under), "{size:?} {port} {under} {texts:?}");
+                let right = texts
+                    .iter()
+                    .map(|(_, place, _)| place.right())
+                    .fold(0.0, f32::max);
+                assert!(right <= row.right() - 15.0, "{size:?} {port} {texts:?}");
+            }
+            assert!(seen > 1, "{size:?} {seen}");
+        }
+    }
+}
+
+/// Tous, Reliés, Libres, avec le texte. Rien à montrer : une phrase, et de quoi relier.
+#[test]
+fn les_ports_montres_se_filtrent() {
+    let mut window = sized([1280.0, 1600.0], Sample::Siege);
+    ports(&mut window, "SW-Core");
+    let show = |window: &mut Window, name: &str| {
+        let place = window.get_by_role_and_label(Role::RadioButton, name).rect();
+        press_at(window, place.center());
+    };
+    let rows = |window: &Window| {
+        let list = window.get_by_role_and_label(Role::ListBox, "Ports");
+        list.query_all_by_role(Role::ListBoxOption).count()
+    };
+    show(&mut window, "Reliés");
+    assert_eq!(rows(&window), 5);
+    enter(&mut window, FILTER);
+    letters(&mut window, "fw");
+    settle(&mut window);
+    assert_eq!(rows(&window), 2);
+    show(&mut window, "Libres");
+    assert!(shown(&window, "Aucun port ne correspond."));
+    enter(&mut window, FILTER);
+    key(&mut window, Key::Escape);
+    settle(&mut window);
+    assert!(rows(&window) > 13 && options(&window, "1/6").len() == 2);
+    assert_eq!(
+        options(&window, "1/1").len(),
+        1,
+        "relié : sur la façade seulement"
+    );
+
+    give_ports(&mut window, &series("1/", 1..=13));
+    show(&mut window, "Reliés");
+    assert!(shown(&window, "Aucun port relié."));
+    window.state_mut().session_mut().freeze(true);
+    settle(&mut window);
+    assert!(!has_button(&window, "Ajouter un câble"), "lecture seule");
+    window.state_mut().session_mut().freeze(false);
+    settle(&mut window);
+    // À douze ports, le filtre s'en va, et ne cache plus rien.
+    let last = Command::RemovePort {
+        device: device(&window, "SW-Core").id,
+        port: port(&window, "1/13").id,
+    };
+    window.state_mut().session_mut().play(&last).unwrap();
+    settle(&mut window);
+    assert!(shown(&window, "Port 1/12, libre") && options(&window, "1/12").len() == 2);
+    undo(&mut window);
+    show(&mut window, "Reliés");
+    press(&mut window, "Ajouter un câble");
+    let tool = window.get_by_role_and_label(Role::Button, "Connecter");
+    assert_eq!(tool.accesskit_node().toggled(), Some(Toggled::True));
+}
+
+/// Sur la façade, un clic ouvre la ligne du port et l'amène sous les yeux ; Ctrl, Maj et Espace choisissent ; Entrée ouvre.
+#[test]
+fn la_facade_ouvre_d_un_clic_et_choisit_avec_une_touche() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = sized(size, Sample::Siege);
+        ports(&mut window, "SW-Core");
+        let at = |window: &mut Window, name: &str, keys: Modifiers| {
+            to_top(window);
+            let place = cell(window, name).center();
+            click(window, place, keys);
+            window.run();
+            settle(window);
+        };
+        at(&mut window, "1/24", Modifiers::NONE);
+        assert_eq!(value(&window, "Nom du port"), "1/24", "{size:?}");
+        assert!(!shown(&window, "1 port choisi"), "{size:?}");
+        let node = window.get_by(|node| node.is_focused()).rect();
+        let (drawer, row) = (area(&window, DRAWER), row(&window, "1/24"));
+        assert!(node == row && row.width() > 200.0, "{size:?} {node:?}");
+        assert!(
+            drawer.contains_rect(row) && row.height() == 29.0,
+            "{size:?} {row:?}"
+        );
+
+        at(&mut window, "1/6", Modifiers::COMMAND);
+        assert!(shown(&window, "1 port choisi"));
+        at(&mut window, "1/10", Modifiers::SHIFT);
+        assert!(shown(&window, "5 ports choisis"), "de 6 à 10");
+        at(&mut window, "1/6", Modifiers::COMMAND);
+        assert!(shown(&window, "4 ports choisis"));
+        key(&mut window, Key::Space);
+        assert!(shown(&window, "5 ports choisis"));
+        assert_eq!(value(&window, "Nom du port"), "1/24", "{size:?}");
+        key(&mut window, Key::Enter);
+        settle(&mut window);
+        assert_eq!(value(&window, "Nom du port"), "1/6", "{size:?}");
+        assert!(shown(&window, "5 ports choisis"));
+    }
+}
+
+/// Montre « Tous », « Reliés » ou « Libres ».
+pub(crate) fn show(window: &mut Window, name: &str) {
+    to_top(window);
+    let place = window.get_by_role_and_label(Role::RadioButton, name).rect();
+    press_at(window, place.center());
+}
+
+/// La case de ce port sur la façade, avec cette touche.
+pub(crate) fn cell_with(window: &mut Window, name: &str, keys: Modifiers) {
+    to_top(window);
+    let place = cell(window, name).center();
+    click(window, place, keys);
+    window.run();
+    settle(window);
+}
+
+/// Une liste de VLAN dont le début ne tient plus derrière « Désactivé » va à la ligne : elle ne couvre pas la flèche et ne sort pas du tiroir.
+#[test]
+fn une_liste_de_vlan_ne_sort_jamais_de_sa_ligne() {
+    for size in [[470.0, 1600.0], [1280.0, 1600.0]] {
+        for (untagged, tagged) in [(99, "1010,1020,1030"), (4094, "1000-2000,3000-4000")] {
+            let names: Vec<String> = (0..24)
+                .map(|rank| "GigabitEthernet1/0/3xyz"[..=rank % 23].into())
+                .collect();
+            let mut window = with_ports(size, &names[..23]);
+            let mut own = device(&window, "SW-Core");
+            for (rank, port) in own.interfaces.iter_mut().enumerate() {
+                port.disabled = rank % 2 == 0;
+                port.vlans = Some(PortVlans {
+                    mode: [PortMode::Trunk, PortMode::Hybrid][rank / 2 % 2],
+                    untagged: VlanId::new(untagged),
+                    tagged: VlanList::parse(tagged),
+                    voice: None,
+                });
+            }
+            let document = Document::new("Trunks", vec![own], Vec::new()).unwrap();
+            *window.state_mut().session_mut() = Session::new(document);
+            settle(&mut window);
+            ports(&mut window, "SW-Core");
+            let mut seen = 0;
+            for goal in [4, 11, 22] {
+                bring(&mut window, &names[goal]);
+                for name in &names[..23] {
+                    let mut all = options(&window, name).into_iter();
+                    let Some(row) = all.rfind(|row| row.width() > 200.0) else {
+                        continue;
+                    };
+                    let texts = written_in(&window, row);
+                    let list = texts.iter().find(|(text, ..)| text.starts_with("U "));
+                    // Une ligne coupée au bord du tiroir ne se voit qu'en partie.
+                    let Some((_, place, _)) =
+                        list.filter(|_| row.bottom() < area(&window, DRAWER).bottom() - 2.0)
+                    else {
+                        continue;
+                    };
+                    seen += 1;
+                    assert!(place.right() <= row.right() - 14.0, "{size:?} {row:?} {texts:?}");
+                    let under = row.bottom() - place.bottom();
+                    assert!((3.0..9.0).contains(&under), "{size:?} {under} {texts:?}");
+                }
+            }
+            assert!(seen > 10, "{size:?} {seen}");
+        }
+    }
+}
+
+/// Un port que le filtre cache se montre tant qu'il est déplié. Replié, il s'en va : le clavier passe à la ligne voisine, sinon au filtre.
+#[test]
+fn replier_un_port_cache_rend_le_clavier_a_son_voisin() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        for (shows, text, port, next) in [
+            ("Libres", "", "1/1", "Port 1/6,"),
+            ("Libres", "", "1/3", "Port 1/6,"),
+            ("Reliés", "", "1/28", "Port 1/5,"),
+            ("Tous", "zzz", "1/4", FILTER),
+        ] {
+            let mut window = sized(size, Sample::Siege);
+            ports(&mut window, "SW-Core");
+            show(&mut window, shows);
+            enter(&mut window, FILTER);
+            letters(&mut window, text);
+            settle(&mut window);
+            cell_with(&mut window, port, Modifiers::NONE);
+            let at = |window: &Window| focused(window).unwrap_or_default();
+            assert!(
+                at(&window).starts_with(&format!("Port {port},")),
+                "{}",
+                at(&window)
+            );
+            key(&mut window, Key::Enter);
+            settle(&mut window);
+            assert!(at(&window).starts_with(next), "{size:?} {port} : {}", at(&window));
+            let place = window.get_by(|node| node.is_focused()).rect();
+            assert!(
+                area(&window, DRAWER).contains_rect(place) && place.height() > 20.0,
+                "{size:?} {place:?}"
+            );
+            let mut left = options(&window, port).into_iter();
+            assert!(left.all(|place| place.width() < 200.0), "sur la façade seulement");
+        }
+    }
+}
+
+/// « Tous les ports » et Maj ne prennent que ce que le filtre laisse passer, même si un port déplié se montre en plus. Ctrl prend le port
+/// touché. La bande dit combien sont reliés.
+#[test]
+fn un_choix_de_plusieurs_ports_ne_prend_que_ceux_du_filtre() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = sized(size, Sample::Siege);
+        ports(&mut window, "SW-Core");
+        show(&mut window, "Libres");
+        cell_with(&mut window, "1/1", Modifiers::NONE);
+        let all = |window: &mut Window| {
+            to_top(window);
+            let place = window
+                .get_by_role_and_label(Role::CheckBox, "Tous les ports")
+                .rect();
+            press_at(window, place.center());
+            let node = window.get_by_role_and_label(Role::CheckBox, "Tous les ports");
+            node.accesskit_node().toggled()
+        };
+        assert_eq!(all(&mut window), Some(Toggled::True), "{size:?}");
+        assert!(
+            shown(&window, "23 ports choisis") && !shown(&window, "dont"),
+            "{size:?}"
+        );
+        press(&mut window, "Désactiver");
+        let off = device(&window, "SW-Core").interfaces;
+        assert!(!off[0].disabled, "1/1 est relié, et le filtre le cache");
+        assert_eq!(off.iter().filter(|port| port.disabled).count(), 23);
+        undo(&mut window);
+        assert_eq!(all(&mut window), Some(Toggled::False), "{size:?}");
+        assert!(!shown(&window, "ports choisis"), "{size:?}");
+
+        cell_with(&mut window, "1/8", Modifiers::SHIFT);
+        assert!(
+            shown(&window, "3 ports choisis") && !shown(&window, "dont"),
+            "de 1/1 à 1/8"
+        );
+        cell_with(&mut window, "1/2", Modifiers::COMMAND);
+        assert!(shown(&window, "4 ports choisis, dont 1 relié, 1 hors du filtre"));
+        let drawer = area(&window, DRAWER);
+        bring(&mut window, "1/14");
+        let band = written_in(&window, drawer);
+        let band = band
+            .iter()
+            .find(|(text, ..)| text.contains("relié") && text.contains('4'));
+        assert!(band.is_some_and(|(_, _, is_cut)| !is_cut), "{size:?} {band:?}");
+    }
+}
+
+/// Un signe que nos polices n'ont pas se dessine en carré : la ligne lui garde sa place.
+#[test]
+fn un_signe_absent_des_polices_garde_sa_place() {
+    for size in [[470.0, 1600.0], [1280.0, 1600.0]] {
+        let mut window = sized(size, Sample::Siege);
+        // Comme dans la vraie fenêtre : un carré, pas une panne.
+        let tofu = egui::epaint::text::MissingGlyphPolicy::Tofu;
+        window.ctx.set_missing_glyph_policy(tofu);
+        wired(&mut window, 20, |rank| "\u{4ea4}".repeat(4 + 2 * rank));
+        for rank in 0..20 {
+            let mut all = options(&window, &format!("1/{rank}")).into_iter();
+            let Some(row) = all.rfind(|row| row.width() > 200.0) else {
+                continue;
+            };
+            if row.bottom() > area(&window, DRAWER).bottom() - 40.0 {
+                continue;
+            }
+            let texts = written_in(&window, row);
+            let mode = if rank % 4 == 2 { "Accès" } else { "Trunk" };
+            assert!(
+                texts.iter().any(|(text, ..)| text == mode),
+                "{size:?} {rank} {texts:?}"
+            );
+            let bottom = texts
+                .iter()
+                .map(|(_, place, _)| place.bottom())
+                .fold(0.0, f32::max);
+            let under = row.bottom() - bottom;
+            assert!((3.0..9.0).contains(&under), "{size:?} {rank} {under} {texts:?}");
+        }
+        let names: Vec<String> = (1..16).map(|count| "\u{4ea4}".repeat(count)).collect();
+        give_ports(&mut window, &names);
+        for name in &names {
+            let mut all = options(&window, name).into_iter();
+            let Some(row) = all.rfind(|row| row.width() > 200.0) else {
+                continue;
+            };
+            let texts = written_in(&window, row);
+            let place = |text: &str| {
+                texts
+                    .iter()
+                    .find(|(own, ..)| own == text)
+                    .map(|(_, place, _)| *place)
+            };
+            let (Some(own), Some(free)) = (place(name), place("Libre")) else {
+                continue;
+            };
+            assert!(!own.shrink(1.0).intersects(free), "{size:?} {texts:?}");
+        }
+    }
+}
+
+/// Un port déplié ne fausse ni les flèches ni leur but : Bas depuis le filtre mène à la première ligne, Début et Fin amènent la leur sous les yeux.
+#[test]
+fn le_clavier_traverse_la_liste_par_dessus_un_port_deplie() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = sized(size, Sample::Siege);
+        ports(&mut window, "SW-Core");
+        unfold(&mut window, "1/12");
+        to_top(&mut window);
+        enter(&mut window, FILTER);
+        let drawer = area(&window, DRAWER);
+        for (press, name) in [
+            (Key::ArrowDown, "1/1"),
+            (Key::End, "1/28"),
+            (Key::Home, "1/1"),
+            (Key::End, "1/28"),
+            (Key::PageUp, "1/18"),
+            (Key::PageUp, "1/8"),
+            (Key::PageDown, "1/18"),
+        ] {
+            key(&mut window, press);
+            settle(&mut window);
+            let own = focused(&window).unwrap_or_default();
+            assert!(
+                own.starts_with(&format!("Port {name},")),
+                "{size:?} {press:?} : {own}"
+            );
+            let place = window.get_by(|node| node.is_focused()).rect();
+            let height = if name == "1/1" { 47.0 } else { 29.0 };
+            assert!(
+                drawer.contains_rect(place) && place.height() == height && place.top() > drawer.top() + 91.0,
+                "{size:?} {press:?} {name} {place:?}"
+            );
+        }
+    }
+}
+
+/// La légende nomme les quatre états ; un trunk a un trait sous son numéro. Relié sans mode, un port n'est pas « en accès ».
+#[test]
+fn la_legende_dit_les_etats_de_la_facade() {
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    let drawn = super::port_addresses::drawn(&window);
+    for word in ["Accès", "Trunk", "Libre", "Désactivé"] {
+        assert!(drawn.iter().any(|text| text == word), "{word}");
+    }
+    let lines = |window: &Window, name: &str| {
+        let place = cell(window, name);
+        let shapes = window.output().shapes.iter();
+        let own = shapes.filter(|shape| {
+            matches!(&shape.shape, egui::Shape::LineSegment { points, stroke }
+                if stroke.width == 2.0 && points.iter().all(|point| place.contains(*point)))
+        });
+        own.count()
+    };
+    assert_eq!((lines(&window, "1/2"), lines(&window, "1/6")), (1, 0));
+    let mut own = back(&window).devices().to_vec();
+    for port in own.iter_mut().flat_map(|device| &mut device.interfaces) {
+        port.vlans = None;
+    }
+    let links = back(&window).links().to_vec();
+    *window.state_mut().session_mut() = Session::new(Document::new("Sans mode", own, links).unwrap());
+    settle(&mut window);
+    ports(&mut window, "SW-Core");
+    let drawn = super::port_addresses::drawn(&window);
+    assert!(drawn.iter().any(|text| text == "Relié") && !drawn.iter().any(|text| text == "Accès"));
+}
+
+/// Deux rangs : le compte, « Réunir en agrégat… » et la croix, puis les trois réglages. Rien ne se recouvre.
+#[test]
+fn la_bande_tient_sur_deux_rangs() {
+    for size in [[470.0, 700.0], [620.0, 700.0], [1280.0, 800.0]] {
+        let mut window = sized(size, Sample::Siege);
+        ports(&mut window, "SW-Core");
+        check(&mut window, "1/6");
+        check(&mut window, "1/7");
+        off_rows(&mut window);
+        let names = ["Réunir en agrégat…", CROSS, "Accès VLAN…", "Trunk…", "Désactiver"];
+        let places = names.map(|name| window.get_by_role_and_label(Role::Button, name).rect());
+        let tops = places.map(|place| place.top());
+        assert!(
+            tops[0] == tops[1] && tops[2] == tops[3] && tops[3] == tops[4],
+            "{tops:?}"
+        );
+        assert_eq!(tops[2] - tops[0], 33.0, "{size:?}");
+        for (rank, place) in places.iter().enumerate() {
+            assert!(place.height() == 26.0 && area(&window, DRAWER).contains_rect(*place));
+            let mut next = places[rank + 1..].iter();
+            assert!(next.all(|other| !other.intersects(*place)), "{size:?} {places:?}");
+        }
+    }
 }
 
 /// Tout se fait sans souris, et chaque liste n'est qu'un arrêt.
@@ -1136,17 +1752,15 @@ fn tout_se_fait_au_clavier() {
     assert!(at(&window).contains("FW-2"), "{}", at(&window));
     key(&mut window, Key::Tab);
     assert_eq!(at(&window), "Nom du port");
-    // En arrière : la ligne, puis « Tous les ports ».
-    for _ in 0..3 {
+    // En arrière : la ligne, puis les ports montrés, le filtre et « Tous les ports ».
+    for name in ["FW-2", "Port 1/2,", "Tous", FILTER, "Tous les ports"] {
         window.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
         window.run();
+        assert!(at(&window).contains(name), "{name} : {}", at(&window));
     }
-    assert_eq!(at(&window), "Tous les ports");
     // La façade : les flèches vont d'une case à l'autre, et d'une rangée à l'autre.
-    for _ in 0..2 {
-        window.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
-        window.run();
-    }
+    window.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    window.run();
     assert!(at(&window).starts_with("Port 1/1,"), "{}", at(&window));
     key(&mut window, Key::ArrowDown);
     key(&mut window, Key::ArrowRight);
@@ -1156,7 +1770,7 @@ fn tout_se_fait_au_clavier() {
 }
 
 /// SW-Core avec des ports de ces noms, dans une fenêtre de cette taille.
-fn with_ports(size: [f32; 2], names: &[String]) -> Window {
+pub(crate) fn with_ports(size: [f32; 2], names: &[String]) -> Window {
     let mut window = sized(size, Sample::Siege);
     give_ports(&mut window, names);
     window
@@ -1175,7 +1789,7 @@ fn give_ports(window: &mut Window, names: &[String]) {
 }
 
 /// « 1/0/1 » à « 1/0/48 ».
-fn series(start: &str, numbers: std::ops::RangeInclusive<usize>) -> Vec<String> {
+pub(crate) fn series(start: &str, numbers: std::ops::RangeInclusive<usize>) -> Vec<String> {
     numbers.map(|number| format!("{start}{number}")).collect()
 }
 
@@ -1359,7 +1973,7 @@ fn une_serie_de_huit_tient_sur_une_rangee() {
     // Au clavier, haut et bas vont au bloc voisin.
     let mut window = with_ports(TALL[2], &switch);
     let first = place_of(&cells(&window), "Te1/0/3").center();
-    press_at(&mut window, first);
+    pick_at(&mut window, first);
     for (pressed, name) in [
         (Key::ArrowLeft, "Te1/0/2"),
         (Key::ArrowUp, "Gi1/0/4"),
@@ -1378,9 +1992,9 @@ fn une_serie_de_huit_tient_sur_une_rangee() {
 fn le_neuvieme_port_garde_le_choix_et_le_clavier() {
     let mut window = with_ports(TALL[2], &series("1/", 1..=8));
     let place = place_of(&cells(&window), "1/4");
-    press_at(&mut window, place.center());
+    pick_at(&mut window, place.center());
     let core = device(&window, "SW-Core").id;
-    let add = kyf_app::Command::AddPort { device: core };
+    let add = Command::AddPort { device: core };
     window.state_mut().session_mut().play(&add).unwrap();
     settle(&mut window);
     for count in [9, 8] {
@@ -1422,8 +2036,11 @@ fn des_numeros_eloignes_ne_font_pas_une_facade_vide() {
     let window = with_ports(TALL[2], &far);
     let own = cells(&window);
     // 4000 reste en bas, et 4001 en haut, dans la colonne suivante.
-    assert_eq!(place_of(&own, "1/4000").top(), place_of(&own, "1/2").top());
-    assert_eq!(place_of(&own, "1/4001").top(), place_of(&own, "1/1").top());
+    let (even, odd) = (place_of(&own, "1/4000"), place_of(&own, "1/4001"));
+    assert!(
+        even.top() > odd.top() && even.right() < odd.left(),
+        "{even:?} {odd:?}"
+    );
 }
 
 /// Des numéros espacés ont un espace à chaque colonne : la dernière case reste quand même dans la façade.
@@ -1545,6 +2162,7 @@ fn une_facade_trop_haute_laisse_la_place_a_la_liste() {
         let window = with_ports(size, &long);
         let front = window.query_by_role_and_label(Role::ListBox, "Façade");
         assert!(front.is_none(), "{size:?}");
+        assert!(shown(&window, "Trop de ports pour une façade."), "{size:?}");
         let list = window.get_by_role_and_label(Role::ListBox, "Ports").rect();
         let down = list.top() - area(&window, DRAWER).top();
         assert!(down < 260.0, "{size:?} {down}");
@@ -1574,7 +2192,7 @@ fn une_page_fait_defiler_le_tiroir_depuis_la_facade() {
     };
     let has = |window: &Window, name: &str| tall(window, name) > 20.0;
     let first = window.get_by_role_and_label(Role::ListBox, "Façade").rect().min;
-    press_at(&mut window, first + egui::vec2(10.0, 28.0));
+    pick_at(&mut window, first + egui::vec2(10.0, 28.0));
     assert!(has(&window, "1/0/1") && !has(&window, "2/0/48"));
     key(&mut window, Key::PageDown);
     settle(&mut window);
@@ -1600,7 +2218,7 @@ fn les_fleches_suivent_la_facade() {
     names.retain(|name| name != "1/0/6");
     let mut window = with_ports(TALL[2], &names);
     let first = place_of(&cells(&window), "1/0/1").center();
-    press_at(&mut window, first);
+    pick_at(&mut window, first);
     let steps = [
         (Key::ArrowDown, "1/0/2"),
         (Key::ArrowRight, "1/0/4"),
@@ -1667,7 +2285,7 @@ fn l_onglet_tient_de_470_a_3440() {
     for size in [
         [470.0, 540.0],
         [620.0, 540.0],
-        [793.0, 700.0],
+        [813.0, 700.0],
         [900.0, 700.0],
         [1280.0, 800.0],
         [3440.0, 1440.0],
@@ -1676,11 +2294,7 @@ fn l_onglet_tient_de_470_a_3440() {
         ports(&mut window, "SW-Core");
         let (all, own) = (window.ctx.content_rect(), area(&window, DRAWER));
         assert!(all.contains_rect(own), "{size:?} {own:?}");
-        let wanted = if size[0] < 620.0 {
-            size[0]
-        } else {
-            (size[0] - 452.0).clamp(340.0, 460.0)
-        };
+        let wanted = if size[0] < 620.0 { size[0] } else { 360.0 };
         assert_eq!(own.width(), wanted, "{size:?}");
         if size[0] > 620.0 {
             assert!(!own.intersects(area(&window, "Outils")), "{size:?}");
@@ -1722,6 +2336,81 @@ fn la_fin_d_un_nom_long_se_lit_meme_a_l_etroit() {
             drawn.iter().any(|text| text.ends_with("/12")),
             "{size:?} {drawn:?}"
         );
+    }
+}
+
+/// Jusqu'à trente signes, le nom d'un port s'écrit en entier, à 360 comme à 470 : dans sa colonne s'il y tient, sinon sur son propre rang. Les
+/// noms courts restent où ils étaient, et la hauteur sue d'avance est la bonne.
+#[test]
+fn un_nom_de_port_ne_se_coupe_pas_jusqu_a_trente_signes() {
+    for size in [[470.0, 1600.0], [1280.0, 1600.0]] {
+        for length in [0, 12, 13, 14, 15, 21, 28, 29, 30] {
+            for is_frozen in [false, true] {
+                let mut window = sized(size, Sample::Siege);
+                let name = |rank: usize| match length {
+                    0 => format!("1/{rank}"),
+                    _ if rank % 3 == 1 => format!("1/{rank}"),
+                    _ => format!(
+                        "{}/{rank:02}",
+                        "TenGigabitEthernet1/0/123456789".split_at(length - 3).0
+                    ),
+                };
+                long_names(&mut window);
+                let (mut own, before) = (back(&window).devices().to_vec(), back(&window));
+                let core = own.iter_mut().find(|device| device.name == "SW-Core").unwrap();
+                for (rank, port) in core.interfaces.iter_mut().enumerate() {
+                    port.name = name(rank);
+                }
+                let document = Document::new("Noms", own, before.links().to_vec()).unwrap();
+                let document = document.with_aggregates(before.aggregates().to_vec()).unwrap();
+                *window.state_mut().session_mut() = Session::new(document);
+                window.state_mut().session_mut().freeze(is_frozen);
+                settle(&mut window);
+                ports(&mut window, "SW-Core");
+                let (drawer, mut seen) = (area(&window, DRAWER), 0);
+                // Des ports reliés, l'agrégat, puis des ports libres : en bas d'une fenêtre étroite, trois lignes se voient à la fois.
+                for (goal, rank) in [3, 6, 12]
+                    .into_iter()
+                    .flat_map(|goal| (0..28).map(move |rank| (goal, rank)))
+                {
+                    if rank == 0 {
+                        bring(&mut window, &name(goal));
+                    }
+                    let mut all = options(&window, &name(rank)).into_iter();
+                    let Some(row) = all.rfind(|row| row.width() > 200.0) else {
+                        continue;
+                    };
+                    // Un cadre se coupe au bord du tiroir.
+                    if row.bottom() > drawer.bottom() - 4.0 || row.top() < drawer.top() + 95.0 {
+                        continue;
+                    }
+                    seen += 1;
+                    let texts = written_in(&window, row);
+                    let what = format!("{size:?} {length} {} {texts:?}", name(rank));
+                    let own = texts.iter().find(|(text, ..)| *text == name(rank));
+                    let (_, own, is_cut) = own.expect(&what);
+                    assert!(!is_cut && own.right() <= row.right() - 20.0, "{what}");
+                    let bottom = texts.iter().map(|(_, place, _)| place.bottom());
+                    let under = row.bottom() - bottom.fold(0.0, f32::max);
+                    assert!((3.0..9.0).contains(&under), "{under} {what}");
+                    for (text, place, _) in &texts {
+                        let is_apart = *text == name(rank) || !place.shrink(1.0).intersects(*own);
+                        assert!(is_apart, "{text} {what}");
+                    }
+                    // « Libre » reste derrière son port ; un équipement d'en face passe dessous s'il le faut.
+                    let free = texts.iter().find(|(text, ..)| text == "Libre");
+                    assert!(
+                        length > 21 || free.is_none_or(|(_, place, _)| place.top() == own.top()),
+                        "{what}"
+                    );
+                    assert!(
+                        length > 0 || row.height() == if rank < 5 { 47.0 } else { 29.0 },
+                        "{what}"
+                    );
+                }
+                assert!(seen > 5, "{size:?} {seen}");
+            }
+        }
     }
 }
 
@@ -1777,7 +2466,52 @@ mod images {
         let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
-        let scenes: [(&str, Act); 19] = [
+        let scenes: [(&str, Act); 23] = [
+            ("22-trunks-longs", |window| {
+                give_ports(
+                    window,
+                    &[
+                        "1/0",
+                        "Gi1/0/1",
+                        "GigabitEthernet1/0/2",
+                        "TenGigabitEthernet1/0/3",
+                    ]
+                    .map(String::from),
+                );
+                let mut own = device(window, "SW-Core");
+                for (rank, port) in own.interfaces.iter_mut().enumerate() {
+                    port.disabled = rank % 2 == 1;
+                    port.vlans = Some(PortVlans {
+                        mode: PortMode::Trunk,
+                        untagged: VlanId::new(99),
+                        tagged: VlanList::parse("1010,1020,1030"),
+                        voice: None,
+                    });
+                }
+                let document = Document::new("Trunks", vec![own], Vec::new()).unwrap();
+                *window.state_mut().session_mut() = Session::new(document);
+                settle(window);
+                ports(window, "SW-Core");
+            }),
+            ("23-choisis-relies", |window| {
+                ports(window, "SW-Core");
+                show(window, "Libres");
+                cell_with(window, "1/1", Modifiers::NONE);
+                cell_with(window, "1/8", Modifiers::SHIFT);
+                cell_with(window, "1/2", Modifiers::COMMAND);
+                bring(window, "1/14");
+            }),
+            ("20-voisins", |window| {
+                wired(window, 16, |rank| match rank % 4 {
+                    1 => "IMPRIMANTE-COULEUR-COMPTABILITE-ETAGE-2-AILE-NORD".to_owned(),
+                    _ => format!("PC-{rank}"),
+                });
+            }),
+            ("21-aucun-relie", |window| {
+                give_ports(window, &series("1/", 1..=24));
+                let place = window.get_by_role_and_label(Role::RadioButton, "Reliés").rect();
+                press_at(window, place.center());
+            }),
             ("01-liste", |window| ports(window, "SW-Core")),
             ("02-relie", |window| {
                 ports(window, "SW-Core");

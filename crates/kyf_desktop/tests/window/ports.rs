@@ -507,7 +507,7 @@ fn en_fenetre_etroite_le_menu_est_en_bas() {
     let panel = menu(&window);
     assert_eq!(
         (panel.left(), panel.right(), panel.bottom()),
-        (12.0, 458.0, 528.0)
+        (12.0, 458.0, area(&window, FOOT).top() - 12.0)
     );
     assert!(!message(&window).contains("choisissez"), "{}", message(&window));
     let taken = window

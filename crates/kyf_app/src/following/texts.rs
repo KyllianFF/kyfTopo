@@ -1,7 +1,7 @@
-//! Ce que disent le menu des vues et le bandeau du VLAN suivi (planche 2P).
+//! Ce que disent le menu des vues et le VLAN suivi, dans le pied de page (planches 2P et 2U).
 
 use super::{Known, Passing, cables};
-use kyf_model::{VlanId, fold};
+use kyf_model::fold;
 
 /// Le menu des vues.
 pub const VIEW: &str = "Vue";
@@ -15,26 +15,19 @@ pub const NO_VLAN: &str = "Aucun câble ne porte de VLAN.";
 pub const SEARCH: &str = "Chercher un numéro ou un nom";
 /// Ce que dit la liste quand la recherche ne trouve rien.
 pub const NOT_FOUND: &str = "Aucun VLAN ne correspond.";
-/// Le bandeau.
-pub const BAND: &str = "VLAN suivi";
-/// Son premier bouton.
+/// Va à celui d'avant.
 pub const PREVIOUS: &str = "VLAN précédent";
-/// Le deuxième.
+/// Va au suivant.
 pub const NEXT: &str = "VLAN suivant";
-/// Celui qui le ferme.
+/// N'en suit plus.
 pub const LEAVE: &str = "Revenir à la vue physique";
 /// Pourquoi les flèches ne vont nulle part.
 pub const ALONE: &str = "Aucun autre VLAN n'a de câble";
 
-/// Ce que dit le bouton du menu, et son nom au lecteur d'écran.
-pub fn button(followed: Option<VlanId>) -> (String, String) {
-    let shown = followed.map_or_else(|| PHYSICAL.to_owned(), |vlan| format!("VLAN {vlan}"));
-    (format!("{VIEW}\u{a0}: {shown}"), shown)
-}
-
-/// La même chose, dans « ··· » : « Vue physique », ou « Vue VLAN 30 ».
-pub fn line(followed: Option<VlanId>) -> String {
-    followed.map_or_else(|| "Vue physique".to_owned(), |vlan| format!("Vue VLAN {vlan}"))
+/// Ce que dit un lecteur d'écran du bouton du menu : « Vue : Physique », ou « Vue : VLAN 30, Téléphonie, 4 câbles ».
+pub fn spoken(followed: Option<&Passing>) -> String {
+    let shown = followed.map_or_else(|| PHYSICAL.to_owned(), |own| own.vlan.line());
+    format!("{VIEW}\u{a0}: {shown}")
 }
 
 impl Known {
@@ -66,6 +59,17 @@ impl Known {
 }
 
 impl Passing {
+    /// Vrai si des câbles ne le portent pas comme il faut : un triangle le montre.
+    pub fn is_uneven(&self) -> bool {
+        self.one_sided + self.mixed > 0
+    }
+
+    /// La bulle de son bouton : son nom, puis tout ce qui se compte.
+    pub fn tip(&self) -> String {
+        let (number, name) = (self.vlan.number, self.vlan.shown_name());
+        format!("VLAN {number}, {name}\n{}", self.detail())
+    }
+
     /// « VLAN 30, Téléphonie, 4 câbles, 5 équipements ».
     pub fn line(&self) -> String {
         let (number, name) = (self.vlan.number, self.vlan.shown_name());

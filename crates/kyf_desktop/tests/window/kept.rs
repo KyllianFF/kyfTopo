@@ -3,7 +3,7 @@
 use super::super::modify::focused;
 use super::super::port_addresses::drawn;
 use super::super::ports::{click_on, key};
-use super::super::properties::{alt_enter, enter, is_open, tab, value};
+use super::super::properties::{alt_enter, enter, is_open, tab, unfold_size, value};
 use super::*;
 
 /// Le siège, dans un fichier protégé.
@@ -132,6 +132,7 @@ fn en_lecture_seule_rien_ne_change() {
         .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "SW-Core"));
     assert!(copied);
     window.run();
+    unfold_size(window, "Normal");
     let large = window.get_by_role_and_label(Role::RadioButton, "Grand");
     assert!(large.accesskit_node().is_disabled());
     window.get_by_label("Actions sur l'équipement").click();

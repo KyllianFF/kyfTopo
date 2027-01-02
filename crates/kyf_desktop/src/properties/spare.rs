@@ -40,6 +40,18 @@ pub(super) struct Spares {
     laid: HashMap<(Work, ObjectId, Entry), (Spare, u64)>,
 }
 
+impl Spares {
+    /// Ce que l'on sait des plages, si c'est à jour.
+    pub(super) fn addressing(&self) -> Option<&Arc<Addressing>> {
+        self.known.as_ref().filter(|_| !self.is_late)
+    }
+
+    /// Vrai si l'adressage se relit.
+    pub(super) fn is_late(&self) -> bool {
+        self.is_late
+    }
+}
+
 fn link_id() -> Id {
     Id::unique("Adressage, de l'onglet Réseau")
 }

@@ -152,10 +152,11 @@ impl Rename {
         let fits = |at: Pos2| free.contains_rect(Rect::from_min_size(at, size));
         let mut all = all.map(|at| Some(at).filter(|at| fits(*at)));
         if all[0].is_none() {
-            // Un peu plus serrée, au ras de la barre du bas, plutôt qu'au-dessus de ce qui s'y lit.
-            let at = pos2(across, free.bottom() + AWAY - CLOSE - size.y);
-            let gap = at.y - area.bottom();
-            all[0] = Some(at).filter(|at| (CLOSE..AWAY).contains(&gap) && fits(pos2(at.x, at.y - AWAY)));
+            // Un peu plus serrée, au ras de la barre des outils, plutôt qu'au-dessus de ce qui s'y lit.
+            let low = free.bottom() + AWAY - CLOSE - size.y;
+            let at = pos2(across, low.min(area.bottom() + AWAY));
+            let is_below = at.y - area.bottom() >= CLOSE;
+            all[0] = Some(at).filter(|at| is_below && fits(pos2(at.x, at.y - AWAY)));
         }
         let fallback = || {
             let low = (free.bottom() - size.y).max(free.top());
@@ -182,6 +183,7 @@ impl Rename {
             device: id.clone(),
             seen,
             at,
+            left: None,
         });
         Some(at.and_then(|(side, _)| all[side]).unwrap_or_else(fallback))
     }

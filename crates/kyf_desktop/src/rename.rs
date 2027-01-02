@@ -5,7 +5,8 @@ use crate::widgets::{
     Button, Field, GAP, Glyph, HEIGHT, Look, announce, bound, catch_up, enter_field, panel_frame, strip,
 };
 use eframe::egui::{
-    self, Color32, Context, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    self, Color32, Context, Event, Id, Key, LayerId, Modifiers, Order, Pos2, Rect, Sense, Stroke, StrokeKind,
+    Ui,
     accesskit::Role,
     pos2,
     text::{CCursor, CCursorRange},
@@ -38,6 +39,8 @@ const AWAY: (f32, f32) = (20.0, 28.0);
 const REFUSAL: f32 = 5.0;
 /// Ce que dit le champ au lecteur d'écran.
 const NAME: &str = "Nom de l'équipement";
+/// La petite barre.
+const BAR: &str = "Équipement choisi";
 /// La bulle de « Connecter ».
 const CONNECT: &str = "Connecter : tirer un câble de cet équipement (C)";
 
@@ -161,6 +164,8 @@ struct Near {
     seen: (Version, View, Rect, Rect, [egui::Vec2; 2]),
     /// Le côté, et s'il est pour la première de ses deux tailles. `None` : elle cacherait quelque chose partout.
     at: Option<(usize, bool)>,
+    /// Dessus ou dessous, où est son bord gauche depuis le milieu de l'équipement : elle le garde quand un bouton s'en va ou revient.
+    left: Option<f32>,
 }
 
 impl Rename {
@@ -407,8 +412,9 @@ impl Rename {
         if !free.intersects(device) {
             return None;
         }
-        let sides = sizes.map(|size| sides(device, size, free));
         let before = self.near.take_if(|near| near.device == *id);
+        let left = before.as_ref().and_then(|near| near.left);
+        let sides = sizes.map(|size| sides(device, size, free, left));
         let seen = (session.plan().version(), session.view(), device, free, sizes);
         let placed = |(side, is_wide): (usize, bool)| Some((sides[usize::from(!is_wide)][side]?, is_wide));
         let known = before.as_ref().and_then(|near| near.at).map(|(side, _)| side);
@@ -443,12 +449,32 @@ impl Rename {
             let wide = wide.filter(|(_, (devices, _))| *devices <= cost.0);
             Some(wide.map_or((small, false), |(side, _)| (side, true)))
         };
+        let width = at.map(|(_, is_wide)| sizes[usize::from(!is_wide)].x);
         self.near = Some(Near {
             device: id.clone(),
             seen,
             at,
+            left: left.or(width.map(|width| -width / 2.0)),
         });
         at.and_then(placed)
+    }
+
+    /// Ce que couvre la petite barre en ce moment.
+    pub fn bar_place(ctx: &Context) -> Option<Rect> {
+        let id = Id::unique(BAR);
+        ctx.memory(|memory| {
+            let is_seen = memory.areas().is_visible(&LayerId::new(Order::Middle, id));
+            memory.area_rect(id).filter(|_| is_seen)
+        })
+    }
+
+    /// À chaque image : un équipement qui n'est plus choisi n'a plus de bord à garder.
+    pub fn follows(&mut self, session: &Session) {
+        if let Some(near) = &mut self.near
+            && !session.selection().contains(&near.device)
+        {
+            near.left = None;
+        }
     }
 
     /// Pose la petite barre près de l'équipement choisi, s'il est seul. `free` : ce que les barres laissent du plan. Rend le nom à
@@ -503,8 +529,8 @@ impl Rename {
             ..named
         });
         let mut asked = None;
-        egui::Area::new(Id::unique("Équipement choisi"))
-            .accessible_name("Équipement choisi")
+        egui::Area::new(Id::unique(BAR))
+            .accessible_name(BAR)
             .role(Role::Group)
             .fixed_pos(at)
             .fade_in(false)
@@ -557,10 +583,12 @@ pub fn place_on(corner: Pos2, place: &kyf_scene::Rect) -> Rect {
 }
 
 /// Les places de la petite barre autour d'un équipement : dessus, dessous, à droite, à gauche. `None` là où elle ne tient pas.
-fn sides(device: Rect, size: egui::Vec2, free: Rect) -> [Option<Pos2>; 4] {
+/// `left` : son bord gauche depuis le milieu de l'équipement, s'il est déjà connu.
+fn sides(device: Rect, size: egui::Vec2, free: Rect, left: Option<f32>) -> [Option<Pos2>; 4] {
     let middle = device.center() - size / 2.0;
     // Au-dessus ou au-dessous, elle peut glisser de côté.
-    let across = middle.x.min(free.right() - size.x).max(free.left());
+    let wanted = left.map_or(middle.x, |left| device.center().x + left);
+    let across = wanted.min(free.right() - size.x).max(free.left());
     let all = [
         pos2(across, device.top() - AWAY.0 - size.y),
         pos2(across, device.bottom() + AWAY.0),
