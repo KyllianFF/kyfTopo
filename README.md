@@ -4,24 +4,24 @@ Un éditeur de schémas réseau pour Windows, écrit en Rust et libre. Il foncti
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/fenetre-fonce.png">
-  <img alt="Un réseau d'entreprise inventé dans kyfTopo : Internet, deux pare-feu, un cœur de réseau et trois switches d'étage" src="docs/images/fenetre-clair.png">
+  <img alt="Un réseau d'entreprise inventé dans kyfTopo : Internet, deux pare-feu, un cœur de réseau, trois switchs, une zone « Salle serveurs », une note et une relation" src="docs/images/fenetre-clair.png">
 </picture>
 
 - **Dessiner** : équipements, câbles, ports, VLAN, agrégats, sur plusieurs pages.
-- **Annoter** : zones <!-- attend : zones -->, textes et notes <!-- attend : notes -->, relations <!-- attend : relations -->.
+- **Annoter** : zones, textes et notes, relations.
+- **Adresser** : les plages du schéma, les adresses prises, et la prochaine libre sur ce schéma.
 - **Ranger** : aligner, redresser, ou placer chaque équipement selon son rôle, avec un aperçu avant de garder.
 - **Vérifier** : adresses en double, VLAN différents aux deux bouts d'un câble, agrégats qui ne s'accordent pas, points uniques de panne.
 - **Montrer** : en plein écran, en image ou en PDF, avec ou sans les noms et les adresses.
 
 ## Installer
 
-<!-- attend : setup -->
+**La 0.1.0 n'est pas encore publiée.** Ce qui suit vaudra dès sa sortie.
+
 Il faut Windows 10 ou 11, en 64 bits. Téléchargez l'installateur sur la [page des versions](https://github.com/KyllianFF/kyfTopo/releases). Il installe kyfTopo pour vous seul, sans mot de passe administrateur.
 
-<!-- attend : setup -->
 **Il n'est pas signé** : Windows peut vous avertir ou le bloquer. Avant de l'ouvrir, [vérifiez son empreinte](docs/guide.md#lavertissement-de-windows). Ne coupez aucune protection pour lui.
 
-<!-- attend : setup -->
 Pour plusieurs postes : [installer sans fenêtre](docs/installation-silencieuse.md).
 
 ## Commencer
@@ -37,7 +37,7 @@ Prenez un modèle sur l'accueil. `A` ajoute un équipement, `C` le relie à un a
 | draw.io (`.drawio`, `.xml`) | oui | oui ; à plusieurs pages, pas encore ouvert dans draw.io |
 | Visio (`.vsdx`) | oui, pas encore essayé sur un vrai fichier de Visio | expérimental, pas encore ouvert dans Visio |
 | SVG, PNG, PDF | non | oui |
-| Tableau (`.csv`) | non | oui, les équipements seulement |
+| Tableau (`.csv`) | non | oui, les équipements ou l'adressage |
 
 Chaque format perd quelque chose, sauf le premier. [Ce qui est gardé et perdu](docs/guide.md#importer-et-exporter). Le format `.kyftopo` est [décrit en entier](docs/format/README.md).
 

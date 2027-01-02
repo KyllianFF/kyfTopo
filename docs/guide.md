@@ -2,12 +2,13 @@
 
 kyfTopo dessine des schémas de réseau sous Windows. Il marche sans Internet, et chaque schéma est un fichier à vous. Ce guide se lit en une dizaine de minutes ; les réseaux des exemples sont inventés.
 
-[Installer](#installer-et-retirer) · [Premier schéma](#un-premier-schéma-en-cinq-gestes) · [Équipements et câbles](#équipements-câbles-ports-et-vlan) · [Pages](#pages) · [Zones et notes](#zones-textes-et-notes) · [Ranger](#ranger) · [Revue](#revue) · [Présenter](#présenter) · [Importer et exporter](#importer-et-exporter) · [Partager](#partager-sans-montrer-noms-ni-adresses) · [Fichiers](#fichiers-brouillons-versions-corbeille) · [Raccourcis](#raccourcis-clavier) · [Réglages](#réglages) · [Problèmes](#problèmes-courants) · [Limites](#ce-que-kyftopo-ne-fait-pas)
+[Installer](#installer-et-retirer) · [Premier schéma](#un-premier-schéma-en-cinq-gestes) · [Équipements et câbles](#équipements-câbles-ports-et-vlan) · [Adressage](#adressage) · [Pages](#pages) · [Zones, notes et relations](#zones-textes-notes-et-relations) · [Ranger](#ranger) · [Revue](#revue) · [Présenter](#présenter) · [Importer et exporter](#importer-et-exporter) · [Partager](#partager-sans-montrer-noms-ni-adresses) · [Fichiers](#fichiers-brouillons-versions-corbeille) · [Raccourcis](#raccourcis-clavier) · [Réglages](#réglages) · [Problèmes](#problèmes-courants) · [Limites](#ce-que-kyftopo-ne-fait-pas)
 
 ## Installer et retirer
 
-<!-- attend : setup -->
 Il faut Windows 10 ou 11, en 64 bits. Ni mot de passe administrateur, ni connexion pendant l'installation.
+
+La 0.1.0 n'est pas encore publiée : ces étapes vaudront dès sa sortie.
 
 1. Téléchargez `kyfTopo-0.1.0-installateur.exe` sur la [page des versions](https://github.com/KyllianFF/kyfTopo/releases), et nulle part ailleurs.
 2. Vérifiez son empreinte (ci-dessous).
@@ -17,7 +18,6 @@ Ne le lancez pas « en tant qu'administrateur » : il refuse, car il installe ky
 
 ### L'avertissement de Windows
 
-<!-- attend : setup -->
 L'installateur n'est **pas signé**. Windows ne peut donc pas dire qui l'a fait, et SmartScreen affiche souvent « Windows a protégé votre ordinateur ». Ce message ne dit pas que le fichier est dangereux, ni qu'il est sûr. À vous de vérifier que c'est le bon. Dans PowerShell, depuis le dossier du téléchargement :
 
 ```powershell
@@ -33,7 +33,6 @@ Si Windows bloque sans proposer de continuer (Contrôle intelligent des applicat
 
 ### Mettre à jour, retirer
 
-<!-- attend : setup -->
 - **Mettre à jour** : lancez l'installateur de la nouvelle version. Vos schémas et vos réglages ne changent pas. kyfTopo ne se connecte à rien : il ne vous préviendra pas d'une nouvelle version.
 - **Réparer** : relancez l'installateur de la même version, puis « Réparer ».
 - **Retirer** : Paramètres de Windows, « Applications installées », kyfTopo. Vos schémas ne sont jamais supprimés. Vos réglages, versions et brouillons restent aussi, sauf si vous décochez « Garder mes réglages, mes versions et mes brouillons ».
@@ -63,7 +62,7 @@ Une erreur ? `Ctrl+Z`. Pour se déplacer : la molette zoome, le bouton du milieu
 |---|---|
 | Général | nom, description, statut (en service, prévu, en maintenance, hors service), criticité, taille sur le plan |
 | Ports | la façade et la liste : nom, débit, mode, VLAN, VLAN voix, port désactivé, agrégats |
-| Réseau | l'adresse de gestion et celles des ports |
+| Réseau | l'adresse de gestion, celles des ports, et la prochaine libre |
 | Inventaire | fabricant, modèle, numéros, emplacement, fin de garantie |
 
 « Configuration » est grisé : il n'existe pas encore. Plusieurs équipements choisis se règlent ensemble.
@@ -74,7 +73,19 @@ Une erreur ? `Ctrl+Z`. Pour se déplacer : la molette zoome, le bouton du milieu
 
 **Suivre un VLAN.** La liste « Physique », en haut à droite, contient les VLAN du schéma. Le plan pâlit là où celui que vous choisissez ne passe pas.
 
-**Ce que le plan écrit.** L'œil de la barre du bas (« Affichage ») montre « Noms », « Adresses et VLAN » ou « Tout », change la forme des câbles et ouvre la légende. Les ports s'écrivent à partir de 150 %.
+**Ce que le plan écrit.** L'œil de la barre du bas (« Affichage ») montre « Noms », « Adresses et VLAN » ou « Tout », change la forme des câbles, montre ou cache les relations, et ouvre la légende. Les ports s'écrivent à partir de 150 %.
+
+## Adressage
+
+« Adressage… » est dans la liste « Physique », en haut à droite, et dans l'onglet « Réseau ». Il lit les adresses de toutes les pages et les range par plage : passerelle, adresses prises et libres, prochaine libre, doublons, adresses hors de leur plage. Un clic sur une plage donne son détail. « Chercher une adresse, un nom » dit si une adresse est prise, et par qui.
+
+**D'où viennent les plages.** D'une adresse écrite avec son masque, comme `10.0.10.21/24`. La plage est alors « Pas déclarée ». Les plages rattachées à un VLAN viennent d'un schéma importé de kyfRev : cette version ne permet pas encore d'en écrire une.
+
+**Prendre une adresse.** La « Prochaine libre » de chaque plage se copie. Dans l'onglet « Réseau », kyfTopo la propose aussi à un équipement dont l'adresse est en double, et « La donner à… » l'écrit. Si le VLAN a sa plage, il la propose de même quand l'adresse manque ou n'est pas dans la bonne. `Ctrl+Z` annule.
+
+**« Libre » veut dire libre sur ce schéma.** Une adresse donnée par DHCP, ou jamais notée, n'y est pas : vérifiez sur le réseau avant de la prendre. Une adresse écrite dans un nom, une description, une note, une zone ou une relation n'est pas proposée : elle est « À vérifier ».
+
+« Copier le tableau » copie les plages pour un tableur. Pour une ligne par adresse prise, exportez en « Tableau (.csv) », contenu « Adressage ».
 
 ## Pages
 
@@ -84,16 +95,15 @@ Le bouton « Page 1 », en haut à gauche, ajoute, renomme, duplique, range et r
 - **Un câble vers une autre page** finit par un renvoi. Un clic y mène.
 - **Retirer** : « Retirer de cette page » le laisse sur les autres, « Retirer du schéma » l'enlève partout.
 
-## Zones, textes et notes
+## Zones, textes, notes et relations
 
-<!-- attend : zones -->
 **Zone** (`Z`) : un site, un bâtiment, une salle ou une zone. Tracez le cadre, ou choisissez d'abord des équipements pour les entourer. Une zone se prend par son bord ou son titre, et emporte ce qu'elle contient. Avec `Alt`, elle bouge seule. La retirer laisse ses équipements.
 
-<!-- attend : notes -->
 **Texte** (`T`) : un texte simple, ou une note « Info », « Attention » ou « Routage ». Cliquez, écrivez, puis `Ctrl+Entrée` ou un clic ailleurs. `Échap` renonce. 4 000 signes au plus. Une note reste un texte : « Routage » n'est lu par aucun calcul.
 
-<!-- attend : relations -->
-**Relation** (`R`) : ce qui lie deux équipements sans câble, comme « SRV-Web utilise SRV-Base ». kyfTopo la note et la dessine ; il ne vérifie pas qu'elle existe.
+**Relation** (`R`) : ce qui lie deux équipements sans câble, comme « SRV-Web utilise SRV-Base ». Choisissez la sorte, puis cliquez les deux équipements. Il y en a quinze, dont « Flux vers », « Sauvegarde vers », « Surveille » et « Tunnel VPN avec ». Le nom est facultatif. Elle se dessine en arc fin et en tirets. kyfTopo ne vérifie pas qu'elle existe, et la Revue ne lit que les câbles.
+
+« Affichage » les montre « Toutes », « Du choisi » ou « Aucune ». À partir de 21 sur une page, seules celles de l'équipement choisi se montrent au départ. « Relations du schéma… » les liste et les cherche.
 
 ## Ranger
 
@@ -103,7 +113,9 @@ Dans la barre du bas, les petits blocs ouvrent « Réorganiser » :
 - « Redresser… » met en ligne ce qui l'est presque, sans changer la forme du plan ;
 - « Ranger par rôle… » met Internet en haut, puis les pare-feu et les routeurs, le cœur, les switchs, et les serveurs et les postes en bas.
 
-Les deux derniers montrent un aperçu : rien ne change avant « Garder ». Ils touchent la page affichée, ou seulement les équipements choisis. Un équipement verrouillé ne bouge pas. kyfTopo peut répondre « Rien de mieux trouvé. »
+Les deux derniers montrent un aperçu : rien ne change avant « Garder ». Ils touchent la page affichée, ou seulement les équipements choisis. Un équipement ou une zone verrouillés ne bougent pas. kyfTopo peut répondre « Rien de mieux trouvé. »
+
+Une zone suit ses équipements. Si elle devait en couvrir d'autres, elle reste en place. Une note suit l'équipement dont elle est tout près, ou reste dans sa zone. L'aperçu compte les notes qui suivent et celles qui restent à part. Dans une zone très serrée, une note peut encore en sortir : regardez l'aperçu.
 
 ## Revue
 
@@ -124,37 +136,37 @@ Une Revue vide ne prouve pas que le réseau est juste. Rien n'est lu sur vos app
 
 `P` montre le plan seul, en plein écran. `←` et `→` changent de page, `L` ouvre la légende, `Échap` quitte. La barre s'efface après trois secondes. Rien ne se modifie pendant ce temps, et vos messages attendent la fin.
 
-« Masquer les adresses » retire du plan les adresses IP et MAC. Les noms restent. Une adresse MAC faite de douze chiffres collés peut rester lisible.
+« Masquer les adresses » retire du plan les adresses IP et MAC. Les noms restent. Une adresse MAC faite de douze chiffres collés peut rester lisible, et des nombres qui ressemblent à une adresse peuvent disparaître.
 
 ## Importer et exporter
 
 ### Importer
 
-<!-- attend : zones --> <!-- attend : notes -->
 « Importer un schéma… » est sur l'accueil et dans « ··· ». Un compte rendu dit ce qui est repris, approché et laissé. Rien n'est posé avant « Garder », et votre fichier d'origine ne change pas.
 
 | Depuis | Repris | Perdu ou approché |
 |---|---|---|
-| kyfRev (`.json`, export « Modèle complet ») | pages, équipements, câbles, ports, VLAN, agrégats, adresses, inventaire, zones, notes | modèles de matériel ; relations <!-- attend : relations --> ; agrégats « statiques » notés « Non précisé » |
-| draw.io (`.drawio`, `.xml`) | pages, équipements reconnus à leur icône, câbles, ports, VLAN et adresses écrits sans ambiguïté, cadres, textes | couleurs, images, liens, formes libres, câbles dont un bout n'est relié à rien |
+| kyfRev (`.json`, export « Modèle complet ») | pages, équipements, câbles, ports, VLAN, agrégats, adresses, inventaire, zones, notes ; flux, haute disponibilité et tunnels | modèles de matériel ; les autres relations ; agrégats « statiques » notés « Non précisé » |
+| draw.io (`.drawio`, `.xml`) | pages, équipements reconnus à leur icône, câbles, ports, VLAN et adresses écrits sans ambiguïté, cadres, textes | couleurs, images, liens, formes libres, relations, câbles dont un bout n'est relié à rien |
 | Visio (`.vsdx`) | les mêmes choses | les mêmes, et les pages d'arrière-plan. **Pas encore essayé sur un vrai fichier de Visio.** |
 
 Les anciens `.vsd`, les fichiers à macros et les fichiers protégés sont refusés. Le message dit quoi faire dans Visio.
 
 ### Exporter
 
-<!-- attend : zones --> <!-- attend : notes -->
 « Exporter… » est en haut à droite. La fenêtre dit d'abord ce qui change dans le format choisi, puis montre l'aperçu. Votre schéma ne change pas. **Pour continuer à travailler, gardez toujours le `.kyftopo`.**
 
 | Format | Pages | Gardé | Perdu |
 |---|---|---|---|
 | kyfTopo (`.kyftopo`) | toutes | tout, sauf les versions précédentes, qui restent sur votre poste | rien, si rien n'est masqué |
-| kyfRev (`.json`) | toutes | équipements, câbles, ports, VLAN, inventaire, zones, notes | points ignorés de la Revue, certaines relations <!-- attend : relations -->. Toujours un nouveau fichier. **Pas encore ouvert dans kyfRev.** |
-| draw.io | au choix | le plan tel qu'il se voit : icônes, noms, adresses, câbles et coudes, ports, VLAN, renvois, et une légende des VLAN | inventaire, descriptions, VLAN voix des ports, négociation des agrégats, adresses des ports, ports sans câble, verrous. **À plusieurs pages, pas encore ouvert dans draw.io.** |
+| kyfRev (`.json`) | toutes | équipements, câbles, ports, VLAN, inventaire, zones, notes, flux, haute disponibilité et tunnels | points ignorés de la Revue, les autres relations ; « Sauvegarde vers » et « Surveille » deviennent des flux. Toujours un nouveau fichier. **Pas encore ouvert dans kyfRev.** |
+| draw.io | au choix | le plan tel qu'il se voit : icônes, noms, adresses, câbles et coudes, ports, VLAN, zones, notes, relations, renvois, et une légende des VLAN | inventaire, descriptions, VLAN voix des ports, négociation des agrégats, adresses des ports, ports sans câble, verrous. **À plusieurs pages, pas encore ouvert dans draw.io.** |
 | Visio (`.vsdx`), expérimental | au choix | comme draw.io | comme draw.io ; en plus, les étiquettes ne suivent pas leur câble, et un nom de page est coupé à 31 caractères. **Pas encore ouvert dans Visio.** |
-| Image SVG ou PNG | celle que vous regardez | le plan à 100 % | ports et débits au bout des câbles, légende, inventaire, descriptions. Un PNG a 8 000 pixels de côté au plus. |
+| Image SVG ou PNG | celle que vous regardez | le plan à 100 %, avec zones, notes et relations | ports et débits au bout des câbles, légende, inventaire, descriptions. Un PNG a 8 000 pixels de côté au plus. |
 | PDF | au choix, une par feuille A4 ou A3 | le plan, la légende, et un cartouche : titre, date, auteur si vous l'écrivez | comme une image, sauf la légende |
-| Tableau (`.csv`) | toutes | une ligne par équipement : nom, type, adresse, statut, inventaire, description, pages | câbles, ports, VLAN, agrégats, zones, notes |
+| Tableau (`.csv`) | toutes | au choix : une ligne par équipement (nom, type, adresse, statut, inventaire, description, pages), ou une par adresse prise (VLAN, plage, passerelle, adresse, équipement, port, page) | câbles, agrégats, zones, notes, relations ; ports et VLAN si vous listez les équipements. Dans l'adressage, les équipements sans adresse, et les adresses sans masque que rien ne situe. |
+
+Une image, un PDF, draw.io et Visio ont les relations que l'écran montre : avec « Aucune » ou « Du choisi », elles n'y sont pas, et la fenêtre le dit.
 
 Pour imprimer, exportez en PDF. Dans un tableur, importez en texte les colonnes que la fenêtre nomme, sinon il enlève les zéros du début.
 
@@ -162,17 +174,17 @@ Pour imprimer, exportez en PDF. Dans un tableur, importez en texte les colonnes 
 
 Dans « Exporter… », cochez « Masquer » à droite des adresses, des noms, ou des deux. Ils sont remplacés dans tout le fichier : « Équipement 3 », « Adresse 2 ». Les numéros de série et d'inventaire sont alors masqués aussi.
 
-<!-- attend : masque -->
-Les adresses MAC sont masquées avec les adresses IP.
+Les adresses MAC sont masquées avec les adresses IP. Les noms et les adresses écrits dans les zones, les notes et les relations le sont aussi.
 
 **Ce qui reste lisible**, et que la fenêtre vous rappelle :
 
 - le titre et le nom du fichier ;
-- les noms des pages, des ports, des agrégats et des VLAN, et les numéros de VLAN ;
+- les noms des pages, des ports, des agrégats, des VLAN et des zones, et les numéros de VLAN ;
+- le reste du texte des notes ;
 - les modèles, les systèmes et les lieux, si le format les contient ;
 - la forme du réseau elle-même : combien d'équipements, de quel type, reliés comment.
 
-**Ce que kyfTopo peut manquer** : un nom abrégé ou mal écrit, un nombre de trois chiffres ou moins, une adresse écrite en un seul nombre, <!-- attend : masque --> une adresse MAC de douze chiffres collés. « À vérifier » liste ce qui ressemble encore à une valeur masquée, mais ne voit pas tout.
+**Ce que kyfTopo peut manquer** : un nom abrégé ou mal écrit, un nombre de trois chiffres ou moins, une adresse écrite en un seul nombre. Une adresse MAC écrite en douze chiffres collés, sans lettre ni séparateur, reste lisible si rien ne la désigne : ni le mot « MAC » à côté, ni un port du schéma, ni un fabricant courant. « À vérifier » liste ce qui ressemble encore à une valeur masquée, mais ne voit pas tout.
 
 Avant d'envoyer :
 
@@ -207,8 +219,8 @@ La liste complète se cherche dans « Paramètres », « Raccourcis ».
 | `A` · `/` | ouvrir le catalogue · insérer sous le pointeur |
 | `S` · `F` | poser un switch · un pare-feu, quand rien n'est choisi |
 | `C` | connecter |
-| `Z` · `T` | zone <!-- attend : zones --> · texte <!-- attend : notes --> |
-| `R` | relation <!-- attend : relations --> |
+| `Z` · `T` | zone · texte |
+| `R` | relation |
 | `V` · `H` | sélection · déplacer le plan (ou `Espace` maintenu) |
 | `F2` · `Alt+Entrée` | renommer · propriétés |
 | `Suppr` | retirer ce qui est choisi |
@@ -216,7 +228,7 @@ La liste complète se cherche dans « Paramètres », « Raccourcis ».
 | `Ctrl+C` · `Ctrl+V` · `Ctrl+D` | copier · coller · dupliquer |
 | `Ctrl+A` · `Ctrl+F` | tout choisir · chercher un équipement |
 | Flèches | déplacer ce qui est choisi, ou le plan ; avec `Maj`, au plus juste |
-| `Ctrl` et flèches | changer la taille d'une zone ou d'une note <!-- attend : notes --> |
+| `Ctrl` et flèches | changer la taille d'une zone ou d'une note |
 | `Tab` · `Entrée` | passer d'un objet à l'autre · le choisir |
 | `Menu` ou `Maj+F10` | le menu du clic droit |
 | `+` · `-` · `Ctrl+0` · `Ctrl+1` | zoom avant · arrière · 100 % · tout voir |
@@ -256,7 +268,8 @@ Un défaut se signale [sur GitHub](https://github.com/KyllianFF/kyfTopo/issues).
 ## Ce que kyfTopo ne fait pas
 
 - Il ne découvre pas un réseau, ne lit aucun appareil et n'en configure aucun.
-- Il ne vérifie ni le routage, ni les règles de pare-feu, ni les sous-réseaux.
+- Il ne vérifie ni le routage, ni les règles de pare-feu.
+- Il ne lit pas les adresses de votre serveur DHCP ou DNS.
 - Il ne simule pas une panne ni le trajet d'un paquet.
 - Il n'écrit pas de configuration.
 - Il n'imprime pas directement : passez par le PDF.
