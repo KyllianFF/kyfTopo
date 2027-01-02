@@ -73,7 +73,7 @@ fn simple(sign: char) -> char {
 }
 
 /// Le texte tel qu'il se compare, et où commence chacun de ses signes dans l'original ; un de plus, pour la fin.
-pub(super) fn folded(line: &str) -> (Vec<char>, Vec<usize>) {
+pub(crate) fn folded(line: &str) -> (Vec<char>, Vec<usize>) {
     let (mut signs, mut places) = (Vec::with_capacity(line.len()), Vec::with_capacity(line.len() + 1));
     let mut buffer = [0; 4];
     for (at, sign) in line.char_indices() {
@@ -174,7 +174,7 @@ pub(super) fn address_at(text: &[char], at: usize) -> Option<Found> {
 }
 
 /// Un nombre d'une adresse, et où il finit.
-fn byte_at(text: &[char], at: usize) -> Option<(u8, usize)> {
+pub(crate) fn byte_at(text: &[char], at: usize) -> Option<(u8, usize)> {
     let digits: String = text
         .get(at..)?
         .iter()
@@ -184,7 +184,7 @@ fn byte_at(text: &[char], at: usize) -> Option<(u8, usize)> {
 }
 
 /// Ce qui suit un point, même entre crochets ou entouré d'une espace : « 10.0.0[.]1 ».
-fn after_dot(text: &[char], at: usize) -> Option<usize> {
+pub(crate) fn after_dot(text: &[char], at: usize) -> Option<usize> {
     let at = at + usize::from(text.get(at) == Some(&' '));
     let rest = text.get(at..)?;
     let dots = [".", "[.]", "(.)", "{.}", "[dot]", "(dot)"];
@@ -196,7 +196,7 @@ fn after_dot(text: &[char], at: usize) -> Option<usize> {
 }
 
 /// Une adresse IPv4 à points, et où elle finit.
-pub(super) fn four_at(text: &[char], start: usize) -> Option<(Ipv4Addr, usize)> {
+pub(crate) fn four_at(text: &[char], start: usize) -> Option<(Ipv4Addr, usize)> {
     let (mut parts, mut at) = ([0_u8; 4], start);
     for (rank, part) in parts.iter_mut().enumerate() {
         if rank > 0 {
@@ -221,7 +221,7 @@ pub(super) fn four_at(text: &[char], start: usize) -> Option<(Ipv4Addr, usize)> 
 }
 
 /// Quatre nombres joints par le même signe, qui n'est pas un point : « ip-10-0-0-1 », « 10_0_0_1 ». Rend aussi ce signe.
-fn joined_at(text: &[char], start: usize) -> Option<(Ipv4Addr, usize, char)> {
+pub(crate) fn joined_at(text: &[char], start: usize) -> Option<(Ipv4Addr, usize, char)> {
     let (first, mut at) = byte_at(text, start)?;
     let sign = *text
         .get(at)
@@ -236,7 +236,7 @@ fn joined_at(text: &[char], start: usize) -> Option<(Ipv4Addr, usize, char)> {
     Some((parts.into(), at, sign))
 }
 
-fn six_at(text: &[char], at: usize, before: Option<char>) -> Option<(IpAddr, usize)> {
+pub(crate) fn six_at(text: &[char], at: usize, before: Option<char>) -> Option<(IpAddr, usize)> {
     let is_sign = |sign: &char| sign.is_ascii_hexdigit() || *sign == ':' || *sign == '.';
     // Une adresse a 45 signes au plus.
     let run = text.get(at..)?.iter().take(48);

@@ -919,6 +919,10 @@ fn les_reglages_du_schema_valent_pour_toutes_ses_pages() {
             number: vlan,
             change: VlanChange::Name("Téléphonie".to_owned()),
         },
+        Command::SetVlan {
+            number: vlan,
+            change: VlanChange::Subnets(vec!["10.0.30.0/24".to_owned()]),
+        },
         Command::SetView(ViewSetting::Labels(labels)),
         Command::SetView(ViewSetting::Shape(CableShape::Angled)),
         Command::RemoveVlan { number: vlan },

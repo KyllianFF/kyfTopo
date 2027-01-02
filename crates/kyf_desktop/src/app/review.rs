@@ -28,6 +28,7 @@ impl App {
         }
         self.keep_typing(ui.ctx());
         self.leave_vlans(ui.ctx());
+        self.addressing.close();
         self.all_relations.close();
         self.catalog.close();
         self.insert.close();

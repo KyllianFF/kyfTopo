@@ -1,5 +1,6 @@
 //! La fenêtre de l'application.
 
+pub mod addressing;
 mod also;
 pub mod app;
 mod areas;

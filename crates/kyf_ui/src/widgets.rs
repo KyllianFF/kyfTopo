@@ -51,6 +51,8 @@ pub enum Glyph {
     ZoomIn,
     /// Tout voir.
     Fit,
+    /// Prendre toute la place : quatre flèches vers les coins.
+    Expand,
     /// Loupe.
     Search,
     /// Ouvre une liste.
@@ -216,6 +218,17 @@ impl Glyph {
                 line(&[(15.0, 4.0), (20.0, 4.0), (20.0, 9.0)]);
                 line(&[(20.0, 15.0), (20.0, 20.0), (15.0, 20.0)]);
                 line(&[(9.0, 20.0), (4.0, 20.0), (4.0, 15.0)]);
+            }
+            Self::Expand => {
+                for (x, y, across, down) in [
+                    (4.0, 4.0, 1.0, 1.0),
+                    (20.0, 4.0, -1.0, 1.0),
+                    (20.0, 20.0, -1.0, -1.0),
+                    (4.0, 20.0, 1.0, -1.0),
+                ] {
+                    line(&[(x, y + 5.0 * down), (x, y), (x + 5.0 * across, y)]);
+                    line(&[(x, y), (x + 6.0 * across, y + 6.0 * down)]);
+                }
             }
             Self::Search | Self::ZoomIn | Self::ZoomOut => {
                 ring(11.0, 11.0, 7.5);

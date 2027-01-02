@@ -113,6 +113,8 @@ pub enum Ask {
     Follow(Option<VlanId>),
     /// Ouvrir la liste des VLAN du schéma.
     Vlans,
+    /// Ouvrir l'adressage.
+    Addressing,
     /// Ouvrir le menu des vues, dont le bouton n'a pas la place ; vrai si c'est au clavier.
     Views(bool),
 }
@@ -219,6 +221,8 @@ pub struct Bars {
     aside: f32,
     /// Ce que le tiroir prend en bas, sur toute la largeur. La barre du bas est dessous : elle ne se pose pas.
     below: f32,
+    /// De combien un panneau posé dessous pousse la barre du bas, et vrai s'il couvre le plan.
+    panel: (f32, bool),
     /// Ce que le bandeau du VLAN suivi prend sous les barres du haut. Zéro : il n'y en a pas, ou il est entre elles.
     band: f32,
 }
@@ -407,6 +411,7 @@ impl Bars {
             right: 0.0,
             aside: 0.0,
             below: 0.0,
+            panel: (0.0, false),
             band: 0.0,
         }
     }
@@ -443,6 +448,13 @@ impl Bars {
     /// La même chose, pour un tiroir de cette hauteur posé en bas.
     pub fn with_drawer_below(mut self, height: f32) -> Self {
         self.below = height;
+        self
+    }
+
+    /// Laisse en bas la place d'un panneau de cette hauteur, marge comprise : la barre du bas se pose au-dessus de lui. `covers` : il couvre
+    /// le plan, et ce qui est dessous ne se pose pas. Le plan, lui, ne bouge pas : il revient tel quel.
+    pub fn with_panel(mut self, height: f32, covers: bool) -> Self {
+        self.panel = (height, covers);
         self
     }
 
@@ -505,7 +517,7 @@ impl Bars {
         if self.below > 0.0 {
             return self.below + EDGE;
         }
-        ISLAND + 2.0 * EDGE
+        ISLAND + 2.0 * EDGE + self.panel.0
     }
 
     /// Vrai si les commandes du haut n'ont pas la place : elles sont alors sous « ··· ».
@@ -526,6 +538,9 @@ impl Bars {
     /// Pose toutes les barres.
     pub fn show(&self, ui: &Ui, palette: &Palette, state: &State<'_>) -> Vec<Ask> {
         let mut asks = Vec::new();
+        if self.panel.1 && self.below > 0.0 {
+            return asks;
+        }
         let session = state.session;
         let page = Tag::new(ui, session, self.page);
         let left = steps(session.can_undo() || state.types, session.can_redo(), &page);
@@ -546,7 +561,7 @@ impl Bars {
             let anchor = Align2::RIGHT_TOP;
             self.island(ui, palette, "Commandes", anchor, -EDGE, right, state, &mut asks);
         }
-        if self.below > 0.0 {
+        if self.below > 0.0 || self.panel.1 {
             return asks;
         }
         let percent = format!("{:.0} %", session.view().zoom * 100.0);
@@ -605,7 +620,7 @@ impl Bars {
         asks: &mut Vec<Ask>,
     ) {
         let y = if anchor == Align2::LEFT_BOTTOM {
-            -EDGE
+            -EDGE - self.panel.0
         } else {
             TABS + EDGE
         };

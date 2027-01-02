@@ -138,6 +138,25 @@ fn chaque_export_a_tout_et_ne_garde_rien_de_masque() {
     }
 }
 
+/// L'adressage en tableau : rien de masqué n'y reste, et il dit ce qu'il n'a pas.
+#[test]
+fn l_adressage_dit_ses_pertes_et_ne_garde_rien_de_masque() {
+    let wish = Wish {
+        listing: table::Listing::Addresses,
+        ..wish(Format::Csv, BOTH)
+    };
+    let made = make(&subject(document()), wish).unwrap_or_else(|why| panic!("{why:?}"));
+    let low = text_of(&made).to_lowercase();
+    for secret in SECRETS {
+        assert!(!low.contains(&secret.to_lowercase()), "{secret}");
+    }
+    assert!(made.left.is_empty(), "{:?}", made.left);
+    let whole = made.lacks.unwrap().whole;
+    for word in ["zones", "notes", "relations"] {
+        assert!(whole.contains(word), "{whole}");
+    }
+}
+
 /// Une page décochée part avec sa zone, sa note et sa relation.
 #[test]
 fn une_page_decochee_ne_laisse_rien() {

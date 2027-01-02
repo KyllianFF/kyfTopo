@@ -296,7 +296,7 @@ fn a_la_corbeille_les_autres_lignes_ne_bougent_pas() {
     bench.window.event(Event::PointerMoved(places[1].center()));
     bench.window.step();
     bench.choose("Trois", TRASH);
-    bench.until("elle part", |window| names(window) == ["Deux", "Un"]);
+    bench.until_at(PACE, "elle part", |window| names(window) == ["Deux", "Un"]);
     bench.window.run();
     assert_eq!(
         [row(&bench.window, "Deux"), row(&bench.window, "Un")],

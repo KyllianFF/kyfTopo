@@ -17,10 +17,10 @@ const ADD: &str = "Ajouter un VLAN";
 const NOW: &str = "Déclarer";
 const REMOVE: &str = "Retirer";
 const SEE: &str = "Voir où il passe";
-const SIZES: [[f32; 2]; 4] = [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]];
+pub(super) const SIZES: [[f32; 2]; 4] = [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]];
 
 /// Ce que fait une main, et comment on l'appelle.
-type Way = (&'static str, fn(&mut Window));
+pub(super) type Way = (&'static str, fn(&mut Window));
 
 fn number(number: u16) -> VlanId {
     VlanId::new(number).unwrap()
@@ -48,20 +48,20 @@ fn declares(document: Document, vlans: impl IntoIterator<Item = (u16, String, Op
     document.with_vlans(vlans.collect()).unwrap()
 }
 
-fn with_known(window: &mut Window) {
+pub(super) fn with_known(window: &mut Window) {
     let known = KNOWN.map(|(own, name, rank)| (own, name.to_owned(), Some(COLORS[rank].0)));
     let next = declares(document(window), known);
     put(window, next);
 }
 
 /// Le panneau, ouvert depuis le câble du cœur au premier étage.
-fn open(window: &mut Window) {
+pub(super) fn open(window: &mut Window) {
     cable(window, "SW-Etage1");
     press(window, Role::Link, LINK);
     assert!(is_shown(window, PANEL) && !is_open(window));
 }
 
-fn panel(size: [f32; 2]) -> Window {
+pub(super) fn panel(size: [f32; 2]) -> Window {
     let mut window = sized(size, Sample::Siege);
     with_known(&mut window);
     open(&mut window);
@@ -90,25 +90,25 @@ fn rows(window: &Window) -> Vec<String> {
     all.filter(|text| text.starts_with("VLAN ")).collect()
 }
 
-fn row(window: &Window, own: u16) -> String {
+pub(super) fn row(window: &Window, own: u16) -> String {
     let start = format!("VLAN {own},");
     let all = rows(window);
     all.into_iter().find(|text| text.starts_with(&start)).unwrap()
 }
 
-fn unfold(window: &mut Window, own: u16) {
+pub(super) fn unfold(window: &mut Window, own: u16) {
     let name = row(window, own);
     press(window, Role::ListBoxOption, &name);
     assert!(find(window, Role::TextInput, &field(own)).is_some(), "{own}");
 }
 
-fn field(own: u16) -> String {
+pub(super) fn field(own: u16) -> String {
     format!("Nom du VLAN {own}")
 }
 
 /// Combien d'annulations rendent ce schéma.
 #[track_caller]
-fn one_step(window: &mut Window, before: &Document) {
+pub(super) fn one_step(window: &mut Window, before: &Document) {
     assert_ne!(window.state().session().document(), before);
     window.state_mut().session_mut().undo().unwrap();
     assert_eq!(window.state().session().document(), before);
@@ -117,7 +117,7 @@ fn one_step(window: &mut Window, before: &Document) {
 }
 
 /// La place du panneau.
-fn place(window: &Window) -> egui::Rect {
+pub(super) fn place(window: &Window) -> egui::Rect {
     area(window, PANEL)
 }
 

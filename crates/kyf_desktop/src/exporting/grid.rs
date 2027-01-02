@@ -4,7 +4,7 @@ use super::{Exporting, TILE, edge, lay, stage, title};
 use crate::theme::{Palette, SMALL, regular, strong};
 use crate::widgets::written;
 use eframe::egui::{self, Rect, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
-use kyf_app::exporting::table::{HEAD, Table};
+use kyf_app::exporting::table::Table;
 use kyf_app::exporting::texts;
 use std::sync::Arc;
 
@@ -47,7 +47,7 @@ impl Grid {
                 .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER);
             galley.size().x
         };
-        let columns = HEAD.iter().enumerate().map(|(column, head)| {
+        let columns = self.table.head.iter().enumerate().map(|(column, head)| {
             let texts = self.table.rows.iter().filter_map(|row| row.get(column));
             let mut texts: Vec<&str> = texts.map(|text| read(text)).collect();
             texts.sort_by_key(|text| std::cmp::Reverse(text.chars().count()));
@@ -72,7 +72,7 @@ impl Exporting {
     pub(super) fn table(&mut self, ui: &mut Ui, palette: &Palette, height: f32) {
         let Some(grid) = &mut self.grid else { return };
         let table = Arc::clone(&grid.table);
-        let says = texts::listed_size(table.rows.len(), HEAD.len());
+        let says = texts::listed_size(table.rows.len(), table.head.len());
         title(ui, palette, texts::PREVIEW, &says);
         let (rect, node, by) = stage(ui, height, true);
         ui.ctx()
@@ -143,7 +143,7 @@ fn paint(
     }
     let mut head = ui.new_child(UiBuilder::new().max_rect(inner));
     head.set_clip_rect(inner.with_max_y(body.top()).intersect(ui.clip_rect()));
-    row(&head, inner.top(), &mut HEAD.into_iter(), true);
+    row(&head, inner.top(), &mut table.head.iter().copied(), true);
     let line = Stroke::new(1.0, palette.border);
     let end = (inner.left() + at.x + widths.iter().sum::<f32>()).min(inner.right());
     head.painter().hline(inner.left()..=end, body.top() - 0.5, line);

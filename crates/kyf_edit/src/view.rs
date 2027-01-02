@@ -2,7 +2,8 @@
 
 use crate::{Ids, Refusal, Transaction, ViewSetting, VlanChange};
 use kyf_model::{
-    Cabling, Color, Document, MAX_SHORT_TEXT, MAX_VLANS, Patch, Settings, Vlan, VlanId, one_line,
+    Cabling, Color, Document, MAX_SHORT_TEXT, MAX_SUBNETS, MAX_VLANS, Patch, Settings, Vlan, VlanId, noted,
+    one_line,
 };
 use std::collections::HashSet;
 
@@ -74,7 +75,7 @@ fn add(
     Ok(replaced(before, after))
 }
 
-/// Le nom ou la couleur d'un VLAN. De deux du même numéro, c'est le premier qui change : c'est lui que montrent le plan et la légende.
+/// Le nom, la couleur ou les sous-réseaux d'un VLAN. De deux du même numéro, c'est le premier qui change : c'est lui que montrent le plan et la légende.
 pub fn set_vlan(document: &Document, number: VlanId, change: &VlanChange) -> Result<Transaction, Refusal> {
     let before = Settings::of(document);
     let mut after = before.clone();
@@ -83,6 +84,11 @@ pub fn set_vlan(document: &Document, number: VlanId, change: &VlanChange) -> Res
     match change {
         VlanChange::Name(name) => own.name = vlan_name(name)?,
         VlanChange::Color(color) => own.color = *color,
+        VlanChange::Subnets(subnets) => {
+            let mut details = own.details.as_deref().cloned().unwrap_or_default();
+            details.subnets = vlan_subnets(subnets)?;
+            own.details = noted(details);
+        }
     }
     Ok(replaced(before, after))
 }
@@ -93,6 +99,18 @@ pub fn remove_vlan(document: &Document, number: VlanId) -> Transaction {
     let mut after = before.clone();
     after.vlans.retain(|vlan| vlan.number != number);
     replaced(before, after)
+}
+
+fn vlan_subnets(subnets: &[String]) -> Result<Vec<String>, Refusal> {
+    let all = subnets.iter().map(|text| one_line(text));
+    let all: Vec<String> = all.filter(|text| !text.is_empty()).collect();
+    if all.len() > MAX_SUBNETS {
+        return Err(Refusal::TooManySubnets);
+    }
+    if all.iter().any(|text| text.chars().nth(MAX_SHORT_TEXT).is_some()) {
+        return Err(Refusal::SubnetTooLong);
+    }
+    Ok(all)
 }
 
 fn vlan_name(name: &str) -> Result<String, Refusal> {

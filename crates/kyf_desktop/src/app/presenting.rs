@@ -40,6 +40,7 @@ impl App {
         self.leave_plan(ctx);
         Popup::close_all(ctx);
         self.search.close();
+        self.addressing.close();
         if let Some(id) = focused {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
         }

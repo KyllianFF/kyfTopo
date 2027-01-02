@@ -752,7 +752,8 @@ fn la_liste_se_reduit_sans_bouger_le_filtre() {
         ([470.0, 540.0], 3, false),
         ([620.0, 540.0], 3, false),
         ([620.0, 540.0], 0, true),
-        ([900.0, 700.0], 3, true),
+        // Le doublon de 1/6 propose aussi la prochaine libre : le bouton est plus bas.
+        ([900.0, 700.0], 3, false),
         ([1280.0, 800.0], 3, true),
     ] {
         let mut window = sized(size, Sample::Siege);
@@ -761,6 +762,14 @@ fn la_liste_se_reduit_sans_bouger_le_filtre() {
         for (port, address) in all.into_iter().take(rows) {
             give(&mut window, "SW-Core", port, address);
         }
+        // La prochaine libre arrive d'un autre fil, et pousse le bouton : elle est là avant que la liste ne s'ouvre.
+        let start = Instant::now();
+        while rows > 0 && window.query_by_label("La donner à SW-Core").is_none() {
+            assert!(start.elapsed() < Duration::from_secs(60), "{size:?}");
+            std::thread::sleep(Duration::from_millis(1));
+            window.step();
+        }
+        window.run();
         // Le bouton peut être plus bas que le bord : il vient sous les yeux avec sa liste, et y reste.
         window.get_by_role_and_label(Role::Button, ADD).click_accesskit();
         window.run();

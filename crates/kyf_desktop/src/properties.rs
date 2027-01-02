@@ -15,6 +15,7 @@ mod port_fields;
 mod ports;
 pub mod related;
 mod relation;
+mod spare;
 mod union;
 pub mod vlans;
 mod voice;
@@ -27,6 +28,7 @@ use crate::drawings::Drawings;
 use crate::widgets::catch_up_in;
 use eframe::egui::{Context, Event, Id, Key, Pos2, Rect, Ui, Vec2, vec2};
 use kyf_app::Command;
+use kyf_app::addressing::Offer;
 use kyf_app::details::{ACCESS_FOR, Field as Entry, TRUNK_FOR};
 use kyf_app::files::Work;
 use kyf_app::model::{DeviceSize, ObjectId, one_line};
@@ -199,6 +201,10 @@ pub enum Ask {
     Deed(Deed),
     /// Ouvrir « VLAN du schéma ».
     Vlans,
+    /// Ouvrir « Adressage ».
+    Addressing,
+    /// Donner cette adresse à cet équipement, ou à ce port, si elle se propose encore.
+    Give(ObjectId, Option<ObjectId>, Offer),
     /// Noter cette relation, ajoutée depuis l'équipement.
     Relate(Command),
     /// Ne choisir que cette relation. `by_key` : le clavier va à elle dans le tiroir.
@@ -324,6 +330,7 @@ pub struct Properties {
     /// Quand il a commencé à monter du bas.
     opened: Option<f64>,
     network: addresses::Network,
+    spares: spare::Spares,
     ports: ports::Ports,
     inventory: inventory::Inventory,
     links: cable::Links,

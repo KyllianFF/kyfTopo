@@ -375,7 +375,7 @@ impl Review {
 }
 
 /// Vrai si ce raccourci changerait le schéma, ou tout ce qui est choisi.
-fn edits(key: Key, physical: Option<Key>, modifiers: Modifiers) -> bool {
+pub(crate) fn edits(key: Key, physical: Option<Key>, modifiers: Modifiers) -> bool {
     let key = input::key(key, physical, modifiers);
     let line = key.and_then(|key| shortcuts::find(Chord::new(input::mods(modifiers), key)));
     // Tout choisir ne change rien, mais Suppr effacerait tout une fois le clavier revenu au plan.

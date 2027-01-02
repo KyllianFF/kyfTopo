@@ -106,13 +106,14 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Dupliquer ou retirer une page emporte ses zones et ses notes. Supprimer un équipement supprime ses relations.
 - Une image exportée garde ses renvois vers les autres pages, même avec les noms masqués. Draw.io et Visio disent combien ils en perdent.
 - Exporter en PDF : une feuille A4 ou A3 par page du schéma, avec le titre, la date, la légende et, si vous l'écrivez, l'auteur. Le texte s'y cherche et s'y copie.
-- Exporter un tableau (.csv) : une ligne par équipement, à ouvrir dans un tableur. Les numéros de série et d'inventaire peuvent y être masqués.
+- Exporter un tableau (.csv) : une ligne par équipement, ou une par adresse prise, à ouvrir dans un tableur. Les numéros de série et d'inventaire peuvent y être masqués.
 - Masquer les noms ou les adresses à l'export masque aussi les numéros de série et d'inventaire, membres de pile compris, dans tous les formats. Le fichier de kyfTopo et le tableau ont une case pour les garder. La phrase sous les cases nomme ce qui se lit encore : modèles, systèmes et leurs versions, lieux.
 - L'export dit ce que le fichier ne contient pas.
 - Un câble choisi s'ouvre dans le tiroir : ses deux bouts, ses VLAN, son support, son débit et son tracé.
 - Deux câbles ou plus entre les deux mêmes équipements se réunissent en agrégat, depuis le plan, le clic droit ou les ports. L'agrégat dit comment il se négocie : LACP actif, LACP passif, statique, ou « Non précisé » tant que personne ne l'a choisi. Un port qui change de VLAN en y entrant est annoncé.
 - L'onglet « Ports » montre les agrégats : leur nom et leurs ports se changent, et ils se défont.
 - « VLAN du schéma… » : déclarer, nommer, colorer et retirer les VLAN, depuis un câble ou un port. Ceux qu'un câble porte sans être déclarés y sont listés, et se déclarent d'un geste.
+- La fiche d'un VLAN a un champ « Sous-réseaux » : plusieurs, en IPv4 ou en IPv6, séparés par une virgule. Rien ne s'y corrige : un texte qui ne se lit pas, ou une plage qui en chevauche une autre, s'annonce dessous. Depuis un adressage vide, « VLAN du schéma… » mène à ce champ.
 - « Voir où il passe », dans « VLAN du schéma… », montre un VLAN sur le plan ; le menu des vues ouvre cette liste. Le VLAN voix y compte.
 - Un équipement a une description, un statut et une criticité, dans l'onglet « Général ». Le statut se voit sur le plan et dans la légende : prévu, en maintenance, hors service.
 - L'onglet « Inventaire » : fabricant, modèle, numéros de série et d'inventaire, emplacement, fin de garantie. Il propose les valeurs déjà écrites, et signale un numéro en double ou une garantie terminée.
@@ -159,6 +160,10 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Exporter plusieurs pages d'un coup vers draw.io et Visio : vous cochez les pages, et les renvois d'une page à l'autre restent des liens.
 - Exporter vers kyfRev (.json), toujours dans un nouveau fichier. Ce que kyfRev ne sait pas garder est dit avant.
 - Les réglages ne se perdent plus quand un antivirus tient leur fichier un instant.
+- **Adressage.** « Adressage… », dans le menu des vues et l'onglet « Réseau », montre les plages du schéma, toutes pages confondues : adresses prises, libres, prochaine libre, passerelle, doublons et adresses hors de leur plage. Une adresse se cherche, et mène à son équipement.
+- L'onglet « Réseau » propose la prochaine adresse libre quand celle de l'équipement est en double, hors de sa plage ou pas encore notée. Ctrl+Z la reprend.
+- Une adresse écrite quelque part, même mal, n'est jamais dite libre : dans un nom, une description, une note, une zone ou une relation, elle est « À vérifier ».
+- L'adressage se copie, ou s'exporte en tableau, masqué si on le demande. Le tableau dit les zones, les notes et les relations qu'il n'a pas.
 
 ### Retiré
 

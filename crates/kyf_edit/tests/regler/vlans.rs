@@ -2,7 +2,7 @@
 
 use crate::{done, id, idle, office, refused, vlan};
 use kyf_edit::{Command, Refusal, VlanChange};
-use kyf_model::{Color, Document, MAX_SHORT_TEXT, MAX_VLANS, Vlan, VlanDetails, VlanId};
+use kyf_model::{Color, Document, MAX_SHORT_TEXT, MAX_SUBNETS, MAX_VLANS, Vlan, VlanDetails, VlanId};
 
 use std::sync::Arc;
 
@@ -31,6 +31,19 @@ fn recolor(own: u16, color: Option<Color>) -> Command {
         number: number(own),
         change: VlanChange::Color(color),
     }
+}
+
+fn range(own: u16, subnets: &[&str]) -> Command {
+    Command::SetVlan {
+        number: number(own),
+        change: VlanChange::Subnets(subnets.iter().map(|text| (*text).to_owned()).collect()),
+    }
+}
+
+fn subnets(document: &Document, own: u16) -> Vec<String> {
+    let vlan = document.vlans().iter().find(|vlan| vlan.number == number(own));
+    let details = vlan.unwrap().details.as_ref();
+    details.map(|own| own.subnets.clone()).unwrap_or_default()
 }
 
 fn remove(own: u16) -> Command {
@@ -100,6 +113,39 @@ fn un_vlan_change_de_nom_ou_de_couleur_et_garde_le_reste() {
     }
 }
 
+/// Ce qui s'écrit se garde tel quel, même illisible : seuls les signes cachés et les vides s'en vont.
+#[test]
+fn les_sous_reseaux_d_un_vlan_s_ecrivent_et_se_vident() {
+    let start = with([(10, "Bureaux"), (20, "Serveurs")]);
+    let next = done(
+        &start,
+        &range(20, &[" 10.0.20.5/24", "", "2001:db8:20::/64\u{202e}", "DHCP"]),
+    );
+    assert_eq!(subnets(&next, 20), ["10.0.20.5/24", "2001:db8:20::/64", "DHCP"]);
+    assert_eq!(said(&next), said(&start));
+    only_vlans(&start, &next);
+    idle(&next, &range(20, &["10.0.20.5/24", "2001:db8:20::/64", "DHCP"]));
+    idle(&start, &range(20, &[]));
+    assert_eq!(done(&next, &range(20, &[])), start);
+    // Les bornes du format.
+    let many = vec!["10.0.0.0/8"; MAX_SUBNETS + 1];
+    done(&start, &range(10, &many[1..]));
+    let long = "1".repeat(MAX_SHORT_TEXT + 1);
+    done(&start, &range(10, &[&long[1..]]));
+    for (command, wanted, code) in [
+        (range(10, &many), Refusal::TooManySubnets, "EDT-058"),
+        (range(10, &[&long]), Refusal::SubnetTooLong, "EDT-059"),
+        (
+            range(30, &["10.0.0.0/8"]),
+            Refusal::UnknownVlan(number(30)),
+            "EDT-039",
+        ),
+    ] {
+        let refusal = refused(&start, &command);
+        assert_eq!((&refusal, refusal.code()), (&wanted, code));
+    }
+}
+
 /// Le retirer de la liste n'ôte rien à ce qui le porte.
 #[test]
 fn un_vlan_retire_reste_sur_les_cables() {
@@ -145,6 +191,8 @@ fn regler_ou_retirer_un_vlan_garde_la_description_et_les_details() {
     let start = office().with_vlans(vlans).unwrap();
     let start = start.with_description("Siège, deux étages").unwrap();
     let all = [rename(20, "Calcul"), recolor(20, GREY), remove(10), all(&[30])];
+    let next = done(&start, &range(20, &[]));
+    assert_eq!(next.vlans()[1].details.as_ref().unwrap().usage, "data");
     for command in all {
         let next = done(&start, &command);
         assert_eq!(next.description(), "Siège, deux étages", "{command:?}");

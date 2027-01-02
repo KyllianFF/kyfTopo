@@ -159,6 +159,7 @@ impl App {
         self.tools.disarm(self.open.session_mut());
         self.review.close();
         self.leave_vlans(ui.ctx());
+        self.addressing.close();
         self.all_relations.open();
         ui.ctx().request_repaint();
     }

@@ -39,7 +39,7 @@ fn select(window: &mut Window, names: &[&str]) {
     settle(window);
 }
 
-fn open(window: &mut Window) {
+pub(crate) fn open(window: &mut Window) {
     if bar_button(window, NAME).is_none() {
         press(window, MORE);
     }
@@ -58,8 +58,21 @@ fn key(window: &mut Window, key: Key) {
     settle(window);
 }
 
+/// « ··· » de la barre du bas, ou le menu « Relation » quand elle a la place.
+#[cfg(windows)]
+pub(crate) fn open_more(window: &mut Window) {
+    press(
+        window,
+        if bar_button(window, NAME).is_none() {
+            MORE
+        } else {
+            NAME
+        },
+    );
+}
+
 /// « Relations du schéma… », et combien il y en a.
-fn open_all(window: &mut Window) {
+pub(crate) fn open_all(window: &mut Window) {
     let count = window.state().session().document().relations().len();
     line(window, &format!("Relations du schéma…, {count}"));
 }
@@ -670,7 +683,6 @@ fn cinq_mille_relations_d_un_arc_ne_figent_pas_la_fenetre() {
 }
 
 /// Un plan sur deux pages avec une zone autour des serveurs, une note et les relations.
-#[cfg(windows)]
 pub(crate) fn everything() -> kyf_app::model::Document {
     use kyf_app::model::{Area, AreaKind, AreaShape, Extent, Note, NoteKind, Position, Relation};
     let base = pages();

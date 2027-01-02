@@ -53,8 +53,8 @@ pub use shift::reach;
 use kyf_model::{
     CableShape, Color, Criticality, Device, DeviceSize, Document, Extent, Ignored, LabelSettings, Lacp,
     MAX_AREA_NAME, MAX_IGNORED, MAX_MEMBERS, MAX_NAME, MAX_NOTE, MAX_PAGE_NAME, MAX_RELATION_NAME,
-    MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode, Position, RelationKind, Speed, Status,
-    VlanId, VlanList,
+    MAX_SHORT_TEXT, MAX_SUBNETS, MAX_VLANS, Medium, ObjectId, Patch, PortMode, Position, RelationKind, Speed,
+    Status, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -358,6 +358,8 @@ pub enum VlanChange {
     Name(String),
     /// Sa couleur.
     Color(Option<Color>),
+    /// Ses sous-réseaux, tels qu'ils sont écrits : ce qui ne se lit pas se garde aussi. Chacun est mis sur une ligne ; vide, il s'en va.
+    Subnets(Vec<String>),
 }
 
 /// Un réglage du plan.
@@ -628,6 +630,10 @@ pub enum Refusal {
     },
     /// Le nom d'un VLAN dépasse [`MAX_SHORT_TEXT`] caractères.
     VlanNameTooLong,
+    /// Un VLAN a plus de [`MAX_SUBNETS`] sous-réseaux.
+    TooManySubnets,
+    /// Un sous-réseau dépasse [`MAX_SHORT_TEXT`] caractères.
+    SubnetTooLong,
     /// Un texte noté d'un équipement dépasse sa borne.
     DetailTooLong {
         /// Ses caractères, au plus.
@@ -774,6 +780,8 @@ impl Refusal {
             Self::SelfRelation => "EDT-055",
             Self::RelationTaken(_) => "EDT-056",
             Self::RelationNameTooLong => "EDT-057",
+            Self::TooManySubnets => "EDT-058",
+            Self::SubnetTooLong => "EDT-059",
         }
     }
 }
@@ -874,6 +882,12 @@ impl fmt::Display for Refusal {
                 )
             }
             Self::DetailTooLong { most } => write!(f, "{} : texte de plus de {most} caractères", self.code()),
+            Self::TooManySubnets => write!(f, "{} : plus de {MAX_SUBNETS} sous-réseaux", self.code()),
+            Self::SubnetTooLong => write!(
+                f,
+                "{} : sous-réseau de plus de {MAX_SHORT_TEXT} caractères",
+                self.code()
+            ),
             Self::VlanNameTooLong => {
                 write!(
                     f,

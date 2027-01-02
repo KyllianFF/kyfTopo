@@ -32,10 +32,15 @@ impl App {
         let lost = self
             .vlans
             .settle(ui.ctx(), properties::room(ui, whole), seen, hands.carries);
+        self.addressing.settle(
+            ui,
+            whole,
+            seen,
+            (hands.carries, self.properties.reads_addresses()),
+        );
         self.all_relations
             .settle(properties::room(ui, whole), seen, hands.carries);
-        self.properties
-            .step_aside(self.review.is_open() || self.vlans.is_open() || self.all_relations.is_open());
+        self.properties.step_aside(self.has_panel());
         let typed = self.properties.settle(ui, whole, (work, session), hands);
         let changes = session.changes();
         // En fermant kyfTopo, plus rien ne se dit : la sortie n'attend pas. Et un schéma qui vient de changer efface les messages à l'image
@@ -58,16 +63,24 @@ impl App {
         if let Some(by) = self.properties.slides(ui, self.open.session(), left, free) {
             self.drawer.slide(by + self.drawer.slid().1, false);
         }
-        if let Some(lost) = lost {
+        for lost in lost {
             self.do_vlans(lost, ui.ctx());
         }
         typed
     }
 
-    /// La place de ce qui est ouvert à côté du plan : la revue, les VLAN ou les relations du schéma, ou les propriétés.
+    /// Vrai si un panneau a pris la place des propriétés. Il n'y en a jamais qu'un : chacun ferme les autres en s'ouvrant.
+    fn has_panel(&self) -> bool {
+        self.review.is_open()
+            || self.vlans.is_open()
+            || self.addressing.is_open()
+            || self.all_relations.is_open()
+    }
+
+    /// La place de ce qui est ouvert à côté du plan : la revue, les VLAN, l'adressage ou les relations du schéma, ou les propriétés.
     pub(super) fn side_room(&self) -> Option<Room> {
         let own = self.review.room().or(self.vlans.room());
-        let own = own.or(self.all_relations.room());
+        let own = own.or(self.addressing.room()).or(self.all_relations.room());
         own.or(self.properties.room())
     }
 
@@ -118,7 +131,7 @@ impl App {
 
     /// Un clic sur un équipement ouvre le tiroir, sauf si la revue a sa place.
     pub(super) fn follow(&mut self, ui: &Ui, whole: &Bars, before: Version) {
-        if self.review.is_open() || self.vlans.is_open() || self.all_relations.is_open() {
+        if self.has_panel() {
             return;
         }
         let is_writing =
@@ -160,6 +173,7 @@ impl App {
         });
         self.review.close();
         self.leave_vlans(ui.ctx());
+        self.addressing.close();
         self.all_relations.close();
         self.properties.open(!by_mouse);
         ui.ctx().request_repaint();
@@ -221,6 +235,9 @@ impl App {
         };
         self.properties
             .set_swap(self.tools.swaps().map(|(link, side)| (link.clone(), side)));
+        let known = self.addressing.known(self.open.session()).cloned();
+        let is_late = self.addressing.is_late(self.open.session());
+        self.properties.set_addressing(known, is_late);
         let asks = self.properties.show(ui, &see);
         for ask in asks {
             ui.ctx().request_repaint();
@@ -243,6 +260,8 @@ impl App {
                 Ask::Erase => self.erase(ui.ctx()),
                 Ask::Deed(deed) => self.do_deed(ui, deed, bars),
                 Ask::Vlans => self.open_vlans(ui),
+                Ask::Addressing => self.open_addressing(ui),
+                Ask::Give(device, port, offer) => self.give_address(&device, port, &offer, ui.ctx()),
                 Ask::Relate(command) => self.relate(&command, ui.ctx()),
                 Ask::Choose { relation, by_key } => self.choose_relation(ui, relation, by_key, bars),
                 Ask::Review { by_key } => self.back_to_review(ui, by_key),
@@ -341,7 +360,7 @@ impl App {
         while let Some(typed) = self.properties.leave(ctx, usize::MAX) {
             self.write(typed, false, ctx);
         }
-        self.keep_vlan_name(ctx);
+        self.keep_vlan_card(ctx);
     }
 
     /// Écrit une saisie là où elle a commencé, ou nulle part. `stays` : refusée, elle reste dans son champ. Vrai si elle est écrite.

@@ -166,6 +166,11 @@ fn gestures() -> Vec<Act> {
             let change = VlanChange::Name("Bureaux".to_owned());
             play(session, &Command::SetVlan { number, change });
         }),
+        ("donner une plage à un VLAN", |session| {
+            let number = VlanId::new(10).unwrap();
+            let change = VlanChange::Subnets(vec!["10.0.10.0/24".to_owned()]);
+            play(session, &Command::SetVlan { number, change });
+        }),
         ("retirer un autre VLAN", |session| {
             let number = VlanId::new(20).unwrap();
             play(session, &Command::RemoveVlan { number });

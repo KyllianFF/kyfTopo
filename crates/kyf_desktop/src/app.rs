@@ -1,5 +1,6 @@
 //! L'application : les schémas ouverts, le plan, ses barres, et le panneau « Mesures ».
 
+mod addressing;
 mod areas;
 mod cable;
 mod files;
@@ -16,6 +17,7 @@ mod tidying;
 mod typing;
 mod vlans;
 
+use crate::addressing::Panel as Addressing;
 use crate::asking::Asking;
 use crate::band;
 use crate::bar::{self, Ask, BETWEEN, Bars, EDGE, State};
@@ -82,6 +84,8 @@ use std::time::{Duration, Instant};
 /// Ce qui se lit sur un schéma vide : la largeur du texte, sa taille, et sa place sous les barres.
 const START: (f32, f32, f32) = (456.0, 14.5, 32.0);
 const START_TEXT: &str = "Commencez par « Ajouter », en bas : choisissez un équipement, puis cliquez sur le plan. Ou tapez  `/`  sur le plan.";
+/// Un message quand « Adressage » couvre le plan : au-dessus de sa réserve.
+const LOW: f32 = 52.0;
 /// Hauteur d'un message d'une ligne : ce qui se pose tout seul ne va pas dessous.
 const NOTICE: f32 = 40.0;
 /// Côté des dessins dans le catalogue, puis dans la ligne « / ».
@@ -187,6 +191,7 @@ pub struct App {
     relation_bar: RelationBar,
     ports: Ports,
     drawer: Drawer,
+    addressing: Addressing,
     legend: Legend,
     properties: Properties,
     review: Review,
@@ -339,6 +344,7 @@ impl App {
             relation_bar: RelationBar::default(),
             ports: Ports::default(),
             drawer: Drawer::default(),
+            addressing: Addressing::default(),
             legend: Legend::default(),
             properties: Properties::default(),
             review: Review::default(),
@@ -539,6 +545,7 @@ impl App {
         let bare = Bars::new(ui, self.open.session());
         let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
         let unkept = self.place_drawer(ui, &whole);
+        let whole = whole.with_panel(self.addressing.raises(), self.addressing.covers());
         let bars = self.with_drawer(ui, &whole);
         // Le bandeau du VLAN suivi ne déplace rien : la légende lui laisse la place, et ce que l'on cadre ensuite aussi.
         let followed = self.session().following();
@@ -563,6 +570,10 @@ impl App {
         // La page découverte a été cadrée avant que le bandeau du VLAN suivi y ait sa place : il en cacherait le haut.
         if std::mem::take(&mut self.uncovers) && is_under && self.session().shows_whole() {
             self.session_mut().fit(insets);
+        }
+        // « Adressage » s'ouvre, se ferme ou change de hauteur : tout le plan se voit encore, s'il se voyait.
+        if self.addressing.moves() && self.session().shows_whole() {
+            self.session_mut().fit(bars.insets());
         }
         let shakes = self.slide(ui, &bars, &bare);
         let shakes = self.drawer.lay(ui, shown, self.open.session_mut()) || shakes;
@@ -612,6 +623,7 @@ impl App {
             self.page_keys(ui);
             self.type_on(ui);
             self.review_keys(ui, &bars);
+            self.addressing_keys(ui, &bars);
         }
         // Un menu ou une question passe avant tout le reste, Échap compris.
         let asks = is_asking || egui::Popup::is_any_open(ui.ctx());
@@ -662,7 +674,10 @@ impl App {
                         || self.properties.is_intact(ui.ctx())
                         || self.vlans.is_intact(ui.ctx())),
             spares: self.keyboard.is_some_and(|(id, _)| {
-                self.properties.holds(id) || self.vlans.holds(id) || self.all_relations.holds(id)
+                self.properties.holds(id)
+                    || self.vlans.holds(id)
+                    || self.addressing.holds(id)
+                    || self.all_relations.holds(id)
             }),
             veiled: is_asking,
             previews: self.insert.ghost().is_some(),
@@ -696,6 +711,7 @@ impl App {
             self.insert.close();
             self.review.stay_out();
             self.vlans.stay_out();
+            self.addressing.stay_out();
             self.all_relations.stay_out();
         } else if let Some(device) = asked.filter(|_| is_left) {
             // Échap repose le câble, ou ferme le menu qui change un port : le clavier était dedans.
@@ -851,6 +867,7 @@ impl App {
                 Ask::Legend(is_on) => self.legend.turn(is_on, size.x),
                 Ask::Follow(vlan) => self.session_mut().follow(vlan),
                 Ask::Vlans => self.open_vlans(ui),
+                Ask::Addressing => self.open_addressing(ui),
                 // Il vient de s'ouvrir.
                 Ask::Views(_) => {}
                 Ask::View(setting) => {
@@ -873,6 +890,7 @@ impl App {
         self.show_properties(ui, &palette, &bars);
         self.show_review(ui, &palette, &bars);
         self.show_vlans(ui, &palette);
+        self.show_addressing(ui, &palette, &bars);
         self.show_all_relations(ui, &palette, &bars);
         self.adding(ui, &palette, &bars);
         self.linking(ui, &palette, &bars);
@@ -911,6 +929,10 @@ impl App {
 
     /// Où se pose un message, au-dessus du bord. `stays` : le catalogue reste ouvert, et le message passe au-dessus de lui.
     fn message_bottom(&self, bars: &Bars, stays: bool) -> f32 {
+        if self.addressing.covers() {
+            // Au-dessus de sa réserve, qui reste à lire.
+            return LOW;
+        }
         if stays && self.catalog.is_open() {
             bars.bottom() - EDGE + BETWEEN + self.catalog.height() + BETWEEN
         } else {
@@ -1182,6 +1204,8 @@ impl App {
                         self.close_vlans(ui, true);
                     }
                     ctx.request_repaint();
+                } else if let Some((id, _)) = elsewhere.filter(|(id, _)| self.addressing.holds(*id)) {
+                    self.escape_addressing(ui, Some(id));
                 } else if let Some((id, _)) = elsewhere.filter(|(id, _)| self.all_relations.holds(*id)) {
                     if !self.all_relations.revert(id) {
                         self.close_relations(ui, true);
@@ -1214,6 +1238,8 @@ impl App {
                         self.close_review(ui, true, bars);
                     } else if self.vlans.room().is_some() {
                         self.close_vlans(ui, false);
+                    } else if self.addressing.is_shown() {
+                        self.escape_addressing(ui, None);
                     } else if self.all_relations.room().is_some() {
                         self.close_relations(ui, false);
                     } else if self.properties.is_shown() {
@@ -1291,6 +1317,7 @@ impl App {
             || self.catalog.is_open()
             || self.insert.is_open()
             || self.drawer.height() > 0.0
+            || self.addressing.covers()
             || self.is_pointed() && !self.rename.is_open()
             || self.meter.running());
         let small = if self.properties.is_shown() {
