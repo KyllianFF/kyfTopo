@@ -12,6 +12,7 @@ use kyf_app::model::{
     Device, DeviceDetails, Document, End, Interface, Link, Medium, Page, PortMode, PortNature, PortVlans,
     Position, Vlan, VlanDetails, VlanId,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 const PANEL: &str = "Adressage";
@@ -609,6 +610,59 @@ fn hold_back(window: &mut Window) -> Arc<(Mutex<bool>, Condvar)> {
 fn let_through(gate: &(Mutex<bool>, Condvar)) {
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
+}
+
+/// Ouvre le menu des vues, et met le clavier sur « Adressage… ».
+fn point_at_it(window: &mut Window) {
+    show_views(window);
+    window.get_by_role_and_label(Role::MenuItem, texts::OPEN).focus();
+    window.run_steps(3);
+}
+
+/// La revue calcule à part. Un menu ouvert entre-temps garde le clavier : Entrée y choisit toujours la ligne que l'on voit.
+#[test]
+fn la_revue_qui_arrive_laisse_le_clavier_au_menu() {
+    static IS_FREE: AtomicBool = AtomicBool::new(false);
+    fn late(document: &Arc<Document>) -> kyf_app::review::Review {
+        let start = Instant::now();
+        while !IS_FREE.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        kyf_app::review::review(document)
+    }
+    let mut window = sized([1280.0, 800.0], planche());
+    window.state_mut().review_with(late);
+    press(&mut window, "Revue");
+    window.run_steps(5);
+    point_at_it(&mut window);
+    IS_FREE.store(true, Ordering::SeqCst);
+    super::review::wait(&mut window);
+    assert_eq!(focused(&window).as_deref(), Some(texts::OPEN));
+    key(&mut window, Key::Enter);
+    wait(&mut window);
+    assert!(is_shown(&window, PANEL) && !is_shown(&window, "Revue"));
+}
+
+/// Lui non plus ne le prend pas à un menu. Fermé, le menu le lui laisse.
+#[test]
+fn l_adressage_qui_arrive_laisse_le_clavier_au_menu() {
+    let mut window = sized([1280.0, 800.0], planche());
+    let gate = hold_back(&mut window);
+    point_at_it(&mut window);
+    key(&mut window, Key::Enter);
+    window.run_steps(5);
+    point_at_it(&mut window);
+    let_through(&gate);
+    wait(&mut window);
+    assert_eq!(focused(&window).as_deref(), Some(texts::OPEN));
+    key(&mut window, Key::Escape);
+    settle(&mut window);
+    assert!(is_shown(&window, PANEL));
+    let own = focused(&window);
+    assert!(
+        own.as_ref().is_some_and(|line| line.starts_with("VLAN 10, ")),
+        "{own:?}"
+    );
 }
 
 const GIVE: &str = "La donner à PC-201";

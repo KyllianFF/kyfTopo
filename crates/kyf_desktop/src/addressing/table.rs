@@ -182,7 +182,12 @@ impl Panel {
         let height = if place.is_narrow { ROW.1 } else { ROW.0 };
         let stamp = Arc::as_ptr(&own) as u64;
         self.table.suit(ui, (stamp, height, count), |_| height, |_| None);
-        let enters = self.enters.take_if(|enter| *enter == Enter::Table).is_some();
+        // Un menu ouvert pendant le calcul garde le clavier, jusqu'à ce qu'il se ferme.
+        let waits = egui::Popup::is_any_open(ui.ctx());
+        let enters = self
+            .enters
+            .take_if(|enter| *enter == Enter::Table && !waits)
+            .is_some();
         let name = format!("{}, {}", texts::TITLE, texts::summary(&own));
         let about = About {
             id: table_id(),
