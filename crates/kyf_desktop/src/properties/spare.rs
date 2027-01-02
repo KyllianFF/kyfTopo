@@ -10,12 +10,11 @@ use crate::widgets::{Button, Look, SMALL_HEIGHT, clip_node};
 use eframe::egui::{
     Id, Rect, Sense, TextFormat, Ui, WidgetInfo, accesskit::Role, pos2, text::LayoutJob, vec2,
 };
-use kyf_app::addressing::{Addressing, texts};
+use kyf_app::addressing::{Addressing, Offer, texts};
 use kyf_app::files::Work;
 use kyf_app::model::ObjectId;
 use kyf_scene::font::Face;
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::Arc;
 
 /// Lettres du nom d'un équipement dans le bouton, au plus.
@@ -26,7 +25,7 @@ const NAME: usize = 24;
 struct Spare {
     /// « Prochaine libre dans Bureaux : ».
     text: String,
-    address: IpAddr,
+    offer: Offer,
 }
 
 /// Ce que l'onglet sait de l'adressage.
@@ -36,8 +35,8 @@ pub(super) struct Spares {
     /// Le schéma vient de changer, et l'adressage se relit.
     is_late: bool,
     /// Ce qui se montrait à l'image d'avant, et laquelle. Rien n'y change tant que l'adressage se relit, qu'un bouton est enfoncé, ni à
-    /// l'image où il se relâche : le bouton visé partirait avant le clic, pour revenir aussitôt. Une adresse prise entre-temps ne se donne
-    /// pas : voir `App::give_address`.
+    /// l'image où il se relâche : le bouton visé partirait avant le clic, pour revenir aussitôt. La proposition se refait au
+    /// clic : voir `App::give_address`.
     laid: HashMap<(Work, ObjectId, Entry), (Spare, u64)>,
 }
 
@@ -114,9 +113,10 @@ impl Properties {
         let known = self.spares.known.as_ref();
         let spare = known.and_then(|own| {
             let (range, address) = own.spare(device, port)?;
+            let range = own.ranges.get(range)?;
             Some(Spare {
-                text: texts::next_in(own.ranges.get(range)?),
-                address,
+                text: texts::next_in(range),
+                offer: Offer::new(range, address),
             })
         });
         match &spare {
@@ -139,7 +139,7 @@ impl Properties {
         };
         let palette = see.palette;
         ui.add_space(6.0);
-        let address = spare.address.to_string();
+        let address = spare.offer.address.to_string();
         let mut job = LayoutJob::default();
         job.wrap.max_width = ui.available_width();
         let plain = TextFormat::simple(regular(SMALL), palette.ink);
@@ -174,7 +174,7 @@ impl Properties {
         clip_node(ui, &button);
         self.own.push(button.id);
         if button.clicked() {
-            asks.push(Ask::Give(port.cloned(), spare.address));
+            asks.push(Ask::Give(device.clone(), port.cloned(), spare.offer));
             // Donnée, elle ne se propose plus, même si l'adressage met du temps à le savoir.
             self.spares.laid.remove(&key(see.work, device, port));
         }

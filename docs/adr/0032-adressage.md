@@ -30,7 +30,7 @@
 
 **Ce qui ne compte pas se dit.** DHCP, une adresse sans masque que rien ne situe, une adresse de réseau ou de diffusion sont listées à part, avec leur raison. La réserve « D'après ce schéma… » reste toujours en vue : une adresse libre ici peut être prise sur le vrai réseau.
 
-**Le calcul se garde** tant que le schéma n'a pas changé. Il se fait sur un autre fil, après un court repos, et le tableau d'avant reste affiché en attendant. Le bouton « La donner à… » aussi : il ne part pas pour revenir, et l'adresse se vérifie au clic. Les listes ne dessinent que ce qui se voit.
+**Le calcul se garde** tant que le schéma n'a pas changé. Il se fait sur un autre fil, après un court repos, et le tableau d'avant reste affiché en attendant. Le bouton « La donner à… » aussi : il ne part pas pour revenir, et la proposition se refait au clic. Si elle ne tient plus (adresse prise, doublon corrigé, port passé à un autre VLAN), rien ne change, et un message le dit. Les listes ne dessinent que ce qui se voit.
 
 **Donner une adresse** est une commande ordinaire, que Ctrl+Z reprend. Elle garde le masque de la plage, et le message dit l'adresse qu'elle remplace. Elle est de la même famille : une IPv6 hors de sa plage n'est pas remplacée par une IPv4. Ce qui se tapait s'écrit d'abord ; si l'adresse n'est alors plus libre, elle ne se donne pas. En lecture seule, tout se lit et rien ne se donne.
 

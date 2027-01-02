@@ -417,6 +417,17 @@ pub fn no_longer_free(address: IpAddr) -> Notice {
     said(address.to_string(), " n'est plus libre.".to_owned())
 }
 
+/// « 10.0.10.2 n'est plus proposée. » : le schéma a changé, et l'adresse en place reste.
+pub fn no_longer_offered(address: IpAddr) -> Notice {
+    said(address.to_string(), " n'est plus proposée.".to_owned())
+}
+
+/// « 10.0.10.2 est déjà à PC-201. »
+pub fn already_there(address: IpAddr, name: &str) -> Notice {
+    let name = kyf_model::shorten(name, 40).0;
+    said(address.to_string(), format!(" est déjà à {name}."))
+}
+
 /// « Prochaine libre dans Bureaux : », suivie de l'adresse.
 pub fn next_in(range: &Range) -> String {
     format!("Prochaine libre dans {} :", place(range))

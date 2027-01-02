@@ -261,7 +261,7 @@ impl App {
                 Ask::Deed(deed) => self.do_deed(ui, deed, bars),
                 Ask::Vlans => self.open_vlans(ui),
                 Ask::Addressing => self.open_addressing(ui),
-                Ask::Give(port, address) => self.give_address(port, address, ui.ctx()),
+                Ask::Give(device, port, offer) => self.give_address(&device, port, &offer, ui.ctx()),
                 Ask::Relate(command) => self.relate(&command, ui.ctx()),
                 Ask::Choose { relation, by_key } => self.choose_relation(ui, relation, by_key, bars),
                 Ask::Review { by_key } => self.back_to_review(ui, by_key),

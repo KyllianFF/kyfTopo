@@ -700,6 +700,91 @@ fn une_adresse_prise_entre_temps_ne_se_donne_pas() {
     assert_eq!(own.interfaces[0].address.as_deref(), Some("10.0.10.3/24"));
 }
 
+/// Le schéma change pendant que l'adressage se relit, et le bouton d'avant se clique : ce que dit alors le message, et l'adresse du port.
+fn changed_then_given(name: &str, command: impl FnOnce(&Window) -> kyf_app::Command) -> (String, String) {
+    let mut window = two_ports();
+    show(&mut window, name);
+    wait(&mut window);
+    let give = format!("La donner à {name}");
+    assert!(window.query_by_label(&give).is_some());
+    let gate = hold_back(&mut window);
+    let command = command(&window);
+    window.state_mut().session_mut().play(&command).unwrap();
+    window.step();
+    let version = window.state().session().version();
+    press(&mut window, &give);
+    let said = message(&window);
+    assert_eq!(window.state().session().version(), version, "{said}");
+    let_through(&gate);
+    wait(&mut window);
+    assert!(window.query_by_label(&give).is_none());
+    let own = super::properties::device(&window, name);
+    (said, own.interfaces[0].address.clone().unwrap())
+}
+
+/// L'adresse du premier port de cet équipement, tapée à la main.
+fn by_hand(window: &Window, name: &str, address: &str) -> kyf_app::Command {
+    let own = super::properties::device(window, name);
+    kyf_app::Command::SetAddress {
+        device: own.id.clone(),
+        port: Some(own.interfaces[0].id.clone()),
+        address: address.to_owned(),
+    }
+}
+
+/// Le port passe au VLAN 20 : son adresse y est à sa place, et la proposition du VLAN 10 ne vaut plus.
+#[test]
+fn une_adresse_devenue_juste_ne_se_remplace_pas() {
+    let (said, kept) = changed_then_given("PC-104", |window| {
+        let own = super::properties::device(window, "PC-104");
+        kyf_app::Command::SetPorts {
+            device: own.id.clone(),
+            ports: vec![own.interfaces[0].id.clone()],
+            setting: kyf_app::PortSetting::Vlans(kyf_app::VlanSetting::Access(VlanId::new(20))),
+        }
+    });
+    assert!(said.contains("10.0.10.2 n'est plus proposée."), "{said}");
+    assert_eq!(kept, "10.0.20.77/24");
+}
+
+/// Le doublon se corrige à la main : l'adresse tapée reste.
+#[test]
+fn un_doublon_corrige_a_la_main_ne_se_remplace_pas() {
+    let (said, kept) = changed_then_given("PC-201", |window| by_hand(window, "PC-201", "10.0.10.70/24"));
+    assert!(said.contains("10.0.10.2 n'est plus proposée."), "{said}");
+    assert_eq!(kept, "10.0.10.70/24");
+}
+
+/// Tapée à la main, l'adresse est déjà là : le clic le dit.
+#[test]
+fn une_adresse_deja_tapee_se_dit() {
+    for address in ["10.0.10.2/24", "10.0.10.2"] {
+        let (said, kept) = changed_then_given("PC-201", |window| by_hand(window, "PC-201", address));
+        assert!(said.contains("10.0.10.2 est déjà à PC-201."), "{said}");
+        assert_eq!(kept, address);
+    }
+}
+
+/// Les mêmes, tapées dans le champ du port, que le clic quitte.
+#[test]
+fn corriger_le_champ_puis_donner_garde_la_correction() {
+    for (address, expected) in [
+        ("10.0.10.70/24", "10.0.10.2 n'est plus proposée."),
+        ("10.0.10.2/24", "10.0.10.2 est déjà à PC-201."),
+    ] {
+        let mut window = two_ports();
+        super::properties::enter(&mut window, "Adresse du port Ethernet");
+        retype(&mut window, address);
+        let place = window.get_by_label(GIVE).rect().center();
+        click(&mut window, place, Modifiers::NONE);
+        let said = message(&window);
+        assert!(said.contains(expected), "{said}");
+        calm(&mut window);
+        let own = super::properties::device(&window, "PC-201");
+        assert_eq!(own.interfaces[0].address.as_deref(), Some(address));
+    }
+}
+
 /// Mal écrite sur un équipement, ou dans une note, une adresse ne se propose plus et la recherche ne la dit pas libre.
 #[test]
 fn une_adresse_mal_ecrite_ne_se_dit_pas_libre() {

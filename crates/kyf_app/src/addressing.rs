@@ -27,6 +27,7 @@ mod copy;
 mod expected;
 mod lines;
 mod mentions;
+mod offer;
 mod search;
 mod spans;
 mod subnet;
@@ -37,6 +38,7 @@ use expected::Expected;
 pub use lines::{Kind, Line, Opened, Spot, Told};
 use mentions::Mentions;
 pub use mentions::{Doubt, Mentioned};
+pub use offer::{Offer, Standing};
 pub use subnet::Subnet;
 
 /// Qui a une adresse : un équipement, ou l'une de ses interfaces. Ce sont des rangs dans le document.
@@ -695,7 +697,7 @@ impl Addressing {
 
     /// Vrai si cette adresse peut aller à cet équipement, ou à ce port : elle est libre, ou déjà à lui. L'adresse de gestion est souvent celle
     /// d'un port ; deux ports, eux, n'ont pas la même.
-    pub fn gives(&self, address: IpAddr, device: &ObjectId, port: Option<&ObjectId>) -> bool {
+    fn gives(&self, address: IpAddr, device: &ObjectId, port: Option<&ObjectId>) -> bool {
         let Some(rank) = self.document.rank(device) else {
             return false;
         };
